@@ -14067,6 +14067,67 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-148: security-route-has-realrequest-test
+#
+# A state-changing route non-admins can reach is tested through the real router
+# (hydra ADR-139, Decisions 6 and 7). Every POST, PUT, PATCH or DELETE route in
+# appinfo/routes.php whose method carries #[PublicPage] or #[NoAdminRequired]
+# needs a committed Postman request with the same method and a matching URL, or
+# an e2e spec whose code holds a matching URL. A PHPUnit test that calls the
+# controller directly does not count: it skips routing, the auth middleware and
+# CSRF. With a delta base, every route added since the base also needs a
+# Postman request; gate-112 decides whether that collection actually runs.
+# Repo-wide for the first half, delta for the second. NOT APPLICABLE without
+# routes.php, or with no such route and no new route.
+# ---------------------------------------------------------------------------
+_srr_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-security-route-has-realrequest-test.log
+: > "${_srr_log}"
+_srr_helper="${SCRIPT_DIR}/lib/check_security_route_realrequest.py"
+if [ ! -f "${_srr_helper}" ]; then
+    _skip 148 "security-route-has-realrequest-test" wiring "check_security_route_realrequest.py not found at ${_srr_helper}, so nothing was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 148 "security-route-has-realrequest-test" wiring "python3 is not on PATH, so nothing was checked by this run."
+else
+    set +e
+    python3 "${_srr_helper}" . $( [ "${HAVE_DELTA_BASE}" = "1" ] && [ -n "${BASE_REF}" ] && printf -- "--base %s" "${BASE_REF}" ) > "${_srr_log}" 2>&1
+    _srr_rc=$?
+    set +e
+    _srr_why=$(tail -3 "${_srr_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_srr_rc}" in
+        0)
+            if _helper_finished "${_srr_log}" '^\[gate-148\] security-route-has-realrequest-test: checked [0-9]+ state-changing'; then
+                grep -E '^\[gate-148\] security-route-has-realrequest-test: ' "${_srr_log}" | tail -1
+                _pass 148 "security-route-has-realrequest-test"
+            else
+                _skip 148 "security-route-has-realrequest-test" wiring "check_security_route_realrequest.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_srr_why:-<empty>}. See ${_srr_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_srr_log}" '^\[gate-148\] security-route-has-realrequest-test: checked [0-9]+ state-changing.*; [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_srr_log}" 2>/dev/null
+                grep -E '^\[gate-148\] security-route-has-realrequest-test: ' "${_srr_log}" | tail -1
+                _srr_n=$(sed -n 's/^\[gate-148\] security-route-has-realrequest-test: .*; \([0-9]*\) finding.*/\1/p' "${_srr_log}" | tail -1)
+                # A new gate ships as a WARNING (hydra ADR-139, Decision 3); a
+                # repo opts in to blocking once its findings are worked down.
+                if [ "${HYDRA_GATE_SECURITY_ROUTE_REALREQUEST_BLOCKING:-0}" = "1" ]; then
+                    _fail 148 "security-route-has-realrequest-test" "${_srr_n:-1} route(s) non-admins can change state through have no Newman or e2e request through the router, or are new and have no Newman case (ADR-139). Each is named above. See ${_srr_log}"
+                else
+                    _warn 148 "security-route-has-realrequest-test" "${_srr_n:-1} route(s) non-admins can change state through have no Newman or e2e request through the router, or are new and have no Newman case (ADR-139). Each is named above. Report-only: set HYDRA_GATE_SECURITY_ROUTE_REALREQUEST_BLOCKING=1 for this repo once they are worked down. See ${_srr_log}"
+                fi
+            else
+                _skip 148 "security-route-has-realrequest-test" wiring "check_security_route_realrequest.py exited 1 without its finding count, so it did not finish and nothing is verified by this run. Checker output: ${_srr_why:-<empty>}. See ${_srr_log}."
+            fi
+            ;;
+        4)
+            _skip 148 "security-route-has-realrequest-test" na "$(tail -1 "${_srr_log}" 2>/dev/null | sed 's/^\[gate-148\] security-route-has-realrequest-test: //' | cut -c1-300)"
+            ;;
+        *)
+            _skip 148 "security-route-has-realrequest-test" wiring "check_security_route_realrequest.py exited ${_srr_rc} without a verdict, so nothing is verified by this run. Checker output: ${_srr_why:-<empty>}. See ${_srr_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
