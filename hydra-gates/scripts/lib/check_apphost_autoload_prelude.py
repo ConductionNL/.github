@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detect AppHost adoption without the OpenRegister autoload prelude (ADR-040).
+"""Detect AppHost adoption without the OpenRegister autoload prelude (ADR-129 decision 1).
 
 THE DEFECT
 ----------
