@@ -5846,7 +5846,7 @@ fi
 # built this way was a phantom no-op (failed closed, never reached the
 # target). This gate stops the pattern recurring.
 #
-# Four rules (see scripts/lib/check_phantom_cross_app_rpc.py):
+# Rules (see scripts/lib/check_phantom_cross_app_rpc.py), A to E hard:
 #   A  ->getLeaf(           — registry has no getLeaf; always phantom
 #   B  ->call('<appId>',…)  — quoted FLEET app id as 1st arg = registry RPC
 #                             (legit dispatchers take an OBJECT 1st arg, so
@@ -5860,6 +5860,11 @@ fi
 #                             APIRequest / requesttoken / allow_local_address).
 #                             Session-forwarding in-cluster delegation is
 #                             RBAC-respecting and is NOT flagged.
+#   E  a removed OpenRegister method on an OR handle (denylist)
+#   F  the filinq channel (ADR-134 Decision 10), WARN: filinq classes
+#      outside its Event/Contract namespaces, loopback HTTP to /apps/filinq/
+#      or /apps/docudesk/, `%PDF-` bytes written by hand, another app's
+#      vendor/ autoload.
 #
 # Diff-scoped (ADR-020): only files changed vs BASE are scanned, so legacy
 # debt in untouched files never blocks an unrelated PR. The canonical
@@ -5913,22 +5918,43 @@ if [ "${#_pcar_files[@]}" -gt 0 ]; then
 fi
 # Count findings. NOTE: gates 25/26 above leave `set -e` ENABLED, so a
 # `grep -c .` on an empty log (exit 1, no matches) would kill the script
-# here. Disable errexit for the count, then restore. wc -l avoids the
-# grep -c double-zero bug entirely (always exits 0, prints the line count).
+# here. Disable errexit for the count, then restore. `grep -c` prints 0 on
+# no match; there is no `|| echo 0` fallback, which is what doubles the zero.
+#
+# The filinq channel rules (Rule F, ADR-134 Decision 10) print
+# `severity=warn` and are counted apart: WARN until the known violations are
+# gone, then HYDRA_GATE_FILINQ_CHANNEL_BLOCKING=1 makes them count as hard
+# for that repo.
 set +e
-_pcar_fail=$(wc -l < "${_pcar_log}" 2>/dev/null | tr -d ' ')
+_pcar_fail=$(grep -v ' severity=warn ' "${_pcar_log}" 2>/dev/null | grep -c . 2>/dev/null)
+_pcar_chan=$(grep -c ' severity=warn ' "${_pcar_log}" 2>/dev/null)
 set +e
 [ -z "${_pcar_fail}" ] && _pcar_fail=0
+[ -z "${_pcar_chan}" ] && _pcar_chan=0
+if [ "${HYDRA_GATE_FILINQ_CHANNEL_BLOCKING:-0}" = "1" ]; then
+    _pcar_fail=$((_pcar_fail + _pcar_chan))
+    _pcar_chan_note="counted as hard (HYDRA_GATE_FILINQ_CHANNEL_BLOCKING=1)"
+else
+    _pcar_chan_note="advisory; HYDRA_GATE_FILINQ_CHANNEL_BLOCKING=1 makes them block"
+fi
 if [ "${_pcar_ran}" -eq 1 ]; then
     if [ "${#_pcar_files[@]}" -eq 0 ]; then
         # NOTHING WAS OPENED. An empty findings log has two causes that mean
         # opposite things, and PASS was printed for both: "every file is
         # clean" and "I selected no files". Only the first is a verdict.
         _skip 27 "no-phantom-cross-app-rpc" na "no lib/ or src/ PHP/Vue/JS/TS file is in scope for this run (no such file in the repository, or the diff touches none under ADR-020), so no cross-app call site was inspected. Nothing was judged and nothing could be."
-    elif [ "${_pcar_fail}" -eq 0 ]; then
-        _pass 27 "no-phantom-cross-app-rpc"
     else
-        _fail 27 "no-phantom-cross-app-rpc" "${_pcar_fail} phantom cross-app RPC pattern(s) — use the ADR-041 event recipe; see ${_pcar_log}"
+        echo "[gate-27] no-phantom-cross-app-rpc: ${#_pcar_files[@]} file(s) inspected, ${_pcar_fail} hard finding(s), ${_pcar_chan} filinq-channel finding(s) (${_pcar_chan_note})"
+        if [ "${_pcar_fail}" -gt 0 ]; then
+            grep -v ' severity=warn ' "${_pcar_log}" 2>/dev/null | head -20
+            [ "${HYDRA_GATE_FILINQ_CHANNEL_BLOCKING:-0}" = "1" ] && grep ' severity=warn ' "${_pcar_log}" 2>/dev/null | head -20
+            _fail 27 "no-phantom-cross-app-rpc" "${_pcar_fail} phantom cross-app RPC pattern(s) — use the typed-event recipe (ADR-134 Decision 7) and filinq's contract (Decision 10); see ${_pcar_log}"
+        elif [ "${_pcar_chan}" -gt 0 ]; then
+            grep ' severity=warn ' "${_pcar_log}" 2>/dev/null | head -20
+            _warn 27 "no-phantom-cross-app-rpc" "${_pcar_chan} filinq-channel finding(s): filinq internals reached outside its contract, loopback HTTP to its routes, PDF bytes written by hand, or another app's vendor/ loaded (ADR-134 Decision 10). Report-only: set HYDRA_GATE_FILINQ_CHANNEL_BLOCKING=1 for this repo once they are gone. See ${_pcar_log}"
+        else
+            _pass 27 "no-phantom-cross-app-rpc"
+        fi
     fi
 fi
 
