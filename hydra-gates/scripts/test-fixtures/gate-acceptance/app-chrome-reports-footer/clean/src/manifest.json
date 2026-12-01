@@ -5,7 +5,7 @@
 		"includePersonalSettings": false,
 		"_note": "ANTI-WIDENING 4: suppressing the auto-prepended entry is LEGITIMATE when the app declares its own action:\"user-settings\" entry, which opens the same dialog. keepiq does exactly this and injects its own sections into CnAppRoot's #user-settings slot; re-enabling the shell copy would give it two entries onto one dialog. A gate that flagged the flag alone would red keepiq."
 	},
-	"_note": "CLEAN arm: the same app with ReportsMenu in section:\"settings\", the foldout labelled Advanced (amended 2026-10-07). Everything else matches the planted arm.",
+	"_note": "CLEAN arm: the app-chrome clean arm, with ReportsMenu in section:\"settings\", the Advanced foldout. Everything else matches the planted arm.",
 	"menu": [
 		{
 			"id": "DashboardMenu",
@@ -35,8 +35,8 @@
 			"label": "Store",
 			"icon": "StoreOutline",
 			"route": "Store",
-			"order": 92,
-			"section": "footer"
+			"order": 91,
+			"section": "settings"
 		},
 		{
 			"id": "ReportsMenu",
@@ -51,8 +51,8 @@
 			"label": "Features & roadmap",
 			"icon": "MapMarkerPath",
 			"route": "FeaturesRoadmap",
-			"order": 100,
-			"section": "footer"
+			"order": 97,
+			"section": "settings"
 		},
 		{
 			"id": "UserSettings",
@@ -67,7 +67,7 @@
 			"label": "Configuration",
 			"icon": "CogOutline",
 			"section": "settings",
-			"order": 50,
+			"order": 98,
 			"children": [
 				{
 					"id": "FlowsMenu",
@@ -78,7 +78,8 @@
 					"section": "settings",
 					"_note": "ANTI-WIDENING 2: nested under a group rather than declared top-level. ADR-110's own fleet audit walked only top-level menu[] entries, read integriq's nested Flows as absent, and had to withdraw the claim inside the ADR. A gate that does not descend into children[] turns this clean arm red."
 				}
-			]
+			],
+			"_note": "ANTI-WIDENING 5: the foldout order is read from RENDERED positions. Flows is nested in this group, so it sits where the group sits (98, after Features & roadmap at 97), not at its own child order 10. A gate comparing the child's own order would call this arm out of order."
 		}
 	],
 	"pages": [
