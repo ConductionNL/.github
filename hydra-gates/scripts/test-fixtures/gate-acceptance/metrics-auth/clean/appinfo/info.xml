@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<id>mafixture</id>
+	<name>Metrics Auth Fixture</name>
+	<summary>Fixture app for hydra ADR-129 / gate-133. Not a real app.</summary>
+	<description>Exists so the acceptance matrix can prove gate-133 reports an exposed metrics method that does not ask MetricsAccessGuard first.</description>
+	<version>1.0.0</version>
+	<licence>agpl</licence>
+	<author>Conduction</author>
+	<namespace>MaFixture</namespace>
+	<category>tools</category>
+	<dependencies><nextcloud min-version="32" max-version="34"/></dependencies>
+</info>

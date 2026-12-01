@@ -62,7 +62,7 @@
 #                               aliasStoreController() -> both store routes
 #                               MUST be reported
 #   monitoring-capitalised/     a capitalised name is now SELECTED -> gate-30 FAILS
-#                               a metrics posture 20+ lines up   -> not a finding
+#                               a metrics route                  -> not gate-30's (ADR-129)
 #   monitoring-per-object/      healthPing#show / #validate ignored
 #                               health#index in the same repo    -> gate-30 FAILS
 #   monitoring-per-object-only/ zero scrape targets -> NOT APPLICABLE, never PASS
@@ -316,9 +316,7 @@ if _run "${FIXTURES}/monitoring-capitalised"; then
     _expect_not_log "${_PMLOG}" "AppHostControllerGenericLiveness" \
         "monitoring-capitalised: the flattened (backslash-eaten) path does NOT appear"
     _expect_not_log "${_PMLOG}" "GenericMetricsController" \
-        "monitoring-capitalised: the ADR-006 admin-only carve-out survives case-folding …"
-    _expect_not_log "${_PMLOG}" "GenericMetricsController" \
-        "monitoring-capitalised: … and survives a docblock longer than the old 20-line window"
+        "monitoring-capitalised: a metrics route is not gate-30's subject (ADR-129 decision 3)"
 fi
 
 # ---------------------------------------------------------------------------

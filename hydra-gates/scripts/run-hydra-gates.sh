@@ -6229,13 +6229,18 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Gate 30: Public-monitoring — controllers with monitoring-shaped route names
-# (metrics, health, liveness, readiness, probe) MUST be annotated `#[PublicPage]`
+# Gate 30: Public-monitoring — controllers with health-shaped route names
+# (health, liveness, readiness, probe) MUST be annotated `#[PublicPage]`
 # / `@PublicPage`. Without it, NC middleware defaults to admin-login-required
 # and the route silently 401s/redirects to /login for the actual consumer
-# (Prometheus scraper, kubelet, external uptime monitor). Gate-5 (route-auth)
-# only verifies SOME annotation is present — this gate verifies the right one
-# is present for monitoring callers.
+# (kubelet, external uptime monitor). Gate-5 (route-auth) only verifies SOME
+# annotation is present — this gate verifies the right one is present for
+# monitoring callers.
+#
+# METRICS ARE NOT THIS GATE'S SUBJECT (hydra ADR-129 decision 3). /api/metrics
+# is admin-only by default and may be opened to one scraper only through
+# MetricsAccessGuard, so demanding #[PublicPage] there contradicts the ADR.
+# Gate-133 (metrics-auth) judges metrics routes instead.
 #
 # THREE DEFECTS FIXED (ConductionNL/.github#213, #218)
 # ---------------------------------------------------
@@ -6313,7 +6318,7 @@ if [ -f appinfo/routes.php ] && [ "${_pm_has_ctrl}" -eq 1 ]; then
     ' appinfo/routes.php 2>/dev/null)
 
     # -i, so a capitalised or camelCased monitoring word is seen. Defect (a).
-    _pm_monitoring_rx='^[A-Za-z0-9_\]*(metrics|health|liveness|readiness|probe)[A-Za-z0-9_]*#[A-Za-z0-9_]+$'
+    _pm_monitoring_rx='^[A-Za-z0-9_\]*(health|liveness|readiness|probe)[A-Za-z0-9_]*#[A-Za-z0-9_]+$'
 
     while IFS=$'\t' read -r _pm_name _pm_url _pm_verb; do
         [ -n "${_pm_name}" ] || continue
@@ -6393,12 +6398,6 @@ if [ -f appinfo/routes.php ] && [ "${_pm_has_ctrl}" -eq 1 ]; then
             # sitting just above it — a false positive whose only remedy is to
             # add an attribute that is already there.
             _annotations=$(_head_block "${_ctrl_path}" "${_method_line}")
-            # Folded for the carve-out test below: the slug may be
-            # `GenericMetrics` or `AppHost\Controller\GenericMetrics`, and a
-            # case-sensitive `*metrics*` sees neither — the same lowercase-only
-            # blindness as defect (a), which would have applied the strict
-            # health rule to every capitalised metrics endpoint in the fleet.
-            _ctrl_fold=$(printf '%s' "${_ctrl}" | tr '[:upper:]' '[:lower:]')
             # An explicitly declared ADMIN posture is an answer too. What this
             # gate is really preventing is an ACCIDENTAL posture: in Nextcloud
             # the absence of `#[NoAdminRequired]` IS the admin gate, so a
@@ -6414,27 +6413,6 @@ if [ -f appinfo/routes.php ] && [ "${_pm_has_ctrl}" -eq 1 ]; then
             # this gate. Same anchoring gate-9 already applies for the same
             # reason (openregister#1419, 8 of 10 findings were prose).
             _pm_ok='^[[:space:]]*#\[PublicPage\]|^[[:space:]]*\*[[:space:]]*@PublicPage\b|^[[:space:]]*#\[AuthorizedAdminSetting\('
-            case "${_ctrl_fold}" in
-                *metrics*)
-                    # ADR-006 makes /api/metrics admin-only ON PURPOSE, and the
-                    # engine that owns the decision says so in prose rather than
-                    # in an attribute: openregister's GenericMetricsController
-                    # carries only #[NoCSRFRequired] and documents "admin-only,
-                    # ADR-006" — while its GenericHealthController IS
-                    # #[PublicPage]. Demanding #[PublicPage] on metrics asks the
-                    # fleet to publish its metrics to anonymous callers to
-                    # satisfy a gate, which is the gate overriding the
-                    # architecture it exists to encode.
-                    #
-                    # A stated admin-only posture therefore counts here, and
-                    # ONLY here. It is weaker evidence than an attribute — prose
-                    # can lie — but the alternative is a finding whose only
-                    # remedy is a security regression. health / liveness /
-                    # readiness / probe keep the strict requirement; the engine
-                    # agrees with the gate on those.
-                    _pm_ok="${_pm_ok}"'|^[[:space:]]*\*.*[Aa]dmin-only'
-                    ;;
-            esac
             if ! echo "${_annotations}" | grep -qE "${_pm_ok}"; then
                 echo "${_ctrl_path}:${_method_line} method=${_method} rule=monitoring-endpoint-missing-public-page" >> "${_pm_log}"
             fi
@@ -6470,7 +6448,7 @@ elif [ "${_pm_inspected}" -gt 0 ]; then
 elif [ ! -f appinfo/routes.php ] || [ "${_pm_has_ctrl}" -eq 0 ]; then
     _skip 30 "public-monitoring" na "no appinfo/routes.php + a controller under lib/ in this repository — there is no routed monitoring endpoint to judge."
 elif [ "${_pm_candidates}" -eq 0 ]; then
-    _skip 30 "public-monitoring" na "appinfo/routes.php declares no route whose name contains metrics/health/liveness/readiness/probe."
+    _skip 30 "public-monitoring" na "appinfo/routes.php declares no route whose name contains health/liveness/readiness/probe (metrics routes are gate-133's)."
 elif [ "${_pm_targets}" -eq 0 ]; then
     _skip 30 "public-monitoring" na "${_pm_candidates} route name(s) contain a monitoring word but NONE is a monitoring scrape target (an unparameterised GET) — see ${_pm_notes}. Per-object and write endpoints keep their own authorisation; this gate deliberately did not judge them."
 elif [ "${_pm_absent}" -eq "${_pm_targets}" ]; then
@@ -14062,6 +14040,59 @@ else
             ;;
         *)
             _skip 124 "perf-budget" wiring "check_perf_budget.py exited ${_pb_rc} without a verdict, so nothing is verified by this run. Checker output: ${_pb_why:-<empty>}. See ${_pb_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
+# gate-133: metrics-auth
+#
+# hydra ADR-129 decision 3: /api/metrics is admin-only by default, and an admin
+# may let one scraper in with a token or an address range. That decision is
+# MetricsAccessGuard's. A method routed under /api/metrics that carries
+# #[PublicPage] or #[NoAdminRequired] (or their @-annotations) therefore fails
+# unless its first act is a call on MetricsAccessGuard. A method with neither
+# marker is admin-only by Nextcloud's default and passes.
+#
+# Gate-30 no longer selects metrics routes, so the two gates never demand
+# opposite attributes on the same route.
+#
+# Not diff-scoped, like gate-82: an exposed metrics endpoint is a property of
+# the tree. Advisory while the fleet's metrics controllers move to the guard;
+# HYDRA_GATE_METRICS_AUTH_BLOCKING=1 makes it block, and the ADR turns it HARD.
+_ma_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-metrics-auth.log
+: > "${_ma_log}"
+set +e
+python3 "${SCRIPT_DIR}/lib/check_metrics_auth.py" . > "${_ma_log}" 2>&1
+_ma_rc=$?
+set +e
+_ma_census=$(grep -E '^[0-9]+ metrics route\(s\), ' "${_ma_log}" 2>/dev/null | tail -1)
+if ! _helper_finished "${_ma_log}" '^checked [0-9]+ metrics route\(s\)$'; then
+    _skip 133 "metrics-auth" wiring "check_metrics_auth.py exited ${_ma_rc} without its 'checked N metrics route(s)' line, so it did NOT inspect the tree. See ${_ma_log}."
+else
+    case "${_ma_rc}" in
+        0)
+            echo "[hydra-gates] gate-133 metrics-auth: ${_ma_census}"
+            _pass 133 "metrics-auth"
+            ;;
+        1)
+            grep -E '^FAIL ' "${_ma_log}" 2>/dev/null
+            _ma_n=$(grep -cE '^FAIL ' "${_ma_log}" 2>/dev/null || true)
+            case "${_ma_n}" in ''|*[!0-9]*) _ma_n=1 ;; esac
+            if [ "${HYDRA_GATE_METRICS_AUTH_BLOCKING:-0}" = "1" ]; then
+                _fail 133 "metrics-auth" "${_ma_n} metrics method(s) exposed by #[PublicPage] or #[NoAdminRequired] without MetricsAccessGuard as their first act (ADR-129 decision 3). ${_ma_census}. See ${_ma_log}"
+            else
+                _warn 133 "metrics-auth" "${_ma_n} metrics method(s) exposed by #[PublicPage] or #[NoAdminRequired] without MetricsAccessGuard as their first act (ADR-129 decision 3). ${_ma_census}. Report-only while the fleet adopts the guard: set HYDRA_GATE_METRICS_AUTH_BLOCKING=1 for this repo to make it block. See ${_ma_log}"
+            fi
+            ;;
+        4)
+            _skip 133 "metrics-auth" na "$(grep -vE '^checked ' "${_ma_log}" | tail -1 | cut -c1-240) NOT a pass: nothing was judged."
+            ;;
+        5)
+            _skip 133 "metrics-auth" na "${_ma_census}: every metrics route is served by a controller outside this repository (an AppHost generic, judged in openregister). See ${_ma_log}."
+            ;;
+        *)
+            _skip 133 "metrics-auth" wiring "check_metrics_auth.py exited ${_ma_rc} without a verdict, so nothing is verified by this run. See ${_ma_log}."
             ;;
     esac
 fi
