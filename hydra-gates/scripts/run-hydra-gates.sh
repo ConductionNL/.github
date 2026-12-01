@@ -14067,6 +14067,64 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-145: i18n-dutch-key
+#
+# ADR-137 Decision 7: every translation key is English. A Dutch key such as
+# `t('app', 'Besluiten')` renders Dutch to an English user, and nothing errors,
+# because a missing translation falls back to the key. Reads t()/n() keys in
+# src/, ->t()/->n() keys in lib/ and templates/, and every user-visible manifest
+# string (the manifest renderer translates each one as a key). A key is Dutch
+# when it holds a word from the curated lists in dutch_words.py, which leave
+# out every word that is also English.
+#
+# HARD from the start, as the ADR sets it, and FULL-TREE like gate-102: a key
+# is English or it is not. NOT APPLICABLE when no key was read.
+# ---------------------------------------------------------------------------
+_idk_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-i18n-dutch-key.log
+: > "${_idk_log}"
+_idk_helper="${SCRIPT_DIR}/lib/check_i18n_dutch_key.py"
+if [ ! -f "${_idk_helper}" ]; then
+    _skip 145 "i18n-dutch-key" wiring "check_i18n_dutch_key.py not found at ${_idk_helper}, so translation keys were NOT checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 145 "i18n-dutch-key" wiring "python3 is not on PATH, so translation keys were NOT checked by this run."
+else
+    set +e
+    python3 "${_idk_helper}" . > "${_idk_log}" 2>&1
+    _idk_rc=$?
+    set +e
+    _idk_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) key(s)$/\1/p' "${_idk_log}" 2>/dev/null | tail -1)
+    case "${_idk_rc}" in
+        0)
+            if _helper_finished "${_idk_log}" '^checked [0-9]+ key\(s\)$'; then
+                echo "[gate-145] i18n-dutch-key: checked ${_idk_checked} key(s), 0 Dutch"
+                _pass 145 "i18n-dutch-key"
+            else
+                _skip 145 "i18n-dutch-key" wiring "check_i18n_dutch_key.py exited 0 without its 'checked N key(s)' line, so translation keys are UNVERIFIED by this run. See ${_idk_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_idk_log}" '^checked [0-9]+ key\(s\)$'; then
+                grep -E '^FAIL ' "${_idk_log}" 2>/dev/null | head -50
+                _idk_n=$(_count '^FAIL ' "${_idk_log}")
+                [ "${_idk_n}" -eq 0 ] && _idk_n=1
+                _fail 145 "i18n-dutch-key" "${_idk_n} of ${_idk_checked:-?} translation key(s) are Dutch, so an English user reads Dutch (ADR-137 Decision 7). Use the English text as the key and put the Dutch in l10n/nl.json. See ${_idk_log}"
+            else
+                # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                _idk_why=$(tail -3 "${_idk_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+                _skip 145 "i18n-dutch-key" wiring "check_i18n_dutch_key.py exited 1 without its 'checked N key(s)' line, so it did not finish and translation keys are UNVERIFIED by this run. Checker output: ${_idk_why:-<empty>}. See ${_idk_log}."
+            fi
+            ;;
+        4)
+            _skip 145 "i18n-dutch-key" na "no t()/n() key in src/, no ->t()/->n() key in lib/ or templates/, and no user-visible manifest string: there is no translation key to read."
+            ;;
+        *)
+            _idk_why=$(tail -3 "${_idk_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+            _skip 145 "i18n-dutch-key" wiring "check_i18n_dutch_key.py exited ${_idk_rc} without a verdict, so translation keys are UNVERIFIED by this run. Checker output: ${_idk_why:-<empty>}. See ${_idk_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was

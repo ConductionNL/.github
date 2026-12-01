@@ -1,0 +1,8 @@
+{
+    "translations": {
+        "Decisions": "Decisions",
+        "Taken by {name}": "Taken by {name}",
+        "%n target met": "%n target met"
+    },
+    "pluralForm": "nplurals=2; plural=(n != 1);"
+}
