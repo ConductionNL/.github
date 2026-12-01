@@ -858,5 +858,96 @@ class TheGateReadsE2eAnchorsToo(unittest.TestCase):
         self.assertEqual(out, [])
 
 
+
+# --------------------------------------------------------------------------
+# ADR-140 Decision 6: a `@spec` tag left pointing into an archived change.
+# --------------------------------------------------------------------------
+ARCHIVED_TASKS = "# Tasks\n\n- [x] 1.1 Build the thing\n"
+
+
+def _scan_both(tree: dict[str, str], source_rel: str, source_src: str):
+    with tempfile.TemporaryDirectory() as root:
+        for rel, body in tree.items():
+            p = Path(root) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+        src = Path(root) / source_rel
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text(source_src, encoding="utf-8")
+        cwd = os.getcwd()
+        try:
+            os.chdir(root)
+            return csa.scan([source_rel], root=root)
+        finally:
+            os.chdir(cwd)
+
+
+class ArchivedChangeTags(unittest.TestCase):
+    def test_original_path_of_an_archived_change_is_reported(self):
+        findings, archived = _scan_both(
+            {"openspec/changes/archive/2026-06-14-add-thing/tasks.md": ARCHIVED_TASKS},
+            "lib/Foo.php",
+            "<?php\n/** @spec openspec/changes/add-thing/tasks.md#task-1.1 */\n")
+        self.assertEqual(findings, [])
+        self.assertEqual(len(archived), 1, archived)
+        self.assertIn("points into archived change 2026-06-14-add-thing", archived[0])
+
+    def test_the_archive_path_itself_is_reported(self):
+        findings, archived = _scan_both(
+            {"openspec/changes/archive/2026-06-14-add-thing/tasks.md": ARCHIVED_TASKS},
+            "lib/Foo.php",
+            "<?php\n/** @spec openspec/changes/archive/2026-06-14-add-thing/tasks.md#task-1.1 */\n")
+        self.assertEqual(findings, [])
+        self.assertEqual(len(archived), 1, archived)
+
+    def test_legacy_openspec_archive_path_is_reported(self):
+        _, archived = _scan_both(
+            {"openspec/archive/add-thing/tasks.md": ARCHIVED_TASKS},
+            "lib/Foo.php",
+            "<?php\n/** @spec openspec/archive/add-thing/tasks.md */\n")
+        self.assertEqual(len(archived), 1, archived)
+
+    def test_an_active_change_is_not_reported(self):
+        # Allowed while the change is active, even when an older change of
+        # the same name sits in the archive.
+        findings, archived = _scan_both(
+            {"openspec/changes/add-thing/tasks.md": ARCHIVED_TASKS,
+             "openspec/changes/archive/2026-01-01-add-thing/tasks.md": ARCHIVED_TASKS},
+            "lib/Foo.php",
+            "<?php\n/** @spec openspec/changes/add-thing/tasks.md#task-1.1 */\n")
+        self.assertEqual((findings, archived), ([], []))
+
+    def test_the_living_requirement_is_not_reported(self):
+        findings, archived = _scan_both(
+            {"openspec/specs/thing/spec.md": "# Thing\n\n### Requirement: Do it\n",
+             "openspec/changes/archive/2026-01-01-thing/tasks.md": ARCHIVED_TASKS},
+            "lib/Foo.php",
+            "<?php\n/** @spec openspec/specs/thing/spec.md#requirement-do-it */\n")
+        self.assertEqual((findings, archived), ([], []))
+
+    def test_a_dangling_archived_tag_is_reported_once_as_dangling(self):
+        findings, archived = _scan_both(
+            {"openspec/changes/archive/2026-06-14-add-thing/tasks.md": ARCHIVED_TASKS},
+            "lib/Foo.php",
+            "<?php\n/** @spec openspec/changes/add-thing/tasks.md#task-9.9 */\n")
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("anchor not found", findings[0])
+        self.assertEqual(archived, [])
+
+    def test_e2e_tags_are_not_judged_by_this_rule(self):
+        findings, archived = _scan_both(
+            {"openspec/changes/archive/2026-06-14-add-thing/tasks.md": ARCHIVED_TASKS},
+            "tests/e2e/thing.spec.ts",
+            "// @e2e openspec/changes/add-thing/tasks.md#task-1.1\n")
+        self.assertEqual((findings, archived), ([], []))
+
+    def test_a_change_neither_active_nor_archived_is_not_this_rule(self):
+        # Rescued by the capability index: not an archived change.
+        _, archived = _scan_both(
+            {"openspec/specs/cap/spec.md": "# Cap\n"},
+            "lib/Foo.php",
+            "<?php\n/** @spec openspec/changes/other/specs/cap/spec.md */\n")
+        self.assertEqual(archived, [])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

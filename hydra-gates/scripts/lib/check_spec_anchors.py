@@ -55,6 +55,16 @@ resolves to nothing and is reported — that is the case this gate exists for,
 and ``test_check_spec_anchors.py`` proves it still fires for every rule that
 was loosened.
 
+A TAG LEFT IN AN ARCHIVED CHANGE (ADR-140 Decision 6)
+-----------------------------------------------------
+The resolver above follows a change into the archive, so a tag written
+against `openspec/changes/<name>/tasks.md` keeps resolving after the change
+is archived. Resolving is not the same as being right: the canonical target
+is the living requirement, and `/opsx-archive` rewrites change tags to it.
+A `@spec` tag that still resolves only through an archived change is written
+to the log as `@spec points into archived change`, which the runner counts
+apart from the unresolved findings and reports as a warning.
+
 Usage:
     check_spec_anchors.py <log-path> <file>...
 """
@@ -554,12 +564,51 @@ def resolve(
     return cands
 
 
-def scan_files(files: list[str], root: str | None = None) -> list[str]:
-    """Return one finding line per unresolved `@spec` target."""
+def archived_change_of(path: str, root: str, archive_index: dict[str, list[str]]) -> str | None:
+    """The archived change a tag path points into, or None.
+
+    ADR-140 Decision 6: a tag may point at a change's own files only while the
+    change is ACTIVE. `/opsx-archive` rewrites such tags to the living
+    requirement (`openspec/specs/<capability>/spec.md#requirement-<slug>`).
+    A tag still pointing at the change after it was archived is a leftover,
+    in either of two spellings:
+
+      * the archive path itself, `openspec/changes/archive/<date>-<name>/...`
+        (or the legacy `openspec/archive/<name>/...`);
+      * the change's original path, `openspec/changes/<name>/...`, when no
+        active `openspec/changes/<name>/` exists and the archive holds it.
+
+    A change that is neither active nor archived returns None: that tag is
+    judged by the resolver alone (dangling, or rescued by the capability
+    index), not by this rule.
+    """
+    m = re.match(r'openspec/(?:changes/archive|archive)/([^/]+)', path)
+    if m:
+        return m.group(1)
+    m = re.match(r'openspec/changes/([^/]+)/', path)
+    if not m or m.group(1) == 'archive':
+        return None
+    name = m.group(1)
+    if os.path.isdir(os.path.join(root, 'openspec', 'changes', name)):
+        return None
+    dirs = archive_index.get(dedate(name), [])
+    return os.path.basename(sorted(dirs)[0]) if dirs else None
+
+
+def scan(files: list[str], root: str | None = None) -> tuple[list[str], list[str]]:
+    """Return (unresolved, archived) finding lines.
+
+    ``unresolved`` holds one line per `@spec`/`@e2e` target that does not
+    resolve; the runner blocks on its `@spec` half. ``archived`` holds one
+    line per `@spec` tag that RESOLVES but points into an archived change
+    (see ``archived_change_of``); the runner reports those as a warning.
+    A tag is in at most one list: a dangling tag is reported as dangling.
+    """
     root = root or find_repo_root() or os.getcwd()
     archive_index = build_archive_index(root)
     capability_index = build_capability_index(root)
     findings: list[str] = []
+    archived: list[str] = []
     for fp in files:
         try:
             with open(fp, encoding='utf-8', errors='replace') as f:
@@ -580,7 +629,19 @@ def scan_files(files: list[str], root: str | None = None) -> list[str]:
                 if not any(has_anchor(c, frag) for c in candidates):
                     findings.append(
                         f"{fp}: @{tag} anchor not found in {path} → #{frag}")
-    return findings
+                    continue
+            if tag == 'spec':
+                change = archived_change_of(path, root, archive_index)
+                if change:
+                    archived.append(
+                        f"{fp}: @spec points into archived change {change} → {target}"
+                        f" (repoint at openspec/specs/<capability>/spec.md#requirement-<slug>)")
+    return findings, archived
+
+
+def scan_files(files: list[str], root: str | None = None) -> list[str]:
+    """Return one finding line per unresolved `@spec`/`@e2e` target."""
+    return scan(files, root)[0]
 
 
 def main(argv: list[str]) -> int:
@@ -588,9 +649,9 @@ def main(argv: list[str]) -> int:
         print("usage: check_spec_anchors.py <log-path> <file>...", file=sys.stderr)
         return 2
     log_path, files = argv[1], argv[2:]
-    findings = scan_files(files)
+    findings, archived = scan(files)
     with open(log_path, 'a', encoding='utf-8') as g:
-        for line in findings:
+        for line in findings + archived:
             g.write(line + "\n")
     return 0
 
