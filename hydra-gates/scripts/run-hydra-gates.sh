@@ -14067,6 +14067,74 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-137: lib-vocabulary
+#
+# Hydra ADR-130 Decision 2: the top level of lib/ is a closed list. Stock
+# Nextcloud (AppInfo Controller Service Db Migration Settings Listener Event
+# Command BackgroundJob Exception Repair Dashboard Notification Middleware
+# Provider Search Activity), the contract directories (Kernel Contract) and
+# the fleet's (Sections Portal Lifecycle Mcp Resources). One name per role:
+# lib/EventListener/ is retired for lib/Listener/, lib/Cron/ and lib/Job/ for
+# lib/BackgroundJob/. A single-class directory collapses into lib/Service/.
+# An AREA directory, lib/<Area>/<Role>/ of stock role directories plus the
+# area's *Registrar.php, is the second allowed layout (Ruben, 2026-11-30), as
+# openregister's lib/Search/<layer>/.
+#
+# Repo-wide, not diff-scoped: the vocabulary is the shape of one directory.
+# ADVISORY (WARN) until the renames land, as ADR-130 starts it; then
+# HYDRA_GATE_LIB_VOCABULARY_BLOCKING=1 per repo, and HARD fleet-wide.
+# ---------------------------------------------------------------------------
+if [ -d lib ]; then
+    _lv_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-lib-vocabulary.log
+    : > "${_lv_log}"
+    _lv_helper="${SCRIPT_DIR}/lib/check_lib_vocabulary.py"
+    if [ ! -f "${_lv_helper}" ]; then
+        _skip 137 "lib-vocabulary" wiring "check_lib_vocabulary.py not found at ${_lv_helper}, so the lib/ vocabulary was NOT checked by this run."
+    elif ! command -v python3 > /dev/null 2>&1; then
+        _skip 137 "lib-vocabulary" wiring "python3 is not on PATH, so the lib/ vocabulary was NOT checked by this run."
+    else
+        set +e
+        python3 "${_lv_helper}" . > "${_lv_log}" 2>&1
+        _lv_rc=$?
+        set +e
+        grep -E '^\[gate-137\] lib-vocabulary: checked ' "${_lv_log}" 2>/dev/null
+        _lv_why=$(tail -3 "${_lv_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        case "${_lv_rc}" in
+            0)
+                if _helper_finished "${_lv_log}" '^\[gate-137\] lib-vocabulary: checked [0-9]+ top-level'; then
+                    _pass 137 "lib-vocabulary"
+                else
+                    _skip 137 "lib-vocabulary" wiring "check_lib_vocabulary.py exited 0 without its census line, so the lib/ vocabulary is UNVERIFIED by this run. Checker output: ${_lv_why:-<empty>}. See ${_lv_log}."
+                fi
+                ;;
+            1)
+                if _helper_finished "${_lv_log}" '^\[gate-137\] lib-vocabulary: checked [0-9]+ top-level.*, [0-9]+ finding'; then
+                    grep -E '^  [^ ]' "${_lv_log}" 2>/dev/null
+                    _lv_n=$(sed -n 's/^\[gate-137\] lib-vocabulary: checked .*, \([0-9]*\) finding.*/\1/p' "${_lv_log}" | tail -1)
+                    _lv_msg="${_lv_n:-1} top-level lib/ director(y/ies) outside the ADR-130 closed list: a retired name (EventListener, Cron, Job), a single-class directory, or a directory that is neither listed nor an area of role directories. Each is named above. See ${_lv_log}"
+                    if [ "${HYDRA_GATE_LIB_VOCABULARY_BLOCKING:-0}" = "1" ]; then
+                        _fail 137 "lib-vocabulary" "${_lv_msg}"
+                    else
+                        _warn 137 "lib-vocabulary" "${_lv_msg}. Report-only until the renames land (ADR-130): set HYDRA_GATE_LIB_VOCABULARY_BLOCKING=1 for this repo once its lib/ conforms."
+                    fi
+                else
+                    # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                    _skip 137 "lib-vocabulary" wiring "check_lib_vocabulary.py exited 1 without its census line, so it did not finish and the lib/ vocabulary is UNVERIFIED by this run. Checker output: ${_lv_why:-<empty>}. See ${_lv_log}."
+                fi
+                ;;
+            4)
+                _skip 137 "lib-vocabulary" na "$(tail -1 "${_lv_log}" 2>/dev/null | sed 's/^\[gate-137\] lib-vocabulary: //' | cut -c1-240)"
+                ;;
+            *)
+                _skip 137 "lib-vocabulary" wiring "check_lib_vocabulary.py exited ${_lv_rc} without a verdict, so the lib/ vocabulary is UNVERIFIED by this run. Checker output: ${_lv_why:-<empty>}. See ${_lv_log}."
+                ;;
+        esac
+    fi
+else
+    _skip 137 "lib-vocabulary" na "this repo has no lib/ directory, so it has no PHP namespace layout to judge."
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
