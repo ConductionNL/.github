@@ -65,6 +65,9 @@ STRUCTURALLY DEGENERATE — a marker that cannot be naming anything at all. It
 does not, and must not, be read as certifying that what survives is a good
 reason. Judging that needs a purpose-built check (see the residuals in the
 `#400` findings note), not a `len()`.
+
+Gates 16 and 19 additionally apply ADR-140's rule, an identifier or at least 40
+characters, through :func:`meets_reason_rule` at the bottom of this module.
 """
 
 from __future__ import annotations
@@ -210,3 +213,59 @@ def exclude_pattern(tag: str, *, standalone: bool = False) -> str:
     """
     lead = r"^[ \t>*#\-]*" if standalone else ""
     return lead + rf"@{tag}\s+exclude\b[ \t]*(?P<reason>.*?)\s*$"
+
+
+# ---------------------------------------------------------------------------
+# The ADR-140 reason rule: an identifier, or at least 40 characters
+# ---------------------------------------------------------------------------
+#
+# ADR-140 Decision 7 (from the 2026-07-03 amendment of ADR-020): the reason of
+# an ``@spec exclude`` or ``@e2e exclude`` names an identifier a reviewer can
+# look up, or is at least 40 characters of prose. Ruben decided on 2026-12-01
+# that gates 16 and 19 enforce it. The structural floor above stays the
+# minimum; this rule sits on top of it and is asked only by those two gates.
+# Gates 17, 25, 26, 52 and 57 keep ``is_reason_bearing`` alone.
+#
+# What counts as an identifier:
+#   WOO-511, ADR-020, REQ-DASH-003   an upper-case key with a number
+#   hydra#60, ConductionNL/hydra#60  an issue or PR in a named repository
+#   #123                             an issue or PR in this repository
+#   openspec/changes/<change>/       a path into openspec/
+#   https://...                      a URL
+REASON_PROSE_MIN_CHARS = 40
+
+_IDENTIFIER_RE = re.compile(
+    r"(?<![\w-])[A-Z][A-Z0-9]{1,9}(?:-[A-Z][A-Z0-9]*)*-\d{2,}[a-z]?(?![\w-])"
+    r"|(?<![\w#])(?:[\w.-]+/)?[\w.-]*#\d+(?!\w)"
+    r"|(?<![\w/])openspec/[\w./#-]+"
+    r"|https?://\S+"
+)
+
+
+def names_identifier(reason: str | None) -> bool:
+    """True when ``reason`` contains an identifier a reviewer can look up."""
+    return bool(reason) and _IDENTIFIER_RE.search(reason) is not None
+
+
+def meets_reason_rule(reason: str | None) -> bool:
+    """The ADR-140 rule: structurally a reason, AND an identifier or 40+ chars."""
+    if not is_reason_bearing(reason):
+        return False
+    return len(reason) >= REASON_PROSE_MIN_CHARS or names_identifier(reason)
+
+
+def why_reason_rule_fails(reason: str | None) -> str:
+    """Human-facing explanation of a reason that fails :func:`meets_reason_rule`.
+
+    Empty when the reason meets the rule.
+    """
+    floor = why_rejected(reason)
+    if floor:
+        return floor
+    if meets_reason_rule(reason):
+        return ""
+    return (
+        f"reason {reason!r} names no identifier (an issue such as hydra#60, a key "
+        f"such as WOO-511, an openspec/ path or a URL) and is {len(reason)} "
+        f"characters, under the {REASON_PROSE_MIN_CHARS} ADR-140 asks for prose"
+    )

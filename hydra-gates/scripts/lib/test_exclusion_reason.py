@@ -63,13 +63,16 @@ sys.path.insert(0, str(LIB))
 
 from exclusion_reason import (  # noqa: E402
     REASON_MIN_CHARS,
+    REASON_PROSE_MIN_CHARS,
     exclude_pattern,
     is_reason_bearing,
+    meets_reason_rule,
+    why_reason_rule_fails,
     why_rejected,
 )
 
 # An empty run is not a green run — see run-helper-suites.sh on the same trap.
-MIN_ASSERTIONS = 38
+MIN_ASSERTIONS = 60
 
 _passed: list[str] = []
 _failed: list[str] = []
@@ -660,6 +663,115 @@ gate docs) and the frontend ones are not.
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# ADR-140 Decision 7: an identifier, or at least 40 characters (gates 16 and 19)
+# ---------------------------------------------------------------------------
+
+_SHORT_PROSE = "Constructor wiring only."  # the fleet's most common weak reason
+
+
+def suite_adr140_predicate() -> None:
+    print("\n== ADR-140 rule: identifier or 40+ characters ==")
+    for ident in ("WOO-511", "ADR-020", "REQ-DASH-003", "see hydra#60",
+                  "ConductionNL/hydra#60", "tracked in #123",
+                  "openspec/changes/drop-legacy/", "https://example.org/x"):
+        check(f"an identifier is a reason under the ADR-140 rule: {ident!r}",
+              meets_reason_rule(ident), why_reason_rule_fails(ident))
+    check(f"{REASON_PROSE_MIN_CHARS} characters of prose meet the rule",
+          meets_reason_rule("a" * (REASON_PROSE_MIN_CHARS - 4) + " foo"))
+    check("short prose with no identifier fails the rule",
+          not meets_reason_rule(_SHORT_PROSE))
+    check("short prose still passes the structural floor (gates 17/25/26/52/57 "
+          "keep crediting it)", is_reason_bearing(_SHORT_PROSE))
+    for near in ("UTF-8 handling", "PHP-8 compat shim", "DI wiring"):
+        check(f"NEAR-MISS {near!r} is not an identifier", not meets_reason_rule(near))
+    check("40 full stops fail: the structural floor stays the minimum",
+          not meets_reason_rule("." * 40))
+    why = why_reason_rule_fails(_SHORT_PROSE)
+    check("why_reason_rule_fails() names the 40-character threshold",
+          str(REASON_PROSE_MIN_CHARS) in why and "identifier" in why, why)
+    check("why_reason_rule_fails() is EMPTY for a reason meeting the rule",
+          why_reason_rule_fails("WOO-511") == "")
+
+
+def suite_adr140_gate16(tmp: Path) -> None:
+    print("\n== ADR-140 rule in gate-16 ==")
+    base_php = _PHP_HEAD + "}\n"
+
+    app = tmp / "g16-adr140-added"
+    base = make_repo(
+        app,
+        {"lib/Service/SpecProbeService.php": base_php},
+        {"lib/Service/SpecProbeService.php":
+            _PHP_HEAD + _php_method("specWeakAddedProbe", f"@spec exclude {_SHORT_PROSE}") + "}\n"},
+    )
+    rc, out = run_checker("check_spec_coverage.py", app, base)
+    check("gate-16 FAILS an @spec exclude this change ADDS with short prose "
+          "and no identifier", "added @spec exclude" in out and "# count=1" in out and rc == 1,
+          f"rc={rc}\n{out}")
+
+    app = tmp / "g16-adr140-ident"
+    base = make_repo(
+        app,
+        {"lib/Service/SpecProbeService.php": base_php},
+        {"lib/Service/SpecProbeService.php":
+            _PHP_HEAD + _php_method("specIdentAddedProbe", "@spec exclude wiring, hydra#60") + "}\n"},
+    )
+    rc, out = run_checker("check_spec_coverage.py", app, base)
+    check("ANTI-WIDENING gate-16 credits an added exclude that names an identifier",
+          "# count=0" in out and "weak-exclude" not in out and rc == 0, f"rc={rc}\n{out}")
+
+    app = tmp / "g16-adr140-existing"
+    legacy = _PHP_HEAD + _php_method("specWeakLegacyProbe", f"@spec exclude {_SHORT_PROSE}")
+    base = make_repo(
+        app,
+        {"lib/Service/SpecProbeService.php": legacy + "}\n"},
+        {"lib/Service/SpecProbeService.php":
+            legacy + _php_method("specFreshProbe", "@spec openspec/specs/probe/spec.md#requirement-probe")
+            + "}\n"},
+    )
+    rc, out = run_checker("check_spec_coverage.py", app, base)
+    check("gate-16 WARNS, not fails, on an existing weak exclude in a touched file",
+          "# count=0" in out and "# weak-excludes=1" in out and rc == 0
+          and "SpecProbeService.php:" in out, f"rc={rc}\n{out}")
+
+
+def suite_adr140_gate19(tmp: Path) -> None:
+    print("\n== ADR-140 rule in gate-19 ==")
+    spec = "openspec/specs/probe/spec.md"
+    plain = _spec_md("Probe", "adr140 probe scenario", "")
+
+    app = tmp / "g19-adr140-added"
+    base = make_repo(
+        app, {spec: plain},
+        {spec: _spec_md("Probe", "adr140 probe scenario", f"@e2e exclude {_SHORT_PROSE}")},
+    )
+    rc, out = run_checker("check_e2e_coverage.py", app, base)
+    check("gate-19 counts an @e2e exclude this change ADDS with short prose",
+          "added @e2e exclude" in out and "FAIL — 1 scenario" in out, f"rc={rc}\n{out}")
+
+    app = tmp / "g19-adr140-existing"
+    weak = _spec_md("Probe", "adr140 probe scenario", f"@e2e exclude {_SHORT_PROSE}")
+    base = make_repo(app, {spec: weak}, {spec: weak.replace("Fixture.", "Fixture, edited.")})
+    rc, out = run_checker("check_e2e_coverage.py", app, base)
+    check("gate-19 reports an EXISTING weak exclude as an advisory line, not a finding",
+          "WARN weak exclude reason" in out and "# weak-excludes=1" in out and rc == 0,
+          f"rc={rc}\n{out}")
+
+    app = tmp / "g19-adr140-ident"
+    base = make_repo(
+        app, {spec: plain},
+        {spec: _spec_md("Probe", "adr140 probe scenario", "@e2e exclude occ-only, see WOO-511")},
+    )
+    rc, out = run_checker("check_e2e_coverage.py", app, base)
+    check("ANTI-WIDENING gate-19 credits an added exclude naming an identifier",
+          "added @e2e exclude" not in out and "weak exclude" not in out and rc == 0,
+          f"rc={rc}\n{out}")
+
+
+# ---------------------------------------------------------------------------
+
+
 def main() -> int:
     print("== .github#400 — an exclusion reason must not be punctuation ==")
     with tempfile.TemporaryDirectory(prefix="hydra-excl-reason.") as td:
@@ -671,6 +783,9 @@ def main() -> int:
         suite_gate25(tmp)
         suite_gate26(tmp)
         suite_prose_control(tmp)
+        suite_adr140_predicate()
+        suite_adr140_gate16(tmp)
+        suite_adr140_gate19(tmp)
 
     total = len(_passed) + len(_failed)
     print()

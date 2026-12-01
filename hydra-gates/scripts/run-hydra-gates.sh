@@ -4454,16 +4454,26 @@ if [ -d lib ] || [ -d src ]; then
             _skip 16 "spec-coverage" na "this run has NO delta base, and gate-16 is a DELTA gate — it asks which methods THIS CHANGE added or modified without an @spec anchor, which a checkout cannot answer. NO changed method was inspected and @spec traceability is UNVERIFIED by this run. This is NOT a pass, and it is not counted as one. Give it a base to judge (--base <ref> or HYDRA_GATE_BASE_REF=origin/beta); the file scope is independent and every state gate still read the whole tree."
         fi
         sed -i '/^# count=[0-9]*$/d' "${_sc_log}" 2>/dev/null || true
+        # ADR-140 Decision 7: `@spec exclude` reasons already in a touched
+        # file that name no identifier and are under 40 characters. Advisory
+        # (WARNING); the same reason on a line this change adds is a finding.
+        _sc_weak=$(sed -n 's/^# weak-excludes=\([0-9]*\)$/\1/p' "${_sc_log}" | tail -1)
+        [ -z "${_sc_weak}" ] && _sc_weak=0
+        _sc_weak_log="${HYDRA_GATE_LOG_DIR}/hydra-gate-spec-coverage-weak-excludes.log"
+        sed -n 's/^# weak-exclude //p' "${_sc_log}" > "${_sc_weak_log}" 2>/dev/null || true
+        sed -i '/^# weak-exclude/d' "${_sc_log}" 2>/dev/null || true
         _sc_fail=$(wc -l < "${_sc_log}" 2>/dev/null || echo 0)
     else
         _sc_ran=0
         _skip 16 "spec-coverage" wiring "check_spec_coverage.py not found at ${_sc_lib_dir} — no changed method was inspected; @spec traceability (ADR-003/ADR-020) is UNVERIFIED by this run."
     fi
     if [ "${_sc_ran}" -eq 1 ]; then
-        if [ "${_sc_fail}" -eq 0 ]; then
+        if [ "${_sc_fail}" -eq 0 ] && [ "${_sc_weak}" -eq 0 ]; then
             _pass 16 "spec-coverage"
+        elif [ "${_sc_fail}" -eq 0 ]; then
+            _warn 16 "spec-coverage" "${_sc_weak} existing @spec exclude reason(s) in the touched files name no identifier and are under 40 characters (ADR-140 Decision 7; advisory for existing markers, blocking for markers this change adds) — see ${_sc_weak_log}"
         else
-            _fail 16 "spec-coverage" "${_sc_fail} changed method(s) missing @spec — see ${_sc_log}"
+            _fail 16 "spec-coverage" "${_sc_fail} changed method(s) missing @spec or added @spec exclude reason(s) under the ADR-140 rule — see ${_sc_log}"
         fi
     fi
 fi
@@ -4838,7 +4848,15 @@ if [ -d openspec/specs ] || [ -d openspec/changes ] || [ -d tests/e2e ]; then
             _e2e_ran=0
             _skip 19 "e2e-coverage" wiring "check_e2e_coverage.py exited 1 (EXIT_FAIL) but never printed its own 'FAIL — N scenario(s)' summary, so it did not reach the end of its run — there is no finding count and no verdict. Reporting this as a failure would block a PR on a number nobody measured. @e2e traceability (ADR-020) is UNVERIFIED by this run. See ${_e2e_log}."
         elif [ "${_e2e_fail}" -eq 0 ]; then
-            _pass 19 "e2e-coverage"
+            # ADR-140 Decision 7: existing `@e2e exclude` reasons that name no
+            # identifier and are under 40 characters turn the pass into a
+            # warning. A marker this change adds is already in the count.
+            _e2e_weak=$(sed -n 's/^# weak-excludes=\([0-9]*\)$/\1/p' "${_e2e_log}" 2>/dev/null | tail -1)
+            if [ -n "${_e2e_weak}" ] && [ "${_e2e_weak}" -gt 0 ]; then
+                _warn 19 "e2e-coverage" "${_e2e_weak} existing @e2e exclude reason(s) in the inspected specs name no identifier and are under 40 characters (ADR-140 Decision 7, advisory) — see ${_e2e_log}"
+            else
+                _pass 19 "e2e-coverage"
+            fi
         elif [ "${_e2e_fail}" -eq 3 ]; then
             # EMPTY SCOPE. Specs exist; the diff selected none of them. Not a
             # pass — the gate inspected nothing and says so out loud (#242).
