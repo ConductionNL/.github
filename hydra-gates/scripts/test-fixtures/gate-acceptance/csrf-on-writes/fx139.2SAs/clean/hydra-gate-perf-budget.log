@@ -1,0 +1,3 @@
+  tests/performance/budget.json is missing: declare the app's main pages there (ADR-124)
+  no Playwright spec under tests/ calls definePerformanceSpec from @conduction/nextcloud-vue/testing/performance, so no page is measured
+[gate-124] perf-budget: FAIL: 2 finding(s)

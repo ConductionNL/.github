@@ -1,0 +1,1 @@
+lib/Controller/HookController.php:28 method=save rule=no-auth-guard-in-body

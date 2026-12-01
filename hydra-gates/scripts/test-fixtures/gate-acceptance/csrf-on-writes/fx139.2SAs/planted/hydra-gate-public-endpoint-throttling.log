@@ -1,0 +1,3 @@
+FAIL lib/Controller/HookController.php::receive is public (attribute form) with no volume ceiling — add #[AnonRateLimit(limit: N, period: 60)] (ADR-082). Anonymous callers can call it without limit.
+1 public method(s), 0 throttled, 1 unthrottled, 0 inert
+checked 1 file(s)
