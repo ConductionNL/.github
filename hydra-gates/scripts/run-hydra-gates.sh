@@ -14067,6 +14067,57 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-143: portal-no-react
+#
+# No React in the portal (hydra ADR-133 Decisions 9 and 11): no .jsx or .tsx
+# file under portaliq's src/, and no React package (react, react-dom or a
+# scoped @<scope>/<name>-react) in its package.json. NL Design enters the
+# portal through tokens and component CSS on @conduction/nextcloud-vue.
+# Only the app whose info.xml id is portaliq is judged; every other app is NOT
+# APPLICABLE. Repo-wide, not diff-scoped: the rule is about the whole tree.
+# ---------------------------------------------------------------------------
+_pnr_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-portal-no-react.log
+: > "${_pnr_log}"
+_pnr_helper="${SCRIPT_DIR}/lib/check_portal_no_react.py"
+if [ ! -f "${_pnr_helper}" ]; then
+    _skip 143 "portal-no-react" wiring "check_portal_no_react.py not found at ${_pnr_helper}, so the portal was NOT checked for React by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 143 "portal-no-react" wiring "python3 is not on PATH, so the portal was NOT checked for React by this run."
+else
+    set +e
+    python3 "${_pnr_helper}" . > "${_pnr_log}" 2>&1
+    _pnr_rc=$?
+    set +e
+    _pnr_why=$(tail -3 "${_pnr_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_pnr_rc}" in
+        0)
+            if _helper_finished "${_pnr_log}" '^\[gate-143\] portal-no-react: checked [0-9]+ file'; then
+                grep -E '^\[gate-143\] portal-no-react: checked' "${_pnr_log}"
+                _pass 143 "portal-no-react"
+            else
+                _skip 143 "portal-no-react" wiring "check_portal_no_react.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_pnr_why:-<empty>}. See ${_pnr_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_pnr_log}" '^\[gate-143\] portal-no-react: FAIL: [0-9]+ finding'; then
+                grep -E '^\[gate-143\] portal-no-react: checked' "${_pnr_log}"
+                grep -E '^  [^ ]' "${_pnr_log}" 2>/dev/null
+                _pnr_n=$(sed -n 's/^\[gate-143\] portal-no-react: FAIL: \([0-9]*\) finding.*/\1/p' "${_pnr_log}" | tail -1)
+                _fail 143 "portal-no-react" "${_pnr_n:-1} finding(s): React in the portal (ADR-133 Decision 11). Each is named above. See ${_pnr_log}"
+            else
+                _skip 143 "portal-no-react" wiring "check_portal_no_react.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_pnr_why:-<empty>}. See ${_pnr_log}."
+            fi
+            ;;
+        4)
+            _skip 143 "portal-no-react" na "$(tail -1 "${_pnr_log}" 2>/dev/null | sed 's/^\[gate-143\] portal-no-react: not applicable: //' | cut -c1-240)"
+            ;;
+        *)
+            _skip 143 "portal-no-react" wiring "check_portal_no_react.py exited ${_pnr_rc} without a verdict, so nothing is verified by this run. Checker output: ${_pnr_why:-<empty>}. See ${_pnr_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
