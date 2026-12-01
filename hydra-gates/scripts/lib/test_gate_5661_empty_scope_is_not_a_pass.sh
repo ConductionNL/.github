@@ -74,6 +74,8 @@ printf '<?xml version="1.0"?>\n<info>\n <id>leaf</id>\n</info>\n' \
 mkdir -p "${_app}/tests/performance"
 printf '{"app":"leaf","pages":[{"name":"home","path":"/apps/leaf/"}]}\n' > "${_app}/tests/performance/budget.json"
 printf "import { definePerformanceSpec } from '@conduction/nextcloud-vue/testing/performance'\\ndefinePerformanceSpec()\\n" > "${_app}/tests/performance/budget.spec.ts"
+# gate-136 (repository-root) fails an app whose .gitignore misses a path ADR-130 requires.
+printf '%s\n' vendor/ node_modules/ coverage/ playwright-report/ test-results/ .e2e-state/ .phpunit.cache .phpunit.result.cache .stale/ > "${_app}/.gitignore"
 printf '{"name":"leaf","menu":[{"label":"Dashboard","icon":"ViewDashboardOutline","route":"home"}]}\n' \
     > "${_app}/src/manifest.json"
 
