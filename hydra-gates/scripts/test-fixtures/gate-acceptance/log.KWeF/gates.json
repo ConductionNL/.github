@@ -1,0 +1,1046 @@
+{
+ "schema": 1,
+ "app": "planted",
+ "scope": "full",
+ "base": null,
+ "declared": 103,
+ "verdicts": {
+  "not-applicable": 76,
+  "skipped": 21,
+  "pass": 2,
+  "fail": 3,
+  "warning": 1
+ },
+ "gates": [
+  {
+   "gate": 1,
+   "name": "spdx-headers",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "licensing",
+   "reason": "0 tracked PHP file(s) under lib/ in this diff \u2014 nothing was inspected, so missing @license/@copyright headers are UNVERIFIED by this run."
+  },
+  {
+   "gate": 2,
+   "name": "forbidden-patterns",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "0 tracked PHP file(s) under lib/ in this diff \u2014 nothing was inspected, so shipped debug helpers (var_dump/die/exit/error_log/print_r/dd/dump) are UNVERIFIED by this run."
+  },
+  {
+   "gate": 3,
+   "name": "stub-scan",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "scope was empty \u2014 0 tracked .php/.vue file(s) under lib/ or src/ in this diff, so NOTHING was inspected; stub code (unfinished run() bodies, 'In a complete implementation' markers, ignored caller-identity parameters) is UNVERIFIED by this run."
+  },
+  {
+   "gate": 4,
+   "name": "composer-audit",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "dependencies",
+   "reason": "no composer.json \u2014 this repo declares no PHP dependency tree, so there is nothing for `composer audit` to audit."
+  },
+  {
+   "gate": 5,
+   "name": "route-auth",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "no appinfo/routes.php \u2014 this repo registers no HTTP routes, so there is no endpoint for this gate to inspect."
+  },
+  {
+   "gate": 6,
+   "name": "orphan-auth",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "scope was empty \u2014 0 lib/Service or lib/Controller PHP file(s) in this diff, so NOTHING was inspected; orphaned (defined-but-never-called) authorization methods are UNVERIFIED by this run."
+  },
+  {
+   "gate": 7,
+   "name": "no-admin-idor",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "scope was empty \u2014 0 lib/Controller PHP file(s) in this diff, so NOTHING was inspected; unguarded #[NoAdminRequired] endpoints (IDOR, OWASP A01:2021) are UNVERIFIED by this run."
+  },
+  {
+   "gate": 8,
+   "name": "unsafe-auth-resolver",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "scope was empty \u2014 0 lib/Service or lib/Controller PHP file(s) in this diff, so NOTHING was inspected; fail-open auth resolvers (CWE-863) are UNVERIFIED by this run."
+  },
+  {
+   "gate": 9,
+   "name": "semantic-auth",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "scope was empty \u2014 0 lib/Controller PHP file(s) in this diff, so NOTHING was inspected; auth-attribute-vs-body semantic mismatches are UNVERIFIED by this run."
+  },
+  {
+   "gate": 10,
+   "name": "initial-state",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "neither src/ nor js/ exists \u2014 this repo ships no frontend, so there is no code that could read server data out of the DOM."
+  },
+  {
+   "gate": 11,
+   "name": "admin-router",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "no file under src/ or js/ constructs a vue-router (no `createRouter(` / `new VueRouter(`) and none of the four conventional router paths exist \u2014 this app has no client-side router, so an admin component cannot be registered as a frontend route."
+  },
+  {
+   "gate": 12,
+   "name": "nc-input-labels",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/ directory \u2014 this repo ships no .vue component, and <NcSelect>/<NcModal>/<NcDialog> are Vue SFC components that a PHP or HTML template cannot instantiate. gate-40 owns the language-agnostic <input>/<select> label rule for templates/."
+  },
+  {
+   "gate": 13,
+   "name": "modal-isolation",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/ directory \u2014 this repo ships no .vue component, and <NcSelect>/<NcModal>/<NcDialog> are Vue SFC components that a PHP or HTML template cannot instantiate. gate-40 owns the language-agnostic <input>/<select> label rule for templates/."
+  },
+  {
+   "gate": 14,
+   "name": "route-reachability",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no appinfo/routes.php with a controller under lib/ \u2014 there is no controller-to-route mapping for this gate to resolve."
+  },
+  {
+   "gate": 15,
+   "name": "dashboard-antipattern",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json \u2014 this repo declares no manifest, so there are no pages, widgets or handler references for this gate to inspect."
+  },
+  {
+   "gate": 16,
+   "name": "spec-coverage",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "specs",
+   "reason": "wiring: check_spec_coverage.py did not complete \u2014 it never printed its terminal '# count=' marker, so NO changed method was inspected and @spec traceability (ADR-003/ADR-020) is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-spec-coverage.err."
+  },
+  {
+   "gate": 17,
+   "name": "redundant-controller",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: detect-redundant-controllers.py did not complete \u2014 it never printed its terminal '# count=' marker, so NO controller or service method was inspected and ADR-022 pass-through wrappers are UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-redundant-controller.log."
+  },
+  {
+   "gate": 18,
+   "name": "notification-dialect",
+   "verdict": "pass",
+   "findings": 0,
+   "findings_from": "verdict",
+   "scope": "full",
+   "category": "architecture",
+   "reason": ""
+  },
+  {
+   "gate": 19,
+   "name": "e2e-coverage",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "wiring: check_e2e_coverage.py exited 1 (EXIT_FAIL) but never printed its own 'FAIL \u2014 N scenario(s)' summary, so it did not reach the end of its run \u2014 there is no finding count and no verdict. Reporting this as a failure would block a PR on a number nobody measured. @e2e traceability (ADR-020) is UNVERIFIED by this run. See ../../log.KWeF/hydra-gate-e2e-coverage.log."
+  },
+  {
+   "gate": 20,
+   "name": "or-objectservice-api",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no tracked PHP file under lib/ exists in this repository. This run is FULL-SCOPE (the default \u2014 see hydra-gates/ADR-020-SUPERSEDED.md), so the whole tracked tree was enumerated and it contains no such file. NOTHING was inspected and nothing could be, so this is NOT a pass."
+  },
+  {
+   "gate": 21,
+   "name": "conflict-markers",
+   "verdict": "pass",
+   "findings": 0,
+   "findings_from": "verdict",
+   "scope": "full",
+   "category": "other",
+   "reason": ""
+  },
+  {
+   "gate": 22,
+   "name": "manifest-validation",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json \u2014 this repo declares no manifest, so there are no pages, widgets or handler references for this gate to inspect."
+  },
+  {
+   "gate": 23,
+   "name": "or-abstraction-anti-patterns",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: lint-or-abstraction-anti-patterns.sh (/home/rubenlinde/memcap-work/adr-compaction/g130-work/wt-135/hydra-gates/scripts/lint-or-abstraction-anti-patterns.sh) exited non-zero WITHOUT printing its terminal 'or_abstraction_findings=<n>' summary, so lib/ was NOT scanned and NO anti-pattern was measured. That is a crashed linter, not a finding about this repository \u2014 ADR-022 OR-abstraction duplication is UNVERIFIED by this run. Linter output: <empty>. See ../../log.KWeF/hydra-gate-or-abstraction-anti-patterns.log."
+  },
+  {
+   "gate": 24,
+   "name": "integration-parity",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no scripts/check-integration-parity.sh, and this repo registers no integration leaves at all \u2014 no `new LeafDescriptor(` in lib/ and neither `registerIntegration(` nor `integrations.register(` in src/. There is no server\u2194JS pair for parity to correlate."
+  },
+  {
+   "gate": 25,
+   "name": "contract-coverage",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "no appinfo/routes.php \u2014 this repo registers no HTTP routes, so there is no endpoint for this gate to inspect."
+  },
+  {
+   "gate": 26,
+   "name": "visual-coverage",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "no src/ directory \u2014 this repo ships no frontend, so there is no .vue/.js/.ts source for this gate to inspect."
+  },
+  {
+   "gate": 27,
+   "name": "no-phantom-cross-app-rpc",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no lib/ or src/ PHP/Vue/JS/TS file is in scope for this run (no such file in the repository, or the diff touches none under ADR-020), so no cross-app call site was inspected. Nothing was judged and nothing could be."
+  },
+  {
+   "gate": 28,
+   "name": "license-triangle",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "licensing",
+   "reason": "lib/ exists but this repo has no composer.json, so there is no `license` declaration for per-file @license tags to be compared against. This gate compares two declarations and only one exists here."
+  },
+  {
+   "gate": 29,
+   "name": "gitignore-then-commit",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "this check is intrinsically diff-relative \u2014 it asks whether THIS change adds an ignore rule over files that are already tracked \u2014 and this run has NO delta base, so there is no set of newly-added rules to look up. Nothing was inspected and nothing could be, and no change to this repository could make a baseless run able to answer it. It runs on every PR, at any file scope."
+  },
+  {
+   "gate": 30,
+   "name": "public-monitoring",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "no appinfo/routes.php + a controller under lib/ in this repository \u2014 there is no routed monitoring endpoint to judge."
+  },
+  {
+   "gate": 31,
+   "name": "img-alt",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 32,
+   "name": "semantic-controls",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 33,
+   "name": "axe-core",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/ and no tests/axe/report.json \u2014 no frontend to run axe-core against in this repo."
+  },
+  {
+   "gate": 34,
+   "name": "window-confirm",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 35,
+   "name": "img-alt-empty-only",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 36,
+   "name": "tabindex-positive",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 37,
+   "name": "aria-hidden-focusable",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 38,
+   "name": "skip-link",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no document for a skip link to be missing from."
+  },
+  {
+   "gate": 39,
+   "name": "button-name",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 40,
+   "name": "form-label-association",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 41,
+   "name": "html-lang",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no templates/ and no appinfo/templates/ \u2014 this repo ships no server-rendered HTML document to carry a lang attribute."
+  },
+  {
+   "gate": 42,
+   "name": "link-text-quality",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 43,
+   "name": "table-headers",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 44,
+   "name": "autocomplete-attr",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 45,
+   "name": "prefers-reduced-motion",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "accessibility",
+   "reason": "no src/, templates/ or appinfo/templates/ \u2014 this repo renders no markup, so there is no DOM for this accessibility gate to inspect."
+  },
+  {
+   "gate": 46,
+   "name": "spec-anchor-existence",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "specs",
+   "reason": "scope was empty \u2014 0 lib/, src/, tests/, appinfo/ or scripts/ file(s) in this diff, so NO @spec or @e2e target was resolved. Diff-scoped out under ADR-020: nothing in this repository is missing, and no change the author could make would let this gate inspect a file the diff does not contain. It runs on the next PR that touches annotated code."
+  },
+  {
+   "gate": 47,
+   "name": "security-change-has-tests",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "this run has NO delta base, so there is no change set to classify. This gate compares a change's hunks against the tests it touched; with no base there is no such pair, and no change in this repository could create one. Give it a base (--base <ref> or HYDRA_GATE_BASE_REF) and it runs at any file scope."
+  },
+  {
+   "gate": 48,
+   "name": "csrf-cochange",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "this run has NO delta base, so there is no removal to detect. Whether a controller DROPPED @NoCSRFRequired is a property of a CHANGE SET, not of a checkout, and no change in this repository could make a baseless run able to answer it. Give it a base (--base <ref> or HYDRA_GATE_BASE_REF) and it runs at any file scope."
+  },
+  {
+   "gate": 49,
+   "name": "controller-exception-translation",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "scope was empty \u2014 0 lib/Controller PHP file(s) in this repo or this diff, so NO controller method was inspected; untranslated service exceptions (HTTP 500 on a defended path) are UNVERIFIED by this run."
+  },
+  {
+   "gate": 50,
+   "name": "security-config-fail-mode",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "scope was empty \u2014 0 lib/**/*Controller.php or *Service.php file(s) in this repo or this diff, so NO config read was inspected; a security-relevant key silently defaulting to empty is UNVERIFIED by this run."
+  },
+  {
+   "gate": 51,
+   "name": "schema-property-titles",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "wiring: check_schema_property_meta.py exited 1 \u2014 2 register file(s) were in scope and no verdict was produced; schema properties missing a human-friendly title/description are UNVERIFIED by this run. See ../../log.KWeF/hydra-gate-schema-property-titles.log.err."
+  },
+  {
+   "gate": 52,
+   "name": "custom-widget-ratchet",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/**/*.{js,ts,vue} file(s) in this repo, so there is no component registry to hold a custom kind:\"widget\" entry and no ratchet to compute."
+  },
+  {
+   "gate": 53,
+   "name": "effective-manifest-crossref",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json \u2014 this repo declares no manifest, so there are no pages, widgets or handler references for this gate to inspect."
+  },
+  {
+   "gate": 54,
+   "name": "relation-dialect",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: check_relation_dialect.py exited 1 \u2014 2 register file(s) were in scope and no verdict was produced; non-canonical relation dialects (ADR-062 rules 6/7/10) are UNVERIFIED by this run, and so is its advisory WARN half. See ../../log.KWeF/hydra-gate-relation-dialect.log.err."
+  },
+  {
+   "gate": 55,
+   "name": "detail-page-discipline",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "scope was empty \u2014 0 src/manifest.json or src/manifest.d/*.json file(s) in this repo or this diff, so NO type:\"detail\" page was inspected; ADR-062 grid discipline (render-path shadowing, widgets\u2194layout integrity, widget icons, row/viewAll routes) is UNVERIFIED by this run."
+  },
+  {
+   "gate": 56,
+   "name": "register-handler-resolution",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: check_register_handler_resolution.py exited 1 \u2014 2 register file(s) were in scope and NONE were judged; whether every referenced handler class/method resolves is UNVERIFIED by this run. This helper always exits 0 when it runs, so this is a crash, not a finding count. See ../../log.KWeF/hydra-gate-register-handler-resolution.err."
+  },
+  {
+   "gate": 57,
+   "name": "orphaned-write-capability",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "no lib/Service PHP in this repo \u2014 there is no service layer for a write capability to be orphaned in."
+  },
+  {
+   "gate": 58,
+   "name": "e2e-networkidle",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "no tests/e2e/ files in this repo \u2014 there is no Playwright suite in which a wait could fail to settle."
+  },
+  {
+   "gate": 59,
+   "name": "unclosable-gate",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: check_unclosable_gate.py exited 1 without printing its terminal summary line, so NO PHP composition root was judged and read-but-never-written config gates (ADR-076 rule 3) are UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-unclosable-gate.log."
+  },
+  {
+   "gate": 60,
+   "name": "icon-vocabulary",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json \u2014 this app declares no menu icon for the ADR-077 vocabulary to constrain."
+  },
+  {
+   "gate": 61,
+   "name": "listener-work-placement",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no lib/AppInfo/ \u2014 this repo has no Nextcloud composition root, so it registers no object-event listener."
+  },
+  {
+   "gate": 62,
+   "name": "store-plane",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "wiring: check_store_and_settings_surface.py --gate store exited 1 without printing its terminal 'checked N manifest(s)' summary or any FAIL line, so NO manifest was judged and ADR-080 store-plane naming/discovery is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-store-plane.log."
+  },
+  {
+   "gate": 63,
+   "name": "settings-surface",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "wiring: check_store_and_settings_surface.py --gate settings exited 1 without printing its terminal 'checked N manifest(s)' summary or any FAIL line, so NO manifest was judged and ADR-079 settings placement is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-settings-surface.log."
+  },
+  {
+   "gate": 64,
+   "name": "apphost-autoload-prelude",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no lib/AppInfo/ \u2014 this repo has no Nextcloud composition root, so there is no register() in which an AppHost reference could resolve too early."
+  },
+  {
+   "gate": 65,
+   "name": "coding-standard-adoption",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "no composer.json and no phpcs.xml \u2014 this repo ships no PHP for a coding standard to apply to."
+  },
+  {
+   "gate": 66,
+   "name": "openregister-dependency-shape",
+   "verdict": "fail",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "the checker did not print its terminal 'checked N file(s)' line, so it did NOT complete \u2014 this is a crash, not a clean tree. See ../../log.KWeF/hydra-gate-openregister-dependency-shape.log"
+  },
+  {
+   "gate": 67,
+   "name": "openregister-contract-parity",
+   "verdict": "fail",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "the checker did not print its terminal 'checked N file(s)' line, so it did NOT complete \u2014 this is a crash, not a clean tree. See ../../log.KWeF/hydra-gate-openregister-contract-parity.log"
+  },
+  {
+   "gate": 68,
+   "name": "duplicate-index-pages",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json \u2014 this repo declares no manifest, so there are no pages, widgets or handler references for this gate to inspect."
+  },
+  {
+   "gate": 69,
+   "name": "page-type-discipline",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "scope was empty \u2014 0 src/manifest.json or src/manifest.d/*.json file(s) in this repo or this diff, so NO page was inspected; page-type discipline (typed-component integrity, mislabelled custom pages, custom-page ratchet) is UNVERIFIED by this run."
+  },
+  {
+   "gate": 70,
+   "name": "walkthrough-flows-stop",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "scope was empty \u2014 0 src/manifest.json file(s) in this repo or this diff, so NO tour was inspected; walkthrough flows coverage is UNVERIFIED by this run."
+  },
+  {
+   "gate": 82,
+   "name": "public-endpoint-throttling",
+   "verdict": "fail",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "the checker did not print its terminal 'checked N file(s)' line, so it did NOT inspect the tree; see ../../log.KWeF/hydra-gate-public-endpoint-throttling.log"
+  },
+  {
+   "gate": 83,
+   "name": "contract-surface-shift",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no lib/Contract/ \u2014 this repo publishes no contract interface, so it exposes no method surface whose magic-versus-declared shape consumers could have doubled."
+  },
+  {
+   "gate": 84,
+   "name": "npm-supply-chain-config",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "dependencies",
+   "reason": "no package.json \u2014 this repo installs nothing from npm, so there is no dependency resolution for a release-age cooldown to govern."
+  },
+  {
+   "gate": 93,
+   "name": "composer-cooldown-config",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "dependencies",
+   "reason": "no composer.json \u2014 this repo has no Composer surface, so there is no dependency resolution for a release-age cooldown to govern."
+  },
+  {
+   "gate": 94,
+   "name": "retired-git-host-metadata",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "licensing",
+   "reason": "wiring: check_retired_git_host.py exited 1 without printing its terminal 'checked N shipped metadata file(s)' summary, so the shipped repository URLs are UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-retired-git-host-metadata.log."
+  },
+  {
+   "gate": 95,
+   "name": "adr-number-collision",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "specs",
+   "reason": "wiring: check_adr_number_collision.py exited 1 without printing its terminal 'checked N ADR file(s)' summary, so ADR numbering is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-adr-number-collision.log."
+  },
+  {
+   "gate": 96,
+   "name": "manifest-copy-style",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "wiring: check_manifest_copy_style.py exited 1 without printing its terminal 'checked N manifest string(s)' summary, so manifest copy is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-manifest-copy-style.log."
+  },
+  {
+   "gate": 97,
+   "name": "system-elevation-reachability",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "wiring: check_system_elevation.py exited 1 without printing its terminal 'checked N PHP file(s)' summary, so the elevation boundary is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-system-elevation.log."
+  },
+  {
+   "gate": 98,
+   "name": "repair-step-registration",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no delta base was resolved, so there is no changed-file set to read and no repair-step registration was inspected. This gate judges what a change ADDS; with no base it has nothing to judge, and saying so is not the same as passing."
+  },
+  {
+   "gate": 100,
+   "name": "setup-demo-data-first",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no delta base was resolved, so there is no changed-file set and no manifest was inspected. This gate judges what a change TOUCHES; with no base it has nothing to judge."
+  },
+  {
+   "gate": 101,
+   "name": "demo-data-coverage",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "no delta base was resolved, so there is no changed-file set and no descriptor was inspected. This gate judges what a change TOUCHES; with no base it has nothing to judge, and saying so is not the same as passing."
+  },
+  {
+   "gate": 102,
+   "name": "manifest-l10n-coverage",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "wiring: check_manifest_l10n_coverage.py exited 1 without printing its terminal 'checked N manifest string(s)' summary, so manifest translation coverage is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-manifest-l10n-coverage.log."
+  },
+  {
+   "gate": 103,
+   "name": "locale-duplication",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "wiring: check_locale_duplication.py exited 1 without printing its terminal 'checked N locale(s)' summary, so cross-locale duplication is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-locale-duplication.log."
+  },
+  {
+   "gate": 104,
+   "name": "reports-one-page",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json \u2014 this repo declares no manifest, so there are no pages, widgets or handler references for this gate to inspect."
+  },
+  {
+   "gate": 105,
+   "name": "duplicate-page-refresh",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "wiring: check_duplicate_page_refresh.py exited 1 without printing its terminal 'checked N page surface(s)' summary, so duplicate Refresh controls are UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-duplicate-page-refresh.log."
+  },
+  {
+   "gate": 106,
+   "name": "cross-app-schema-slug",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: check_cross_app_schema_slug.py exited 1 without printing its terminal 'checked N descriptor(s)' summary, so cross-app slug claims are UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-cross-app-schema-slug.log."
+  },
+  {
+   "gate": 107,
+   "name": "app-chrome",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json \u2014 this app declares no manifest-driven navigation for the ADR-114 chrome to sit in (ADR-040 Tier-0 by the first half of Decision 7's test; the second half, pages.length == 0, is answered by the checker itself)."
+  },
+  {
+   "gate": 108,
+   "name": "shipped-object-properties",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no delta base was resolved, so there is no changed-file set. This gate judges the objects and schemas a change TOUCHES; with no base it has nothing to judge, and saying so is not the same as passing. Give it a base (--base <ref> or HYDRA_GATE_BASE_REF) and it runs at any file scope."
+  },
+  {
+   "gate": 109,
+   "name": "seed-required-slugs",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "wiring: check_seed_required_slugs.py exited 1 without printing its terminal 'checked N required slug(s)' summary, so the seed's schema list is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-seed-required-slugs.log."
+  },
+  {
+   "gate": 110,
+   "name": "migration-version-bump",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "no delta base was resolved, so there is no merge-base version to compare against. This gate judges what a change ADDS; with no base it has nothing to judge, and saying so is not the same as passing. Give it a base (--base <ref> or HYDRA_GATE_BASE_REF) and it runs at any file scope."
+  },
+  {
+   "gate": 111,
+   "name": "flow-node-taxonomy",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: check_flow_node_taxonomy.py exited 1 without printing its terminal 'checked N flow node file(s)' summary, so NO node was inspected and the step types this app serves are UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-flow-node-taxonomy.log."
+  },
+  {
+   "gate": 112,
+   "name": "newman-reach",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "this repo commits no *.postman_collection.json, so there is no API suite for CI to reach."
+  },
+  {
+   "gate": 113,
+   "name": "exclusion-evidence",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "specs",
+   "reason": "this repo has no openspec/specs, so it declares no exclusions to evidence."
+  },
+  {
+   "gate": 114,
+   "name": "header-action-budget",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "ui",
+   "reason": "no src/manifest.json and no src/manifest.d/ \u2014 this app declares no manifest-driven pages, so it has no header actions bar to grow."
+  },
+  {
+   "gate": 115,
+   "name": "stale-fleet-app-id",
+   "verdict": "warning",
+   "findings": 0,
+   "findings_from": "verdict",
+   "scope": "full",
+   "category": "architecture",
+   "reason": "0 finding(s): 0 cross-app lookup(s) naming a retired app id or namespace, 0 register slug(s) the owning app has migrated away from. Each answers false, 404s, or reads zero rows rather than erroring, so the integration is inert and nothing reports it. Report-only: set HYDRA_GATE_STALE_FLEET_APP_ID_BLOCKING=1 for this repo once they are corrected. See ../../log.KWeF/hydra-gate-stale-fleet-app-id.log"
+  },
+  {
+   "gate": 116,
+   "name": "connections-declaration",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "this app ships no lib/Settings/connections.json, so it declares no connections to check."
+  },
+  {
+   "gate": 119,
+   "name": "procedure-code",
+   "verdict": "skipped",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "wiring: check_procedure_code.py exited 1 without its FAIL summary, so it did not finish and the count is UNVERIFIED by this run. Checker output: <empty>. See ../../log.KWeF/hydra-gate-procedure-code.log."
+  },
+  {
+   "gate": 120,
+   "name": "register-version-needs-app-version",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "this repo has no appinfo/info.xml or no lib/Settings, so it ships no register configuration a repair step imports."
+  },
+  {
+   "gate": 121,
+   "name": "register-auth-dialect",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "security",
+   "reason": "no register document under lib/Settings exists in this repository. This run is FULL-SCOPE (the default \u2014 see hydra-gates/ADR-020-SUPERSEDED.md), so the whole tracked tree was enumerated and it contains no such file. NOTHING was inspected and nothing could be, so this is NOT a pass."
+  },
+  {
+   "gate": 122,
+   "name": "sig-maintainability",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "no measured source file in this repository (php, js, ts, vue, py outside tests and Sigrid's default excludes)"
+  },
+  {
+   "gate": 123,
+   "name": "sig-floor",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "this repository has no .github/sig-floor.json; generate it with `check_sig_floor.py write .` to adopt the floor, or list five-star files in .sig/five-star-files.txt"
+  },
+  {
+   "gate": 124,
+   "name": "perf-budget",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "other",
+   "reason": "not applicable: no appinfo/info.xml, so this is not a Nextcloud app with pages to budget"
+  },
+  {
+   "gate": 135,
+   "name": "application-lifecycle",
+   "verdict": "not-applicable",
+   "findings": null,
+   "findings_from": null,
+   "scope": "full",
+   "category": "architecture",
+   "reason": "this repo has no lib/AppInfo/*.php, so it has no register() or boot() to judge."
+  }
+ ]
+}
