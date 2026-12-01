@@ -14067,6 +14067,74 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-138: frontend-bundle-hygiene
+#
+# What the production bundle carries (hydra ADR-131, Decisions 5 and 11):
+#   - the production devtool is 'hidden-source-map' (vite: sourcemap 'hidden');
+#   - no package.json dependency that nothing imports;
+#   - no full-barrel `lodash` import (import per function);
+#   - no direct `vue-apexcharts` / `vue3-apexcharts` import (CnChartWidget).
+# Diff-scoped per ADR-020: under --scope-to-diff the devtool rule runs when a
+# build config changed, the dependency rule only for dependencies the diff
+# added, the import rules on changed files under src/.
+#
+# WARNING-ONLY to start, as ADR-131 states: most of the fleet still ships
+# 'source-map' or false. HYDRA_GATE_FRONTEND_BUNDLE_HYGIENE_BLOCKING=1 makes it
+# block per repo; it becomes hard fleet-wide once the fleet is clean.
+# ---------------------------------------------------------------------------
+_fbh_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-frontend-bundle-hygiene.log
+: > "${_fbh_log}"
+_fbh_helper="${SCRIPT_DIR}/lib/check_frontend_bundle_hygiene.py"
+if [ ! -f package.json ]; then
+    _skip 138 "frontend-bundle-hygiene" na "no package.json, so this repo builds no frontend bundle to judge."
+elif [ ! -f "${_fbh_helper}" ]; then
+    _skip 138 "frontend-bundle-hygiene" wiring "check_frontend_bundle_hygiene.py not found at ${_fbh_helper}, so no bundle rule was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 138 "frontend-bundle-hygiene" wiring "python3 is not on PATH, so no bundle rule was checked by this run."
+else
+    _fbh_args=()
+    if [ "${SCOPE_TO_DIFF}" = "1" ]; then
+        _fbh_scope="${HYDRA_GATE_LOG_DIR}/hydra-gate-138-scope.txt"
+        printf '%s\n' "${CHANGED_FILES}" > "${_fbh_scope}" 2>/dev/null
+        _fbh_args+=("--changed-files-file=${_fbh_scope}" "--base=${BASE_REF}")
+    fi
+    set +e
+    python3 "${_fbh_helper}" . "${_fbh_args[@]}" > "${_fbh_log}" 2>&1
+    _fbh_rc=$?
+    set +e
+    _fbh_why=$(tail -3 "${_fbh_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_fbh_rc}" in
+        0)
+            if _helper_finished "${_fbh_log}" '^\[gate-138\] frontend-bundle-hygiene: checked '; then
+                grep -E '^\[gate-138\] frontend-bundle-hygiene: checked' "${_fbh_log}"
+                _pass 138 "frontend-bundle-hygiene"
+            else
+                _skip 138 "frontend-bundle-hygiene" wiring "check_frontend_bundle_hygiene.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_fbh_why:-<empty>}. See ${_fbh_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_fbh_log}" '^\[gate-138\] frontend-bundle-hygiene: FAIL: [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_fbh_log}" 2>/dev/null
+                _fbh_n=$(sed -n 's/^\[gate-138\] frontend-bundle-hygiene: FAIL: \([0-9]*\) finding.*/\1/p' "${_fbh_log}" | tail -1)
+                if [ "${HYDRA_GATE_FRONTEND_BUNDLE_HYGIENE_BLOCKING:-0}" = "1" ]; then
+                    _fail 138 "frontend-bundle-hygiene" "${_fbh_n:-1} finding(s): the production bundle ships source maps, an unused dependency, the lodash barrel or a hand-rolled apexcharts (ADR-131). Each is named above. See ${_fbh_log}"
+                else
+                    _warn 138 "frontend-bundle-hygiene" "${_fbh_n:-1} finding(s): the production bundle ships source maps, an unused dependency, the lodash barrel or a hand-rolled apexcharts (ADR-131). Each is named above. Report-only: set HYDRA_GATE_FRONTEND_BUNDLE_HYGIENE_BLOCKING=1 for this repo once they are corrected. See ${_fbh_log}"
+                fi
+            else
+                _skip 138 "frontend-bundle-hygiene" wiring "check_frontend_bundle_hygiene.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_fbh_why:-<empty>}. See ${_fbh_log}."
+            fi
+            ;;
+        4)
+            _skip 138 "frontend-bundle-hygiene" na "$(tail -1 "${_fbh_log}" 2>/dev/null | sed 's/^\[gate-138\] frontend-bundle-hygiene: //' | cut -c1-240)"
+            ;;
+        *)
+            _skip 138 "frontend-bundle-hygiene" wiring "check_frontend_bundle_hygiene.py exited ${_fbh_rc} without a verdict, so nothing is verified by this run. Checker output: ${_fbh_why:-<empty>}. See ${_fbh_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
