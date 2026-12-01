@@ -40,7 +40,10 @@ USAGE
                 list, for an empty state to be distinguishable from a populated
                 one, and for a detail page to have siblings to page between)
   --check       validate an existing mock descriptor instead of writing one;
-                exits non-zero when a schema and its mock have drifted apart
+                exits non-zero when a schema and its mock have drifted apart.
+                Also validates the objects of the app's example sets
+                (`lib/Settings/example-sets/`) against its schemas, with
+                placeholders replaced by stand-ins (ADR-138 Decision 8).
   --keep        preserve objects already present for a schema, and top up only
                 the schemas that are short. Curated data survives regeneration.
 """
@@ -701,7 +704,7 @@ def _merge_definition(existing: dict | None, incoming: dict) -> dict:
     return merged
 
 
-def _component_files(app_dir: str) -> list[tuple[str, dict]]:
+def _component_files(app_dir: str, include_mock: bool = False) -> list[tuple[str, dict]]:
     """Every non-mock file an app ships that carries a `components` block.
 
     🔴 WIDER THAN `_descriptors`, DELIBERATELY. A schema definition does not
@@ -717,6 +720,10 @@ def _component_files(app_dir: str) -> list[tuple[str, dict]]:
 
     The predicate that finds the files must be as wide as the thing being
     collected. Registers still come from the narrow set below.
+
+    `include_mock` keeps `type: mock` descriptors too. Only the example-set
+    check wants them: openregister's `brp` and `kvk` registers are mocks, and
+    an example set writes its cast into them.
     """
     found = []
     for path in sorted(glob.glob(os.path.join(app_dir, "lib", "**", "*.json"), recursive=True)):
@@ -738,7 +745,7 @@ def _component_files(app_dir: str) -> list[tuple[str, dict]]:
             continue
         marker = data.get("x-openregister")
         marker = marker if isinstance(marker, dict) else {}
-        if marker.get("type") == "mock":
+        if marker.get("type") == "mock" and not include_mock:
             continue
         found.append((path, data))
     return found
@@ -847,7 +854,7 @@ def _excluded_schemas(app_dir: str) -> dict[str, str]:
     return excluded
 
 
-def _descriptors(app_dir: str) -> list[tuple[str, dict]]:
+def _descriptors(app_dir: str, include_mock: bool = False) -> list[tuple[str, dict]]:
     """The subset that DECLARES a register — the authority on register->schema.
 
     Kept narrow on purpose: the `fallback` rule below ("a register that names
@@ -857,7 +864,7 @@ def _descriptors(app_dir: str) -> list[tuple[str, dict]]:
     """
     return [
         (path, data)
-        for path, data in _component_files(app_dir)
+        for path, data in _component_files(app_dir, include_mock)
         if isinstance(data["components"].get("registers"), dict)
         and bool(data["components"]["registers"])
     ]
@@ -892,7 +899,7 @@ def _owns_register(data: dict, app_id: str | None) -> bool:
 
 
 def _register_schema_map(
-    app_dir: str, app_id: str | None = None
+    app_dir: str, app_id: str | None = None, include_mock: bool = False
 ) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, dict]]:
     """Resolve which schemas each register actually carries.
 
@@ -926,14 +933,14 @@ def _register_schema_map(
     # and silently discarded the other — so which half of `ticket` the demo
     # data was generated against depended on a filename. Neither outcome is
     # wrong-looking: both produce a valid object against a real schema.
-    for _path, data in _component_files(app_dir):
+    for _path, data in _component_files(app_dir, include_mock):
         decl_schemas = data["components"].get("schemas")
         if isinstance(decl_schemas, dict):
             for name, spec in decl_schemas.items():
                 if isinstance(spec, dict):
                     definitions[name] = _merge_definition(definitions.get(name), spec)
 
-    for _path, data in _descriptors(app_dir):
+    for _path, data in _descriptors(app_dir, include_mock):
         # A register another app declares is not this app's to seed — see
         # _owns_register.
         if not _owns_register(data, app_id):
@@ -1468,9 +1475,416 @@ def check(app_dir: str, app_id: str, per_schema: int, only: set[str] | None = No
                 )
                 break
 
-    print(f"checked {checked} schema(s)")
+    set_objects, set_failures = check_example_sets(app_dir, app_id, only)
+    failures += set_failures
+
+    print(f"checked {checked} schema(s), {set_objects} example-set object(s)")
+
+    # 🔴 NOTHING INSPECTED IS NOT A PASS. A diff touching only lib/ JSON that is
+    # neither a descriptor nor an example set judged nothing.
+    if checked == 0 and set_objects == 0 and not failures:
+        return 4
 
     return 1 if failures else 0
+
+
+# ---------------------------------------------------------------------------
+# EXAMPLE SETS ARE CHECKED STATICALLY TOO (ADR-138 Decision 8)
+# ---------------------------------------------------------------------------
+#
+# An example set is the second kind of demo data: hand-written objects in
+# `lib/Settings/example-sets/<set>.json` and `<set>.d/*.json`, with
+# placeholders the loader fills at install (`{{cast:sanne.bsn}}`,
+# `{{object:case.id}}`, `{{date:+7@thu}}`). Until now the only check was
+# `occ openregister:example-set:install <set> --check` on a live instance with
+# every app of the set enabled, and a pull request that skipped it shipped a
+# fragment that refuses the whole set at install.
+#
+# This reads the same objects without an instance. Each placeholder is
+# replaced with a stand-in of the shape the loader would write: a uuid for an
+# object or lookup id, a date for `{{date:}}`, an ISO moment for
+# `{{datetime:}}`. A placeholder whose value the static check cannot know (a
+# cast member's field, a register id) gets a value derived from the property
+# it fills, so only the shape of the declared data is judged. The filled
+# object is then validated against the app's own schema with `_validate`, the
+# same judge the mock register gets.
+#
+# Two things fail besides an invalid object, because the loader refuses them
+# too: a placeholder of a kind the loader does not know, and an object that
+# names a register this app owns but a schema it does not define.
+#
+# Not judged: `changes` (their target is found at install), and objects in a
+# register another app owns (that app's schemas are not in this tree; the
+# live `--check` still covers them). Both are counted as skipped.
+
+EXAMPLE_SET_DIR = os.path.join("lib", "Settings", "example-sets")
+
+_PLACEHOLDER = re.compile(r"\{\{([^{}]+)\}\}")
+_WHOLE_PLACEHOLDER = re.compile(r"^\{\{([^{}]+)\}\}$")
+
+# Every kind `ExampleSetValues` resolves. Anything else is a gap at install.
+_PLACEHOLDER_KINDS = {
+    "cast", "view", "task", "flow", "accessLink", "account",
+    "lookup", "organisation", "instance", "register", "schema",
+    "object", "file", "date", "datetime",
+}
+
+STAND_IN_UUID = "00000000-0000-4000-8000-000000000000"
+STAND_IN_DATE = "2026-01-01"
+STAND_IN_DATETIME = "2026-01-01T09:00:00+00:00"
+STAND_IN_URL = "https://example.invalid"
+
+# Cast fields whose shape a schema pattern checks, as text a pattern accepts.
+# The cast lives in OpenRegister's tree, so the real value is not here.
+_CAST_STAND_INS = {
+    "bsn": "999990019",
+    "kvk": "12345678",
+    "vestigingsnummer": "000012345678",
+    "postcode": "1234AB",
+    "email": "stand-in@example.invalid",
+    "birthDate": STAND_IN_DATE,
+    "registeredOn": STAND_IN_DATE,
+    "incorporatedOn": STAND_IN_DATE,
+}
+
+
+def _example_set_files(app_dir: str) -> list[str]:
+    """Every example-set JSON file the app ships, relative to `app_dir`."""
+    base = os.path.join(app_dir, EXAMPLE_SET_DIR)
+    found = glob.glob(os.path.join(base, "*.json")) + glob.glob(os.path.join(base, "*.d", "*.json"))
+    return sorted(os.path.relpath(path, app_dir) for path in found)
+
+
+def _set_name(rel: str) -> str:
+    """The set a file belongs to: `zuiddrecht.json` and `zuiddrecht.d/x.json` are both `zuiddrecht`."""
+    parent = os.path.basename(os.path.dirname(rel))
+    if parent.endswith(".d"):
+        return parent[:-2]
+    return os.path.splitext(os.path.basename(rel))[0]
+
+
+def _load_json(path: str) -> Any:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def _stand_in_for(inner: str, spec: Any, declared: dict[str, dict]) -> tuple[bool, Any]:
+    """The stand-in for one placeholder, and whether its kind is one the loader knows.
+
+    `spec` is the schema of the property the placeholder fills, or None.
+    `declared` is the fragment's own objects by key, for `{{object:key.field}}`.
+    """
+    kind, _, rest = inner.partition(":")
+    rest = rest.strip()
+    if kind not in _PLACEHOLDER_KINDS:
+        return False, None
+
+    tail = rest.rsplit(".", 1)[-1] if "." in rest else ""
+    if kind == "date":
+        return True, STAND_IN_DATE
+    if kind == "datetime":
+        return True, STAND_IN_DATETIME
+    if kind == "instance":
+        return True, STAND_IN_URL
+    if kind == "file":
+        return True, 1
+    if kind in ("lookup", "organisation"):
+        return True, STAND_IN_UUID
+    if kind == "object":
+        key, _, path = rest.partition(".")
+        # The loader fills `object:` only from an object of the same set's
+        # fragment; any other key is a gap that refuses the set.
+        if key not in declared or not path:
+            return False, None
+        if path in ("id", "uuid"):
+            return True, STAND_IN_UUID
+        value: Any = (declared.get(key) or {}).get("data")
+        for part in path.split(".") if path else []:
+            value = value.get(part) if isinstance(value, dict) else None
+        if value is not None and not (isinstance(value, str) and "{{" in value):
+            return True, value
+    elif tail in ("id", "uuid") and kind in ("view", "task", "flow", "accessLink"):
+        return True, STAND_IN_UUID
+    elif tail == "url":
+        return True, STAND_IN_URL
+    elif kind == "cast" and tail in _CAST_STAND_INS and not isinstance(spec, dict):
+        return True, _CAST_STAND_INS[tail]
+
+    # A value only the live install knows (a cast field, a register id, a
+    # field the register writes): derived from the property it fills.
+    if isinstance(spec, dict):
+        return True, _value(tail or kind, spec, 0)
+    return True, "stand-in"
+
+
+def _fill_stand_ins(value: Any, spec: Any, declared: dict[str, dict], unknown: list[str]) -> Any:
+    """`value` with every placeholder replaced by a stand-in; unknown kinds are collected."""
+    if isinstance(value, dict):
+        props = spec.get("properties") if isinstance(spec, dict) else None
+        props = props if isinstance(props, dict) else {}
+        return {k: _fill_stand_ins(v, props.get(k), declared, unknown) for k, v in value.items()}
+    if isinstance(value, list):
+        items = spec.get("items") if isinstance(spec, dict) else None
+        return [_fill_stand_ins(v, items, declared, unknown) for v in value]
+    if not isinstance(value, str) or "{{" not in value:
+        return value
+
+    whole = _WHOLE_PLACEHOLDER.match(value)
+    if whole:
+        known, stand_in = _stand_in_for(whole.group(1).strip(), spec, declared)
+        if not known:
+            unknown.append(value)
+            return value
+        return stand_in
+
+    def _as_text(match: re.Match) -> str:
+        known, stand_in = _stand_in_for(match.group(1).strip(), None, declared)
+        if not known:
+            unknown.append(match.group(0))
+            return match.group(0)
+        if stand_in is True or stand_in is False:
+            return "true" if stand_in else "false"
+        return str(stand_in) if not isinstance(stand_in, (dict, list)) else "stand-in"
+
+    return _PLACEHOLDER.sub(_as_text, value)
+
+
+def _schema_by_slug(definitions: dict[str, dict], slug: str) -> dict | None:
+    """The definition an object's `schema` names, by definition key or by `slug`."""
+    if isinstance(definitions.get(slug), dict):
+        return definitions[slug]
+    for definition in definitions.values():
+        if isinstance(definition, dict) and definition.get("slug") == slug:
+            return definition
+    return None
+
+
+def _unique_lists(node: Any) -> Any:
+    """`required` and `enum` without repeats: merged overlays concatenate them, and jsonschema rejects a repeat."""
+    if isinstance(node, dict):
+        out = {k: _unique_lists(v) for k, v in node.items()}
+        for key in ("required", "enum"):
+            if isinstance(out.get(key), list):
+                seen: list = []
+                for item in out[key]:
+                    if item not in seen:
+                        seen.append(item)
+                out[key] = seen
+        return out
+    if isinstance(node, list):
+        return [_unique_lists(item) for item in node]
+    return node
+
+
+def _as_openregister_judges(body: dict, schema: dict) -> tuple[dict, dict]:
+    """The object and schema as OpenRegister's `ValidateObject` prepares them.
+
+    The live `--check` runs that validator, so the static check reads the
+    same rules or it reports objects the loader accepts:
+
+    - a computed property (`computed` or `calculation`) is dropped from the
+      object and from `required`;
+    - an optional property accepts null, unless it is an enum without null;
+    - an optional property holding `''`, `[]` (when its items are not
+      constrained) or null on an enum is not validated;
+    - a `translatable` property accepts a map of values by language.
+    """
+    schema = _unique_lists(schema)
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    computed = {
+        name for name, spec in props.items()
+        if isinstance(spec, dict) and (spec.get("computed") is not None or spec.get("calculation") is not None)
+    }
+    required = [r for r in schema.get("required") or [] if isinstance(r, str) and r not in computed] \
+        if isinstance(schema.get("required"), list) else []
+
+    new_props: dict[str, Any] = {}
+    for name, spec in props.items():
+        if not isinstance(spec, dict):
+            new_props[name] = spec
+            continue
+        spec = dict(spec)
+        enum = spec.get("enum")
+        if name not in required and not (isinstance(enum, list) and enum and None not in enum):
+            kind = spec.get("type")
+            if isinstance(kind, str) and kind in _JSON_SCHEMA_TYPES:
+                spec["type"] = [kind, "null"]
+            elif isinstance(kind, list) and "null" not in kind:
+                spec["type"] = [*kind, "null"]
+        if spec.get("translatable") is True:
+            scalar = {k: v for k, v in spec.items() if k != "translatable"}
+            spec = {"anyOf": [scalar, {"type": "object", "additionalProperties": scalar}]}
+        new_props[name] = spec
+
+    kept: dict[str, Any] = {}
+    for name, value in body.items():
+        if name in computed:
+            continue
+        if name not in required:
+            spec = props.get(name) if isinstance(props.get(name), dict) else {}
+            if value == "" or value is None and isinstance(spec.get("enum"), list) and None not in spec["enum"]:
+                continue
+            if value == [] and not (
+                (spec.get("minItems") or 0) > 0 or "maxItems" in spec or spec.get("uniqueItems") is True
+            ):
+                continue
+        kept[name] = value
+
+    prepared = {**schema, "properties": new_props}
+    if required:
+        prepared["required"] = required
+    else:
+        prepared.pop("required", None)
+    return kept, prepared
+
+
+def _deep_merge(base: Any, overlay: Any) -> Any:
+    """OpenRegister's `RegisterDocumentLoader::deepMergeConfig`: maps merge by key, lists concatenate, scalars overlay."""
+    if not isinstance(base, (dict, list)) or not isinstance(overlay, (dict, list)):
+        return overlay
+    if isinstance(base, list) and isinstance(overlay, list):
+        return base + overlay
+    if isinstance(base, dict) and isinstance(overlay, dict):
+        merged = dict(base)
+        for key, value in overlay.items():
+            merged[key] = _deep_merge(merged[key], value) if key in merged else value
+        return merged
+    return overlay
+
+
+def _example_set_schemas(app_dir: str, app_id: str) -> tuple[set[str], dict[str, dict]]:
+    """The registers this app owns and the schema definitions to judge its example sets by.
+
+    The app's real descriptors win. A mock descriptor only adds what they lack:
+    openregister's `brp` and `kvk` registers exist only as mocks, while an app's
+    generated mock may carry a stale copy of a schema its real descriptor has
+    since changed.
+    """
+    registers, _owns, _first_wins = _register_schema_map(app_dir, app_id)
+    mock_registers, _mock_owns, mock_definitions = _register_schema_map(app_dir, app_id, include_mock=True)
+
+    # 🔴 MERGED THE WAY OPENREGISTER LOADS THEM, not first-wins. A
+    # `register.d/` overlay widens a property: pipelinq's
+    # `94-relationship-from-lead.json` adds `lead` to `relationship.fromType`,
+    # and OpenRegister's `deepMergeConfig` concatenates the two enums. Keeping
+    # the first file's property would call every `lead` row invalid.
+    files = sorted(
+        _component_files(app_dir),
+        key=lambda item: ("register.d" in item[0].split(os.sep), item[0]),
+    )
+    definitions: dict[str, dict] = {}
+    for _path, data in files:
+        for name, spec in _as_dict(data["components"].get("schemas")).items():
+            if isinstance(spec, dict):
+                definitions[name] = _deep_merge(definitions.get(name, {}), spec)
+    for name, definition in mock_definitions.items():
+        definitions.setdefault(name, definition)
+    owned: set[str] = set()
+    for slug, reg in {**mock_registers, **registers}.items():
+        owned.add(slug)
+        if isinstance(reg.get("slug"), str):
+            owned.add(reg["slug"])
+    return owned, definitions
+
+
+def check_example_sets(app_dir: str, app_id: str, only: set[str] | None = None) -> tuple[int, int]:
+    """Validate the objects of the app's example sets against its schemas.
+
+    `only` limits the judgement to the example-set files the caller named.
+    Returns (objects checked, failures); prints a FAIL line per failure.
+    """
+    files = _example_set_files(app_dir)
+    in_scope = [rel for rel in files if only is None or rel in only]
+    if not in_scope:
+        return 0, 0
+
+    own_registers, definitions = _example_set_schemas(app_dir, app_id)
+
+    # The objects of each set's whole fragment, by key: a `.d` file quotes
+    # objects its main file declares, and the other way round.
+    fragment_objects: dict[str, dict[str, dict]] = {}
+    for rel in files:
+        data = _load_json(os.path.join(app_dir, rel))
+        objects = data.get("objects") if isinstance(data, dict) else None
+        for obj in objects if isinstance(objects, list) else []:
+            if isinstance(obj, dict) and isinstance(obj.get("key"), str):
+                fragment_objects.setdefault(_set_name(rel), {})[obj["key"]] = obj
+
+    checked = failures = skipped = 0
+    for rel in in_scope:
+        data = _load_json(os.path.join(app_dir, rel))
+        if not isinstance(data, dict):
+            failures += 1
+            print(f"FAIL {app_id}: example set {rel} is not a readable JSON object")
+            continue
+        declared = fragment_objects.get(_set_name(rel), {})
+        objects = data.get("objects")
+        for obj in objects if isinstance(objects, list) else []:
+            if not isinstance(obj, dict):
+                continue
+            key = obj.get("key", "<no key>")
+            register = str(obj.get("register", ""))
+            schema_slug = str(obj.get("schema", ""))
+            if register not in own_registers:
+                skipped += 1
+                continue
+
+            checked += 1
+            schema = _schema_by_slug(definitions, schema_slug)
+            if schema is None:
+                failures += 1
+                print(
+                    f"FAIL {app_id}: example set {rel} object '{key}' names schema "
+                    f"'{schema_slug}' in register '{register}', and this app defines no such "
+                    f"schema (ADR-138 Decision 8). The loader refuses the set at install."
+                )
+                continue
+
+            body = obj.get("data")
+            if not isinstance(body, dict):
+                failures += 1
+                print(f"FAIL {app_id}: example set {rel} object '{key}' has no `data` object")
+                continue
+
+            verbatim = {f for f in obj.get("verbatimFields") or [] if isinstance(f, str)}
+            unknown: list[str] = []
+            filled = {
+                field: value if field in verbatim
+                else _fill_stand_ins(value, (schema.get("properties") or {}).get(field), declared, unknown)
+                for field, value in body.items()
+            }
+            if unknown:
+                failures += 1
+                print(
+                    f"FAIL {app_id}: example set {rel} object '{key}' uses placeholder(s) the "
+                    f"loader cannot fill: {', '.join(sorted(set(unknown)))} (ADR-138 Decision 8). "
+                    f"An `object:` placeholder names `<key>.<field>` of an object in this set's "
+                    f"own fragment; a field that keeps its own placeholders belongs in `verbatimFields`."
+                )
+                continue
+
+            for field in obj.get("jsonFields") or []:
+                if isinstance(field, str) and isinstance(filled.get(field), (dict, list)):
+                    filled[field] = json.dumps(filled[field])
+
+            error = _validate(*_as_openregister_judges(filled, schema))
+            if error is not None:
+                failures += 1
+                print(
+                    f"FAIL {app_id}: example set {rel} object '{key}' "
+                    f"({register}/{schema_slug}) does not satisfy its schema — {error} "
+                    f"(ADR-138 Decision 8)"
+                )
+
+    if skipped:
+        print(
+            f"SKIP {app_id}: {skipped} example-set object(s) in a register another app owns; "
+            f"that app's schemas are not in this tree, so the live `--check` judges them."
+        )
+    return checked, failures
 
 
 def main(argv: list[str]) -> int:
