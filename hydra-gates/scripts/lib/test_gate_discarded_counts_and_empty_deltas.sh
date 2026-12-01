@@ -884,9 +884,17 @@ fi
 #                          lizard misparses those languages until the fixed
 #                          release (terryyin/lizard#549). PHP findings block.
 #
+#   144  portal-public-widgets hydra ADR-133 Decision 11. A NEW gate, advisory
+#                          as the ADR orders ("WARN with a count, HARD once the
+#                          count is zero"). Measured 2026-12-01: portaliq places
+#                          30 widget keys 228 times that the shared registry
+#                          does not mark public: true; they render through
+#                          portaliq's own PUBLIC_WIDGETS map instead. Per-repo
+#                          opt-in: HYDRA_GATE_PORTAL_PUBLIC_WIDGETS_BLOCKING=1.
+#
 # All of them are worked down per app and flipped back individually; the
 # findings print on every run either way, so none is hidden.
-_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124"
+_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124 144"
 
 _runner_src="${GF_PKG_ROOT}/scripts/run-hydra-gates.sh"
 _warn_gates="$(grep -oE '^[[:space:]]*_warn[[:space:]]+[0-9]+' "${_runner_src}" \
