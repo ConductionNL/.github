@@ -25,13 +25,14 @@
 # capability rule table (OR_CAPABILITY_RULES below) — one row per ADR-022
 # abstraction-table capability. Detects app-local stacks duplicating an
 # OR-owned capability (e.g. lib/Service/Avg/*, *SyncQueue*, Archival*Service,
-# Tenant*Middleware, Postgres search_path tenancy). New OR capabilities
+# Tenant*Middleware, Postgres search_path tenancy, and since ADR-128 an app's
+# own tables in lib/Db/, which blocks from the start). New OR capabilities
 # extend the gate by adding a row, not code. Capability rules have their own
 # bake-in epoch (HYDRA_OR_CAPABILITY_GATE_BLOCK_AFTER_EPOCH).
 #
 # THE ADR-022 EXCEPTION CLAUSE APPLIES TO EVERY RULE HERE, not only to the
 # capability table. An app-local ADR under openspec/architecture/ that
-# references ADR-022, names the affected path AND names the rules it covers
+# references ADR-022 (or its successor ADR-128), names the affected path AND names the rules it covers
 # (a `Gate 23 rules:` line) suppresses the finding for exactly that path under
 # exactly those rules; the suppression is printed with the ADR that bought it;
 # an ADR with no sunset date is printed as a warning; an ADR whose sunset has
@@ -235,6 +236,11 @@ _code_lines() {
     ' "$1" 2>/dev/null
 }
 
+# Every `... | grep` below reads its whole input instead of using `grep -q`.
+# Under `set -o pipefail`, `grep -q` exits at the first match, the writer dies
+# of SIGPIPE, and the pipeline reports failure for a file that matched, so the
+# verdict depended on timing.
+
 # Tokens that mean "this file performs its own HTTP call".
 _PDOK_DIRECT_TRANSPORT='file_get_contents|fopen[[:space:]]*\(|stream_context_create|curl_init|curl_exec|curl_setopt|GuzzleHttp|HttpClient|XMLHttpRequest|fetch[[:space:]]*\(|axios\.(get|post|put|request)|\$\.ajax'
 
@@ -259,12 +265,12 @@ if [ "${APP_ID}" != "openconnector" ] && [ "${APP_ID}" != "integriq" ]; then
         [ -z "${_pf}" ] && continue
         _pf_code="$(_code_lines "${_pf}")"
         # (a) host mentioned only in prose → not a call site.
-        if ! printf '%s\n' "${_pf_code}" | grep -q "api\\.pdok\\.nl"; then
+        if ! printf '%s\n' "${_pf_code}" | grep "api\\.pdok\\.nl" > /dev/null; then
             _pdok_prose="${_pdok_prose}${_pf}"$'\n'
             continue
         fi
         # (b) own transport alongside the host → direct call.
-        if printf '%s\n' "${_pf_code}" | grep -qE "${_PDOK_DIRECT_TRANSPORT}"; then
+        if printf '%s\n' "${_pf_code}" | grep -E "${_PDOK_DIRECT_TRANSPORT}" > /dev/null; then
             _pdok_direct="${_pdok_direct}${_pf}"$'\n'
             continue
         fi
@@ -272,7 +278,7 @@ if [ "${APP_ID}" != "openconnector" ] && [ "${APP_ID}" != "integriq" ]; then
         # BOTH provider ids: a leaf app repointed at `/apps/integriq/api/pdok`
         # after the rename is routing correctly, and matching only the old name
         # would read that as a direct call and flag it.
-        if printf '%s\n' "${_pf_code}" | grep -qiE 'openconnector|integriq'; then
+        if printf '%s\n' "${_pf_code}" | grep -iE 'openconnector|integriq' > /dev/null; then
             _pdok_routed="${_pdok_routed}${_pf}"$'\n'
             continue
         fi
@@ -487,9 +493,12 @@ END {
 }
 '
 
+# An exception ADR cites ADR-022 or its successor ADR-128 (the data-layer theme
+# ADR that absorbed ADR-022, ADR-070 and the rest of the data rules). keepiq's
+# and launchpad's `lib/Db/` exception ADRs cite only ADR-128.
 EXCEPTION_RECORDS=""
 if [ -d openspec/architecture ]; then
-    _exception_adrs="$(grep -rl 'ADR-022' openspec/architecture --include='*.md' 2>/dev/null || true)"
+    _exception_adrs="$(grep -rlE 'ADR-022|ADR-128' openspec/architecture --include='*.md' 2>/dev/null || true)"
     while IFS= read -r _adr; do
         [ -f "${_adr}" ] || continue
         # The sunset is the LATEST ISO date on a line that says "sunset" —
@@ -661,7 +670,7 @@ _filter_exceptions() {  # <rule-key> <file-list>
 # PRINTED, never silently dropped, and the question is asked of CODE lines, so
 # a docblock naming the mapper buys nothing.
 _or_audit_consumer() {  # <path> -> 0 when the file writes through OR's audit trail
-    _code_lines "$1" | grep -qE 'AuditTrailMapper|createAuditTrailEntry'
+    _code_lines "$1" | grep -E 'AuditTrailMapper|createAuditTrailEntry' > /dev/null
 }
 
 if [ "${IS_OR}" -eq 0 ]; then
@@ -749,11 +758,19 @@ if [ "${NOW_EPOCH}" -ge "${CAP_BLOCK_AFTER_EPOCH}" ]; then
     CAP_MODE=1
 fi
 
-# Format: <capability-key>|<match-kind>|<pattern>|<guidance>
-#   match-kind: path → find -path glob under SEARCH_ROOT
+# Format: <capability-key>|<match-kind>|<pattern>|<guidance>[|hard]
+#   match-kind: path → find -path glob under SEARCH_ROOT; `{root}` in the
+#                      pattern is replaced by SEARCH_ROOT
 #               name → find -iname glob under SEARCH_ROOT
 #               grep → content grep over *.php under SEARCH_ROOT
+#   hard:       the row blocks whatever the bake-in epoch says
+#
+# The local-tables row is ADR-128 Decision 2: an app that keeps data in its own
+# tables (entities and mappers in lib/Db/) carries an app-local exception ADR
+# naming them. Hard from the start (Ruben, 2026-11-30). keepiq and launchpad are
+# the recognised exceptions and carry those ADRs.
 OR_CAPABILITY_RULES=(
+    'local-tables (ADR-128)|path|{root}/Db/*.php|app-local tables in lib/Db/ — keep the data in OpenRegister, or name these paths in an app-local exception ADR (ADR-128 Decision 2)|hard'
     'avg-dsar-workflow (ADR-047)|path|*/Service/Avg/*.php|app-local AVG/DSAR stack — consume OR lib/Service/Gdpr (DataSubjectRequestService et al.)'
     'mdm-surface (ADR-045)|name|*SyncQueue*.php|app-local MDM sync-queue — consume the OR MDM surface'
     'archival-destruction-workflow|name|Archival*Service.php|app-local archival/e-Depot chain — consume OR archival + destruction workflow'
@@ -771,9 +788,10 @@ OR_CAPABILITY_RULES=(
 # covers rule 7, and is now told on every run to say so explicitly.
 
 CAP_FOUND_ANY=0
-flag_capability() {
+flag_capability() {  # <key> <detail> [hard]
     _cap_rule="$1"
     _cap_detail="$2"
+    _cap_hard="${3:-}"
     if [ "${CAP_FOUND_ANY}" -eq 0 ]; then
         if [ "${CAP_MODE}" -eq 1 ]; then
             echo "❌ OR-owned capability duplication (ADR-051 §4; BLOCK mode after $(date -u -d "@${CAP_BLOCK_AFTER_EPOCH}" +%Y-%m-%d)):"
@@ -784,6 +802,11 @@ flag_capability() {
     CAP_FOUND_ANY=1
     FOUND_ANY=1
     FINDING_COUNT=$((FINDING_COUNT + 1))
+    if [ "${_cap_hard}" = "hard" ]; then
+        echo "  [or-capability:${_cap_rule}] ${_cap_detail} [hard: blocks in every mode]"
+        EXIT_CODE=1
+        return
+    fi
     echo "  [or-capability:${_cap_rule}] ${_cap_detail}"
     if [ "${CAP_MODE}" -eq 1 ]; then
         EXIT_CODE=1
@@ -794,9 +817,12 @@ flag_capability() {
 # entirely (mirrors the openconnector skip on the PDOK rule above).
 if [ "${IS_OR}" -eq 0 ]; then
     for _rule_row in "${OR_CAPABILITY_RULES[@]}"; do
-        IFS='|' read -r _cap_key _cap_kind _cap_pattern _cap_msg <<< "${_rule_row}"
+        IFS='|' read -r _cap_key _cap_kind _cap_pattern _cap_msg _cap_level <<< "${_rule_row}"
         case "${_cap_kind}" in
-            path) _cap_matches="$(find "${SEARCH_ROOT}" -type f -path "${_cap_pattern}" 2>/dev/null || true)" ;;
+            path)
+                _cap_pattern="${_cap_pattern//\{root\}/${SEARCH_ROOT%/}}"
+                _cap_matches="$(find "${SEARCH_ROOT}" -type f -path "${_cap_pattern}" 2>/dev/null || true)"
+                ;;
             name) _cap_matches="$(find "${SEARCH_ROOT}" -type f -iname "${_cap_pattern}" 2>/dev/null || true)" ;;
             grep)
                 # A COMMENT MUST NOT MANUFACTURE A FINDING (#415/#423).
@@ -828,7 +854,7 @@ if [ "${IS_OR}" -eq 0 ]; then
                 _cap_matches=""
                 while IFS= read -r _cap_cand; do
                     [ -z "${_cap_cand}" ] && continue
-                    if _code_lines "${_cap_cand}" | grep -q -e "${_cap_pattern}"; then
+                    if _code_lines "${_cap_cand}" | grep -e "${_cap_pattern}" > /dev/null; then
                         _cap_matches="${_cap_matches}${_cap_cand}"$'\n'
                     fi
                 done <<< "${_cap_raw}"
@@ -851,7 +877,7 @@ if [ "${IS_OR}" -eq 0 ]; then
         done <<< "${_cap_matches}"
         _cap_hits="$(printf '%s' "${_cap_hits}")"
         [ -z "${_cap_hits}" ] && continue
-        flag_capability "${_cap_key}" "${_cap_msg}"
+        flag_capability "${_cap_key}" "${_cap_msg}" "${_cap_level}"
         echo "${_cap_hits}" | sed 's/^/    /'
     done
 fi
