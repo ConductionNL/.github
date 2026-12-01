@@ -26,6 +26,10 @@ app (scripts/fixtures/coverage-merge) with a real coverage driver:
                  can tell a merge from a copy.
   * refusals     a missing part, a file that holds no coverage and no part at
                  all each exit 1 and write no report.
+  * cache key    the `phpunit` and `phpunit-shards` jobs each write
+                 COVERAGE_CACHE_KEY, the key of a commit's kept coverage. The
+                 sharded job's must be the `phpunit` job's in its sharded
+                 form, or a pull request never finds what a push kept.
 
 --positive-control makes the merge keep the first part only and requires
 `equal` to go red, with that merge exiting 0 and writing a report that covers
@@ -66,6 +70,21 @@ SHARDS = 2
 PLAN_ENV = {"DURATIONS_FILE": "", "DURATIONS_SHA256": "", "CONFIG": "", "OUT": "", "ALLOW_EMPTY": ""}
 # Keep the first part only: the merge a dropped part would produce.
 DROP = ("$merged->merge($part);", "// dropped")
+# The part of the `phpunit` job's COVERAGE_CACHE_KEY that is `shards` when sharded.
+CACHE_KEY_FLAVOUR = "${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}"
+
+
+def cache_key_failure(workflow: Path) -> str | None:
+    """Why the two jobs' COVERAGE_CACHE_KEY disagree, or None when they agree."""
+    jobs = (yaml.safe_load(workflow.read_text(encoding="utf-8")).get("jobs") or {})
+    keys = {name: ((jobs.get(name) or {}).get("env") or {}).get("COVERAGE_CACHE_KEY") for name in ("phpunit", "phpunit-shards")}
+    if not keys["phpunit"] or not keys["phpunit-shards"]:
+        return f"a job has no COVERAGE_CACHE_KEY in its env: {keys}"
+    if keys["phpunit"].count(CACHE_KEY_FLAVOUR) != 1:
+        return f"the phpunit job's key no longer ends in the sharded/database part {CACHE_KEY_FLAVOUR!r}: {keys['phpunit']}"
+    if keys["phpunit"].replace(CACHE_KEY_FLAVOUR, "shards") != keys["phpunit-shards"]:
+        return f"phpunit-shards writes {keys['phpunit-shards']!r}, the phpunit job reads {keys['phpunit']!r} sharded"
+    return None
 
 
 def heredoc(workflow: Path, opener: str, closer: str, step_id: str | None = None, name: str | None = None) -> str:
@@ -212,6 +231,10 @@ def main() -> int:
     workflow = Path(args.workflow)
     plan = heredoc(workflow, "<<'PYEOF'", "PYEOF", step_id=PLAN_STEP_ID)
     merge = heredoc(workflow, "<<'PHPEOF'", "PHPEOF", name=MERGE_STEP_NAME)
+    key_failure = cache_key_failure(workflow)
+    if key_failure is not None:
+        print(f"::error::cache key: {key_failure}")
+        return 1
 
     with tempfile.TemporaryDirectory() as raw:
         if args.positive_control:

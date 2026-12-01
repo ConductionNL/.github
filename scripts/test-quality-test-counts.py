@@ -101,8 +101,12 @@ MUTATIONS = [
      "playwright-crashed-shard", "a crashed shard left out of the lines"),
     ("compute", "bullets = shard_lines(legs, crashed, 1)", "pass",
      "playwright-sharded-failing", "Playwright's failing shards not named"),
-    ("compute", 'failed = [r for r in rows if r.get("shard") and r["failed"]]', "failed = []",
+    ("compute", 'failed = [r for r in rows if r.get("shard") and (r["failed"] or r.get("job_failed"))]', "failed = []",
      "cell-sharded-failing-shard", "a failing shard not named in the cell"),
+    ("compute", '(r["failed"] or r.get("job_failed"))', 'r["failed"]',
+     "cell-sharded-job-failed", "a shard that failed with every test passed not named in the cell"),
+    ("phpunit", 'counts["job_failed"] = True', "pass",
+     "phpunit-sharded-job-failed", "a shard's failed job not recorded"),
     ("compute", 'elif e.get("failures") is not None and e.get("errored") is not None:', "elif False:",
      "list-one-leg", "a shard's failures and errors read as one number"),
     ("compute", "if not crashed and not groups:", "if True:",
@@ -505,8 +509,19 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     got = read_counts(d)
     check("phpunit-sharded", got.get("group") == "PHP 8.3, NC stable35, pgsql" and got.get("shard") == 2
           and got.get("shards") == 3 and got.get("run") == phpunit_real.get("run")
-          and got.get("failures") == 1 and got.get("errored") == 0,
+          and got.get("failures") == 1 and got.get("errored") == 0 and "job_failed" not in got,
           f"want the counts with group, shard 2 and shards 3, got exit {proc.returncode} {got}\n{proc.stderr}")
+
+    for case, status, want in (("phpunit-sharded-job-failed", "failure", True),
+                               ("phpunit-sharded-job-failed", "success", None)):
+        d = r.case_dir(f"{case}-{status}")
+        out = d / "test-counts" / "phpunit-leg.json"
+        proc = r.run("phpunit", d, [str(FIXTURES / "phpunit-10.5-junit.xml")],
+                     {"LEG": "PHP 8.3, NC stable35, pgsql, shard 1 of 3", "GROUP": "PHP 8.3, NC stable35, pgsql",
+                      "SHARD": "1", "SHARDS": "3", "TOTAL": "3", "OUT": str(out), "JOB_STATUS": status})
+        got = read_counts(d)
+        check(case, got.get("job_failed") is want,
+              f"job status {status}: want job_failed {want}, got exit {proc.returncode} {got}\n{proc.stderr}")
 
     d = r.case_dir("phpunit-sharded-no-junit")
     out = d / "test-counts" / "phpunit-leg.json"
@@ -538,6 +553,17 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                {"phpunit": "success"})
     check("cell-sharded-green", cells.get("PHPUNIT_COUNTS") == "412/412",
           f"want the three shards added up to one leg, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    # Failed with every test passed (risky tests, or the merge-base step after
+    # the suite): named, and sent to its log.
+    risky = dict(shard(1, 100, 100), failures=0, errored=0, job_failed=True)
+    code, cells, log = compute(r, "cell-sharded-job-failed",
+                               {"phpunit-1.json": risky, "phpunit-2.json": shard(2, 150, 150),
+                                "phpunit-3.json": shard(3, 162, 162)},
+                               {"phpunit": "failure"})
+    want = "412/412<br>3 shards in total:<br>• Shard 1: no test failed, the shard failed for another reason — see its log"
+    check("cell-sharded-job-failed", cells.get("PHPUNIT_COUNTS") == want,
+          f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-sharded-failing-shard",
                                {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": shard(2, 150, 147, failed=3),

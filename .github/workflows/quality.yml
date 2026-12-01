@@ -496,7 +496,7 @@ on:
         type: number
         default: 1
       enable-coverage-guard:
-        description: "Enforce the coverage ratchet — READ-ONLY, never commits. On a PULL REQUEST the merge base is measured in the phpunit job and the change must not reduce coverage against it; the floor is measured, not typed, so it cannot go stale and there is nothing for an author to keep up to date. On a PUSH the committed .coverage-baseline is enforced as a conservative fail-safe floor (below it fails; above it is fine). PRs may raise that floor but never lower it. Requires scripts/coverage-guard.php supporting --against; the workflow probes for it and fails loudly rather than silently downgrading the check."
+        description: "Enforce the coverage ratchet — READ-ONLY, never commits. On a PULL REQUEST the merge base is measured in the phpunit job, or its report restored from the Actions cache when an earlier run of that commit kept it, and the change must not reduce coverage against it; the floor is measured, not typed, so it cannot go stale and there is nothing for an author to keep up to date. On a PUSH the committed .coverage-baseline is enforced as a conservative fail-safe floor (below it fails; above it is fine). PRs may raise that floor but never lower it. Requires scripts/coverage-guard.php supporting --against; the workflow probes for it and fails loudly rather than silently downgrading the check."
         required: false
         type: boolean
         default: false
@@ -3983,6 +3983,13 @@ jobs:
     permissions:
       contents: read
 
+    # The cache key of a commit's coverage report, without the commit (see "A
+    # COMMIT'S COVERAGE IS MEASURED ONCE" at `Restore the merge base's
+    # coverage`). The `phpunit-shards` job writes the sharded form of the same
+    # key; scripts/test-phpunit-coverage-merge.py fails when the two differ.
+    env:
+      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ inputs.php-version }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}
+
     # A service whose `image` evaluates to an empty string is not started, which
     # is how one job definition serves several backends. All three are keyed off
     # matrix.database rather than inputs.database so a multi-database matrix
@@ -4693,14 +4700,10 @@ jobs:
       # zaakafhandelapp#247 (merge ref cb1439f3):
       #   old logic -> b233af99  (no phpunit at that commit -> hard failure)
       #   new logic -> 27027b32  (merge-base of a92d8707 and 986730b8)
-      - name: Measure merge-base coverage
+      - name: Resolve the merge base
+        id: merge-base
         if: ${{ inputs.enable-coverage-guard && github.event_name == 'pull_request' && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
-          SHARDED: ${{ inputs.phpunit-shards > 1 }}
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ inputs.phpunit-shards }}
-          DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
-          DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -4711,8 +4714,8 @@ jobs:
 
           # A RELEASE PROMOTION HAS NO RATCHET TO RUN, AND ITS BASE CANNOT BOOT.
           #
-          # This step runs the BASE's test suite inside the HEAD's environment.
-          # `server/` is checked out once, at
+          # `Measure merge-base coverage` runs the BASE's test suite inside the
+          # HEAD's environment. `server/` is checked out once, at
           # `needs.nextcloud-matrix.outputs.single-server` (the numerically
           # highest stable branch), and is never moved when the app is rewound
           # to the merge base. For a feature branch that is harmless: the merge
@@ -4773,7 +4776,7 @@ jobs:
           # ordinary work and must keep facing the ratchet.
           case "$PR_HEAD_REF" in
             development|beta|release/beta-to-main-*)
-              echo "::notice::Release promotion ($PR_HEAD_REF -> $BASE_REF): skipping the merge-base coverage ratchet. Its merge base is the previous release point and cannot be booted in this job's Nextcloud environment, and every commit in the diff already passed the ratchet on its own pull request into $PR_HEAD_REF. The committed .coverage-baseline floor is still enforced by the next step."
+              echo "::notice::Release promotion ($PR_HEAD_REF -> $BASE_REF): skipping the merge-base coverage ratchet. Its merge base is the previous release point and cannot be booted in this job's Nextcloud environment, and every commit in the diff already passed the ratchet on its own pull request into $PR_HEAD_REF. The committed .coverage-baseline floor is still enforced by 'Guard coverage baseline'."
               exit 0
               ;;
           esac
@@ -4794,6 +4797,80 @@ jobs:
             echo "::warning::Neither the merge ref nor origin/$BASE_REF was available; falling back to the event payload's base.sha=$BASE_SHA, which is the base tip as of PR creation and may be stale."
           fi
           echo "head=$HEAD_SHA merge-base=$MERGE_BASE"
+          echo "sha=$MERGE_BASE" >> "$GITHUB_OUTPUT"
+
+      # ── A COMMIT'S COVERAGE IS MEASURED ONCE, NOT ON EVERY RUN ────────────
+      #
+      # Measuring the merge base runs the whole suite (or this shard's part of
+      # it) a second time under Xdebug: on thematiq#2368 (run 46402119227) one
+      # shard of the same split ran 28.6 minutes on the head and 11 more on its
+      # merge base, a job of 42 minutes against the 45-minute limit. And it
+      # measured the same commit over and over: every push to a pull request
+      # re-measures a merge base that has not moved, and every pull request
+      # into `development` re-measures a commit that `development`'s own push
+      # run already measured.
+      #
+      # So a commit's coverage is kept in the Actions cache under that commit:
+      # a push run keeps its own report (this job's `Keep this commit's
+      # coverage`, or the `phpunit-shards` job sharded), and a pull request that
+      # had to measure its merge base keeps that. A pull request restores the
+      # entry for its merge base and measures only when there is none. A push to
+      # `development` is visible to every pull request into it; a pull
+      # request's own entry to that pull request's later runs.
+      #
+      # The report is the same one a measurement here would write: the same
+      # commit, PHP version, Nextcloud branch and pinned Xdebug (in the key, or
+      # pinned in this job; bump the key's `v1` when the pin moves), and the
+      # measurement is deterministic (see the floor's comment above). A merged
+      # sharded report equals an unsharded one (scripts/test-phpunit-coverage-
+      # merge.py), but sharded and unsharded runs keep separate entries, one
+      # per database unsharded and one for every database sharded, as each
+      # path produces them. A push keeps only a green suite's report.
+      - name: Restore the merge base's coverage
+        id: base-coverage
+        if: ${{ steps.merge-base.outputs.sha != '' }}
+        # A cache that cannot be read only means measuring, as before.
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/coverage-cache
+          key: ${{ env.COVERAGE_CACHE_KEY }}-${{ steps.merge-base.outputs.sha }}
+
+      - name: Measure merge-base coverage
+        id: merge-base-coverage
+        if: ${{ steps.merge-base.outputs.sha != '' }}
+        env:
+          SHARDED: ${{ inputs.phpunit-shards > 1 }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.phpunit-shards }}
+          DATABASE: ${{ matrix.database }}
+          DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
+          DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          MERGE_BASE: ${{ steps.merge-base.outputs.sha }}
+          CACHE_HIT: ${{ steps.base-coverage.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cd "server/apps/${{ inputs.app-name }}"
+          HEAD_SHA="$(git rev-parse HEAD)"
+
+          # Restored: sharded, every shard hands the report on with its part,
+          # and the `phpunit-shards` job takes it instead of merging base parts.
+          CACHED="$RUNNER_TEMP/coverage-cache/$DATABASE/clover.xml"
+          if [ "$CACHE_HIT" = "true" ] && [ -s "$CACHED" ]; then
+            echo "Merge base $MERGE_BASE on $DATABASE: coverage restored from the cache, where an earlier run of that commit kept it. Not measured again."
+            if [ "$SHARDED" = "true" ]; then
+              mkdir -p "$RUNNER_TEMP/coverage"
+              cp "$CACHED" "$RUNNER_TEMP/coverage/base-cached.xml"
+              echo "$MERGE_BASE" > "$RUNNER_TEMP/coverage/merge-base.txt"
+            else
+              cp "$CACHED" "$RUNNER_TEMP/base-clover.xml"
+            fi
+            exit 0
+          fi
+          if [ "$CACHE_HIT" = "true" ]; then
+            echo "::warning::The cache entry for merge base $MERGE_BASE has no coverage on $DATABASE, so it is measured."
+          fi
 
           # SHARDED, each shard measures its part of the merge base: the same
           # plan over the BASE's test files with the same durations, so the parts
@@ -4846,6 +4923,43 @@ jobs:
             fi
             exit 1
           fi
+
+          # Unsharded, the report is kept for this pull request's next runs.
+          # Sharded, the `phpunit-shards` job keeps the merged one.
+          if [ "$SHARDED" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/coverage-cache/$DATABASE"
+            cp "$BASE_REPORT" "$RUNNER_TEMP/coverage-cache/$DATABASE/clover.xml"
+            echo "cache-sha=$MERGE_BASE" >> "$GITHUB_OUTPUT"
+          fi
+
+      # After a push, unsharded: this commit's report, for the pull requests
+      # whose merge base it becomes (see "A COMMIT'S COVERAGE IS MEASURED
+      # ONCE" above). Only a green suite's: this step is skipped after a red one.
+      - name: Keep this commit's coverage
+        id: head-coverage
+        if: ${{ inputs.enable-coverage-guard && github.event_name == 'push' && inputs.phpunit-shards <= 1 && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        env:
+          DATABASE: ${{ matrix.database }}
+        run: |
+          set -euo pipefail
+          cd "server/apps/${{ inputs.app-name }}"
+          if [ ! -s coverage/clover.xml ]; then
+            echo "No coverage report to keep."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/coverage-cache/$DATABASE"
+          cp coverage/clover.xml "$RUNNER_TEMP/coverage-cache/$DATABASE/clover.xml"
+          echo "cache-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # A failed save (the entry exists, or the cache is full) costs only a
+      # later measurement, so it never fails the leg.
+      - name: Save coverage for later runs
+        if: ${{ !cancelled() && (steps.merge-base-coverage.outputs.cache-sha != '' || steps.head-coverage.outputs.cache-sha != '') }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/coverage-cache
+          key: ${{ env.COVERAGE_CACHE_KEY }}-${{ steps.merge-base-coverage.outputs.cache-sha || steps.head-coverage.outputs.cache-sha }}
 
       # The capability probe is deliberately a HARD failure, not a fallback.
       # An older copy of scripts/coverage-guard.php accepts `--against` and
@@ -4928,17 +5042,17 @@ jobs:
           # a check running and not running.
           # THE PROMOTION EXEMPTION, ENFORCED HERE TOO — and nowhere wider.
           #
-          # `Measure merge-base coverage` exits 0 without writing
-          # base-clover.xml for a `development`/`beta` head ref; its comment
-          # carries the evidence. Falling back on the mere ABSENCE of that file
+          # `Resolve the merge base` exits 0 without a merge base for a
+          # `development`/`beta` head ref, so no base-clover.xml is written; its
+          # comment carries the evidence. Falling back on the mere ABSENCE of that file
           # would be the wrong test: absence is also what a future bug in that
           # step would look like, and this branch would then quietly demote the
           # ratchet to the constant floor while still reporting success — the
           # silent-downgrade shape the `against` probe above exists to prevent.
           # So the fallback is gated on the SAME head-ref condition, and any
           # other route to a missing base clover stays a hard failure.
-          # Matches the head-ref set used by the step above, including the
-          # prepared `release/beta-to-main-*` promotion branch. The two must
+          # Matches the head-ref set used by `Resolve the merge base`, including
+          # the prepared `release/beta-to-main-*` promotion branch. The two must
           # agree: if this fallback recognised fewer promotions than the step
           # that skips the ratchet, a promotion would skip the ratchet there
           # and then hard-fail here for the missing base clover it just chose
@@ -5094,6 +5208,12 @@ jobs:
           SHARDS: ${{ inputs.phpunit-shards > 1 && inputs.phpunit-shards || '' }}
           TOTAL: ${{ strategy.job-total }}
           EXTRA_LEGS: ${{ needs.nextcloud-matrix.outputs.database-extra-legs }}
+          # Whether a step before this one failed. A shard can fail with every
+          # test passed (PHPUnit fails a run on a risky test, and the merge
+          # base is measured after the suite), and the report has no other way
+          # to name it: on thematiq#2368 shard 1 failed on three risky tests
+          # and the cell listed only shards 4 and 6.
+          JOB_STATUS: ${{ job.status }}
           OUT: "test-counts/phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format('-shard-{0}', matrix.shard) || '' }}.json"
         run: |
           mkdir -p test-counts
@@ -5142,6 +5262,8 @@ jobs:
           # send the reader to different places.
           if shard:
               counts.update(failures=tally("failures"), errored=tally("errors"))
+              if os.environ.get("JOB_STATUS") == "failure":
+                  counts["job_failed"] = True
           with open(os.environ["OUT"], "w", encoding="utf-8") as fh:
               json.dump(counts, fh)
           print(f"{counts['passed']}/{counts['run']} passed, {skipped} skipped.")
@@ -5167,9 +5289,12 @@ jobs:
   #    `coverage-report` artifact the unsharded leg uploads;
   #  * the coverage guard runs on it with the unsharded leg's rules: the
   #    committed floor on a push and on a release promotion, the merge base
-  #    (merged from its parts the same way) on any other pull request;
-  #  * after a push, the time per test file goes into the cache the next
-  #    run's `phpunit-plan` reads.
+  #    (merged from its parts the same way, or restored from the cache) on
+  #    any other pull request;
+  #  * the reports are kept in the cache for later runs (see "A COMMIT'S
+  #    COVERAGE IS MEASURED ONCE" in the `phpunit` job);
+  #  * after a push or a pull request run, the time per test file goes into
+  #    the cache the next run's `phpunit-plan` reads.
   #
   # The checkout path is the shards' path: coverage records absolute file
   # names, and the clover writer reads those files. The merge base's parts are
@@ -5188,13 +5313,16 @@ jobs:
   # coverage fails the merge step by name.
   phpunit-shards:
     name: "PHPUnit shards"
-    needs: [route, changes, phpunit]
+    needs: [route, changes, nextcloud-matrix, phpunit]
     # The shard counts the matrix expands, as on `phpunit-plan`.
     if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), inputs.phpunit-shards) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    # The `phpunit` job's COVERAGE_CACHE_KEY, in its sharded form.
+    env:
+      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ inputs.php-version }}-${{ needs.nextcloud-matrix.outputs.single-server }}-shards
     steps:
       - name: Checkout app
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -5258,11 +5386,18 @@ jobs:
               fh.write("recorded=true\n")
           PYEOF
 
-      # After a push only. A pull request's cache is visible to that pull request
-      # alone, while a push to `development` is read by every pull request into
-      # it, which is where the plan matters.
+      # After a push, and after a pull request. A push to `development` is read
+      # by every pull request into it. A pull request's entry is read by that
+      # pull request's later runs alone, and they find it before the base
+      # branch's (`phpunit-plan` restores the newest entry it can see): until a
+      # sharded push has run, it is the only plan a pull request gets that is
+      # not dealt by count. Measured on thematiq#2368 (run 46402119227), the
+      # first run of an app's first sharded pull request: dealt by count, shard
+      # 6 drew the slow files, ran its head for 26 minutes and was cancelled
+      # at the 45-minute limit while measuring its merge base, while shard 3
+      # finished in 7.
       - name: Save test file durations
-        if: ${{ github.event_name == 'push' && steps.durations.outputs.recorded == 'true' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && steps.durations.outputs.recorded == 'true' }}
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -5306,6 +5441,8 @@ jobs:
         env:
           SHARDS: ${{ inputs.phpunit-shards }}
           PRIMARY_DATABASE: ${{ inputs.database }}
+          EVENT_NAME: ${{ github.event_name }}
+          KEEP_COVERAGE: ${{ inputs.enable-coverage-guard && (github.event_name != 'push' || needs.phpunit.result == 'success') }}
           # The phpunit matrix's own `database` and `php-version` expressions.
           EXPECTED_DATABASES: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && toJSON(fromJSON(inputs.database-test-matrix)) || toJSON(fromJSON(format('["{0}"]', inputs.database))) }}
           COVERAGE_LEG: ${{ (inputs.reduce-pr-matrix && github.event_name == 'pull_request' && contains(fromJSON(inputs.reduce-pr-base-branches), github.base_ref)) || contains(fromJSON(inputs.php-test-versions), inputs.php-version) }}
@@ -5350,6 +5487,7 @@ jobs:
             exit 1
           fi
           HEAD_SHA="$(git rev-parse HEAD)"
+          BASE_FROM_CACHE=0
           for db in $DATABASES; do
             parts="$RUNNER_TEMP/coverage/phpunit-coverage-$db-shard-"
             HEAD_FILES=()
@@ -5367,6 +5505,18 @@ jobs:
               echo "::error::The shards on $db measured different merge bases: $(tr '\n' ' ' <<< "$BASES"). Their parts cannot be added up."
               exit 1
             fi
+            echo "$BASES" > "$RUNNER_TEMP/merged/$db/merge-base.txt"
+            # A shard that found the merge base's report in the cache hands it
+            # on, and then it is the report: the same commit's, kept by an
+            # earlier run (see "A COMMIT'S COVERAGE IS MEASURED ONCE").
+            CACHED=""
+            for f in "$parts"*/base-cached.xml; do [ -s "$f" ] && CACHED="$f" && break; done
+            if [ -n "$CACHED" ]; then
+              echo "Merge base $BASES on $db: coverage from the cache, not merged from parts."
+              cp "$CACHED" "$RUNNER_TEMP/merged/$db/base-clover.xml"
+              BASE_FROM_CACHE=1
+              continue
+            fi
             BASE_FILES=()
             EMPTY=0
             for f in "$parts"*/base-*.cov; do [ -s "$f" ] && BASE_FILES+=("$f"); done
@@ -5375,7 +5525,6 @@ jobs:
               echo "::error::Merge-base coverage from ${#BASE_FILES[@]} of $SHARDS shards on $db ($EMPTY without base tests). Refusing to report a ratchet that did not run."
               exit 1
             fi
-            echo "$BASES" > "$RUNNER_TEMP/merged/$db/merge-base.txt"
             git checkout --force --detach "$BASES"
             composer install --no-progress --prefer-dist --optimize-autoloader --no-scripts
             php "$RUNNER_TEMP/merge-coverage.php" "$RUNNER_TEMP/merged/$db/base-clover.xml" "${BASE_FILES[@]}"
@@ -5387,6 +5536,40 @@ jobs:
           [ -s "$RUNNER_TEMP/merged/$PRIMARY/clover.xml" ] || PRIMARY="$(head -n1 <<< "$DATABASES")"
           mkdir -p coverage
           cp "$RUNNER_TEMP/merged/$PRIMARY/clover.xml" coverage/clover.xml
+
+          # Kept for later runs, one entry with every database: after a green
+          # push this commit's reports, on a pull request the merge base's when
+          # they were measured here and not restored. Only complete: a database
+          # without its report keeps nothing.
+          [ "$KEEP_COVERAGE" = "true" ] || exit 0
+          if [ "$EVENT_NAME" = "push" ]; then
+            KEEP_SHA="$HEAD_SHA"
+            REPORT=clover.xml
+          elif [ "$BASE_FROM_CACHE" -eq 0 ] && [ -s "$RUNNER_TEMP/merged/$PRIMARY/merge-base.txt" ]; then
+            KEEP_SHA="$(cat "$RUNNER_TEMP/merged/$PRIMARY/merge-base.txt")"
+            REPORT=base-clover.xml
+          else
+            exit 0
+          fi
+          for db in $DATABASES; do
+            if [ ! -s "$RUNNER_TEMP/merged/$db/$REPORT" ]; then
+              echo "No $REPORT on $db, so no coverage is kept for later runs."
+              exit 0
+            fi
+            mkdir -p "$RUNNER_TEMP/coverage-cache/$db"
+            cp "$RUNNER_TEMP/merged/$db/$REPORT" "$RUNNER_TEMP/coverage-cache/$db/clover.xml"
+          done
+          echo "cache-sha=$KEEP_SHA" >> "$GITHUB_OUTPUT"
+
+      # A failed save (the entry exists, or the cache is full) costs only a
+      # later measurement, so it never fails the job.
+      - name: Save coverage for later runs
+        if: ${{ !cancelled() && steps.merge.outputs.cache-sha != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/coverage-cache
+          key: ${{ env.COVERAGE_CACHE_KEY }}-${{ steps.merge.outputs.cache-sha }}
 
       # The unsharded leg's "Guard coverage baseline", on the merged reports,
       # once per database. The capability probes and the promotion exemption
@@ -10400,6 +10583,7 @@ jobs:
                       if shard:
                           row["group"], row["shard"], row["shards"] = shard
                           row["failures"], row["errored"] = leg.get("failures"), leg.get("errored")
+                          row["job_failed"] = leg.get("job_failed") is True
                       legs.append(row)
                   except (OSError, ValueError, KeyError, TypeError, AttributeError):
                       missing.append(path.stem)
@@ -10443,7 +10627,7 @@ jobs:
               every shard of every leg, so past eight lines the rest is counted;
               the checks list names them.
               """
-              failed = [r for r in rows if r.get("shard") and r["failed"]]
+              failed = [r for r in rows if r.get("shard") and (r["failed"] or r.get("job_failed"))]
               seen, size = {}, {}
               for r in rows + crashed:
                   if r.get("shard"):
@@ -10467,6 +10651,8 @@ jobs:
                       name, what = e["group"], "no test report from any shard"
                   elif "failed" not in e:
                       what = "no test report"
+                  elif not e["failed"]:
+                      what = "no test failed, the shard failed for another reason — see its log"
                   elif e.get("failures") is not None and e.get("errored") is not None:
                       parts = [plural(int(e["failures"]), "failure")] if e["failures"] else []
                       parts += [plural(int(e["errored"]), "error")] if e["errored"] else []
@@ -10520,7 +10706,8 @@ jobs:
                   notes.append(f"counts from {rows} of {expected} {unit}")
               if missing:
                   notes.append("no counts from " + ", ".join(f"`{m}`" for m in missing))
-              if result == "failure" and complete and not any(l["failed"] or l["errors"] for l in legs):
+              # A shard line already names a shard that failed this way.
+              if result == "failure" and complete and not bullets and not any(l["failed"] or l["errors"] for l in legs):
                   notes.append("no test failed, the job failed for another reason — see its log")
               return text + (f" ({'; '.join(notes)})" if notes else "") + "".join(f"<br>{b}" for b in bullets)
 
