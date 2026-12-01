@@ -6,10 +6,10 @@
 # planted/clean bundle; this half judges what a change ADDS to l10n/en.json,
 # which needs a base. Rule-by-rule arms are in test_check_manifest_l10n_coverage.py.
 #
-#   ARM 1  a key added to en.json and missing in de.json: FAIL, naming it
-#   ARM 2  the same tree, every new key translated, one older gap: PASS, with
-#          the older gap on a NOTE line
-#   ARM 3  ARM 1's tree with no delta base: PASS (nothing is new), gaps noted
+#   ARM 1  a key added to en.json and missing in nl.json: FAIL, naming it
+#   ARM 2  the new key in en and nl, missing in de: PASS, the de gap and the
+#          older gap on a NOTE line (Ruben, 2026-12-01: en and nl are required)
+#   ARM 3  ARM 2's tree with no delta base: PASS (nothing is new), gaps noted
 
 set -u
 
@@ -41,14 +41,13 @@ git branch -M base
 
 git checkout --quiet -b untranslated
 _bundle en.json '{"Cases": "Cases", "Archive": "Archive", "Export decisions": "Export decisions"}'
-_bundle nl.json '{"Cases": "Zaken", "Archive": "Archief", "Export decisions": "Besluiten exporteren"}'
-git commit --quiet -am "add an export button, Dutch only"
+_bundle de.json '{"Cases": "Vorgänge", "Export decisions": "Beschlüsse exportieren"}'
+git commit --quiet -am "add an export button, no Dutch"
 
 git checkout --quiet base && git checkout --quiet -b translated
 _bundle en.json '{"Cases": "Cases", "Archive": "Archive", "Export decisions": "Export decisions"}'
 _bundle nl.json '{"Cases": "Zaken", "Archive": "Archief", "Export decisions": "Besluiten exporteren"}'
-_bundle de.json '{"Cases": "Vorgänge", "Export decisions": "Beschlüsse exportieren"}'
-git commit --quiet -am "add an export button in every locale"
+git commit --quiet -am "add an export button in en and nl"
 
 _run() {  # <branch> [extra runner args...]
     local _b="$1"; shift
@@ -61,40 +60,40 @@ _verdict() {
     printf '%s\n' "$1" | grep -E '^\[gate-102\] manifest-l10n-coverage: (PASS|FAIL|WARNING|SKIPPED|NOT APPLICABLE)' | head -1
 }
 
-echo "-- ARM 1: a new key missing in a shipped locale: FAIL --"
+echo "-- ARM 1: a new key missing in nl: FAIL --"
 _out="$(_run untranslated --base base)"
 _v="$(_verdict "${_out}")"
 case "${_v}" in
     *FAIL*) _ok "the untranslated new key fails" ;;
     *)      _bad "expected FAIL, got: ${_v:-<no verdict>}" ;;
 esac
-if printf '%s\n' "${_out}" | grep -q 'FAIL l10n/de.json: key added in this change is missing or empty: Export decisions'; then
-    _ok "the finding names the locale and the key"
+if printf '%s\n' "${_out}" | grep -q 'FAIL l10n/nl.json: key added in this change is missing or empty: Export decisions'; then
+    _ok "the finding names nl.json and the key"
 else
-    _bad "the finding does not name l10n/de.json and 'Export decisions'"
+    _bad "the finding does not name l10n/nl.json and 'Export decisions'"
 fi
 
-echo "-- ARM 2: every new key translated, an older gap left: PASS --"
+echo "-- ARM 2: the new key in en and nl, missing in de: PASS, reported --"
 _out="$(_run translated --base base)"
 _v="$(_verdict "${_out}")"
 case "${_v}" in
-    *PASS*) _ok "an older gap does not fail" ;;
+    *PASS*) _ok "a new key missing only outside en and nl does not fail" ;;
     *)      _bad "expected PASS, got: ${_v:-<no verdict>}" ;;
 esac
-if printf '%s\n' "${_out}" | grep -q '^\[gate-102\] NOTE: 1 older locale key gap(s) reported'; then
-    _ok "the older gap is reported on a NOTE line"
+if printf '%s\n' "${_out}" | grep -q '^\[gate-102\] NOTE: 1 new key(s) missing in a locale other than en and nl, and 1 older locale key gap(s), reported'; then
+    _ok "the de gap and the older gap are reported on a NOTE line"
 else
-    _bad "no NOTE line for the older gap"
+    _bad "no NOTE line counting the de gap and the older gap"
 fi
 
 echo "-- ARM 3: no delta base: nothing is new, PASS --"
-_out="$(HYDRA_GATE_BASE_REF='' _run untranslated)"
+_out="$(HYDRA_GATE_BASE_REF='' _run translated)"
 _v="$(_verdict "${_out}")"
 case "${_v}" in
     *PASS*) _ok "without a base no key is judged new" ;;
     *)      _bad "expected PASS without a base, got: ${_v:-<no verdict>}" ;;
 esac
-if printf '%s\n' "${_out}" | grep -q '^\[gate-102\] NOTE: 2 older locale key gap(s) reported'; then
+if printf '%s\n' "${_out}" | grep -q '^\[gate-102\] NOTE: 0 new key(s) missing in a locale other than en and nl, and 2 older locale key gap(s), reported'; then
     _ok "without a base every gap is reported"
 else
     _bad "no NOTE line counting both gaps"

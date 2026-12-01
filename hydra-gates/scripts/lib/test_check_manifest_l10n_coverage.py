@@ -8,9 +8,10 @@ are still reported. The toggle-table shape is taken from shillinq's
 required-fields admin tab, where `source.label: "title"` names the row field.
 A string made only of `{field}` tokens is a row template, not copy.
 
-The second half pins ADR-137 Decision 10: a key the change adds to
-l10n/en.json and leaves missing or empty in a shipped locale fails, older gaps
-are reported and do not fail, English variants and dotfiles are not locales.
+The second half pins ADR-137 Decision 10 as Ruben settled it on 2026-12-01: a
+key the change adds to l10n/en.json fails when en.json or nl.json leaves it
+missing or empty; missing in another shipped locale it is reported, as are
+older gaps. English variants and dotfiles are not locales.
 
 Run: python3 scripts/lib/test_check_manifest_l10n_coverage.py   (exit 0 = green)
 """
@@ -254,13 +255,35 @@ OLD_EN = {"Cases": "Cases", "%n file": ["%n file", "%n files"]}
 
 rc, out = locale_run(OLD_EN, {
     "en.json": EN,
+    "nl.json": {"Cases": "Zaken", "%n file": ["%n bestand", "%n bestanden"]},
+    "de.json": {"Cases": "Vorgänge", "%n file": ["%n Datei", "%n Dateien"]},
+})
+check("a key added in the change and missing in nl fails", rc == 1, f"rc={rc}\n{out}")
+check("the finding names nl.json and the key",
+      "FAIL l10n/nl.json: key added in this change is missing or empty: Save" in out, out)
+check("the census counts keys times locales and the other-locale gap",
+      "checked 6 locale key(s) in 2 locale(s), 0 older gap(s) reported, 1 new-key gap(s) outside en and nl reported" in out, out)
+
+rc, out = locale_run(OLD_EN, {
+    "en.json": EN,
     "nl.json": {"Cases": "Zaken", "Save": "Opslaan", "%n file": ["%n bestand", "%n bestanden"]},
     "de.json": {"Cases": "Vorgänge", "%n file": ["%n Datei", "%n Dateien"]},
 })
-check("a key added in the change and missing in a locale fails", rc == 1, f"rc={rc}\n{out}")
-check("the finding names the locale and the key",
-      "FAIL l10n/de.json: key added in this change is missing or empty: Save" in out, out)
-check("the census counts keys times locales", "checked 6 locale key(s) in 2 locale(s), 0 older gap(s) reported" in out, out)
+check("a new key in en and nl but missing in de passes", rc == 0, f"rc={rc}\n{out}")
+check("the de gap for the new key is reported, not failed",
+      "REPORT l10n/de.json: 1 key(s) added in this change missing or empty (reported, not failed), e.g. 'Save'" in out
+      and "FAIL l10n/de.json" not in out, out)
+
+rc, out = locale_run(OLD_EN, {
+    "en.json": {**EN, "Save": ""},
+    "nl.json": {"Cases": "Zaken", "Save": "Opslaan", "%n file": ["%n bestand", "%n bestanden"]},
+})
+check("a new key with an empty English value fails",
+      rc == 1 and "FAIL l10n/en.json: key added in this change is missing or empty: Save" in out, f"rc={rc}\n{out}")
+
+rc, out = locale_run(OLD_EN, {"en.json": EN, "de.json": {"Cases": "Vorgänge", "Save": "Speichern", "%n file": ["%n Datei", "%n Dateien"]}})
+check("a new key fails when the app ships no nl.json at all",
+      rc == 1 and "FAIL l10n/nl.json: key added in this change is missing or empty: Save" in out, f"rc={rc}\n{out}")
 
 rc, out = locale_run(OLD_EN, {
     "en.json": EN,

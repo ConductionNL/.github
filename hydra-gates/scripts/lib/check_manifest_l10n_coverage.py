@@ -96,10 +96,14 @@ EVERY KEY IN EVERY SHIPPED LOCALE (ADR-137 Decision 10).
 (`l10n/<locale>.json`) must carry each of its keys with a non-empty value; an
 empty value counts as missing. English variants (`en_US`, `en_GB`) are not
 judged: a key they lack falls back to the same English source. Dotfiles in
-l10n/ are tooling, not locales. A key the change ADDS to en.json (compared with `--base`) and leaves
-missing in any shipped locale fails. Older gaps are reported per locale and do
-not fail, so the fleet's existing debt does not redden every PR. Without a
-base nothing is new, and every gap is reported.
+l10n/ are tooling, not locales.
+
+A key the change ADDS to en.json (compared with `--base`) must have a
+non-empty value in en.json and in nl.json; that fails. The same key missing
+in another shipped locale is reported, not failed (Ruben, 2026-12-01: the
+fleet writes en and nl with a feature and the other locales later). Older
+gaps are reported per locale and never fail. Without a base nothing is new,
+and every gap is reported.
 """
 
 import json
@@ -266,6 +270,11 @@ def _manifest_files(root):
 SHIPPED_LOCALE = re.compile(r"[a-z]{2,3}(?:[_@-][A-Za-z0-9]+)*\.json")
 
 
+# A key the change adds must be in en.json (the source) and in this locale.
+# Other shipped locales are reported (Ruben, 2026-12-01, on ADR-137 Decision 10).
+REQUIRED_LOCALE = "nl.json"
+
+
 def _translations(data):
     """
     The translations object of a Nextcloud l10n JSON bundle.
@@ -323,8 +332,11 @@ def _locale_gaps(root, base):
     :param root: repository root.
     :param base: the base ref, or None.
     :return: None when there is nothing to compare, "base" when the base cannot
-        be resolved, else (checked, locales, new_gaps, old_gaps) where the gaps
-        map a locale file to a sorted list of keys.
+        be resolved, else (checked, locales, new_gaps, new_other, old_gaps)
+        where each maps a locale file to its keys. new_gaps are keys the
+        change adds that en.json or nl.json leaves empty or missing (these
+        fail); new_other are added keys missing in another locale, and
+        old_gaps keys missing from before (both reported).
     """
     l10n = os.path.join(root, "l10n")
     source = os.path.join(l10n, "en.json")
@@ -347,7 +359,13 @@ def _locale_gaps(root, base):
         added = set(keys) - before
     checked = 0
     new_gaps = {}
+    new_other = {}
     old_gaps = {}
+    for key in sorted(added):
+        if _is_empty(keys[key]):
+            new_gaps.setdefault("l10n/en.json", []).append(key)
+    if added and "nl.json" not in locales:
+        new_gaps.setdefault("l10n/nl.json", []).extend(sorted(added))
     for name in locales:
         try:
             with open(os.path.join(l10n, name), "r", encoding="utf-8") as handle:
@@ -359,8 +377,14 @@ def _locale_gaps(root, base):
             checked += 1
             if key in values and not _is_empty(values[key]):
                 continue
-            (new_gaps if key in added else old_gaps).setdefault("l10n/" + name, []).append(key)
-    return checked, locales, new_gaps, old_gaps
+            if key not in added:
+                bucket = old_gaps
+            elif name == REQUIRED_LOCALE:
+                bucket = new_gaps
+            else:
+                bucket = new_other
+            bucket.setdefault("l10n/" + name, []).append(key)
+    return checked, locales, new_gaps, new_other, old_gaps
 
 
 def _excerpt(value, limit=120):
@@ -426,20 +450,25 @@ def main(argv):
 
     new_count = 0
     if gaps is not None:
-        checked, locales, new_gaps, old_gaps = gaps
+        checked, locales, new_gaps, new_other, old_gaps = gaps
         for name in sorted(new_gaps):
             for key in new_gaps[name]:
                 new_count += 1
                 print("FAIL %s: key added in this change is missing or empty: %s" % (name, _excerpt(key)))
+        for name in sorted(new_other):
+            sample = ", ".join("'%s'" % _excerpt(k, 60) for k in new_other[name][:3])
+            print("REPORT %s: %d key(s) added in this change missing or empty (reported, not failed), e.g. %s"
+                  % (name, len(new_other[name]), sample))
         for name in sorted(old_gaps):
             sample = ", ".join("'%s'" % _excerpt(k, 60) for k in old_gaps[name][:3])
             print("REPORT %s: %d older key(s) missing or empty, e.g. %s" % (name, len(old_gaps[name]), sample))
         if new_count:
             print("")
-            print("Every locale the app ships carries every l10n/en.json key, and a new")
-            print("feature adds its entries in the same pull request (ADR-137 Decision 10).")
-        print("checked %d locale key(s) in %d locale(s), %d older gap(s) reported"
-              % (checked, len(locales), sum(len(v) for v in old_gaps.values())))
+            print("A key a change adds carries a non-empty English and Dutch entry in the")
+            print("same pull request (ADR-137 Decision 10). Other locales are reported.")
+        print("checked %d locale key(s) in %d locale(s), %d older gap(s) reported, %d new-key gap(s) outside en and nl reported"
+              % (checked, len(locales), sum(len(v) for v in old_gaps.values()),
+                 sum(len(v) for v in new_other.values())))
 
     print("checked %d manifest string(s)" % counter[0])
     if counter[0] == 0 and gaps is None:

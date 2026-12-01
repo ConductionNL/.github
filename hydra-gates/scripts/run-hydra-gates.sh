@@ -12120,12 +12120,12 @@ fi
 # the string is either covered or it is not, and a diff-scoped version reports
 # clean on every PR that does not happen to touch the manifest.
 #
-# EVERY KEY IN EVERY SHIPPED LOCALE (ADR-137 Decision 10). Every key in
-# l10n/en.json must be present and non-empty in every non-English locale bundle
-# the app ships. A key the change ADDS to en.json (against the delta base) and
-# leaves missing in any locale FAILS; older gaps are printed per locale as
-# REPORT lines and never fail. Without a delta base nothing is new, so every
-# gap is reported and none fails.
+# EVERY KEY IN EVERY SHIPPED LOCALE (ADR-137 Decision 10). A key the change
+# ADDS to l10n/en.json (against the delta base) FAILS when en.json or nl.json
+# leaves it missing or empty. The same key missing in another shipped locale,
+# and every older gap, is printed per locale as a REPORT line and counted on a
+# NOTE line; neither fails (Ruben, 2026-12-01). Without a delta base nothing is
+# new, so every gap is reported and none fails.
 #
 # NOTE ON PLACEMENT: top level, outside any `_FAILED` guard — a gate that only
 # runs once everything else passed is green-but-dead.
@@ -12155,8 +12155,10 @@ _mlc_keys=$(sed -n 's/^checked \([0-9]\{1,\}\) locale key(s).*/\1/p' "${_mlc_log
 case "${_mlc_keys}" in ''|*[!0-9]*) _mlc_keys=0 ;; esac
 _mlc_old=$(sed -n 's/^checked [0-9]* locale key(s) in [0-9]* locale(s), \([0-9]\{1,\}\) older gap.*/\1/p' "${_mlc_log}" 2>/dev/null | tail -1)
 case "${_mlc_old}" in ''|*[!0-9]*) _mlc_old=0 ;; esac
-if [ "${_mlc_old}" -gt 0 ]; then
-    echo "[gate-102] NOTE: ${_mlc_old} older locale key gap(s) reported, not blocking (ADR-137 Decision 10: keys added in the change fail, older gaps are reported). Per locale in ${_mlc_log}"
+_mlc_other=$(sed -n 's/^checked .*older gap(s) reported, \([0-9]\{1,\}\) new-key gap.*/\1/p' "${_mlc_log}" 2>/dev/null | tail -1)
+case "${_mlc_other}" in ''|*[!0-9]*) _mlc_other=0 ;; esac
+if [ "${_mlc_old}" -gt 0 ] || [ "${_mlc_other}" -gt 0 ]; then
+    echo "[gate-102] NOTE: ${_mlc_other} new key(s) missing in a locale other than en and nl, and ${_mlc_old} older locale key gap(s), reported, not blocking (ADR-137 Decision 10: a new key needs en and nl). Per locale in ${_mlc_log}"
 fi
 
 if [ "${_mlc_rc}" -eq 4 ] || { [ "${_mlc_rc}" -eq 0 ] && [ "${_mlc_checked}" -eq 0 ] && [ "${_mlc_keys}" -eq 0 ]; }; then
@@ -12173,7 +12175,7 @@ else
     grep -E '^FAIL ' "${_mlc_log}" 2>/dev/null | head -50 | sed 's/^/  /'
     _mlc_n=$((_mlc_m + _mlc_k))
     [ "${_mlc_n}" -eq 0 ] && _mlc_n=1
-    _fail 102 "manifest-l10n-coverage" "${_mlc_m} manifest string(s) have no l10n/nl.json key and will render English to a Dutch user; ${_mlc_k} locale entries for keys this change adds to l10n/en.json are missing or empty (ADR-137 Decision 10) - see ${_mlc_log}"
+    _fail 102 "manifest-l10n-coverage" "${_mlc_m} manifest string(s) have no l10n/nl.json key and will render English to a Dutch user; ${_mlc_k} en/nl entries for keys this change adds to l10n/en.json are missing or empty (ADR-137 Decision 10) - see ${_mlc_log}"
 fi
 
 # ---------------------------------------------------------------------------
