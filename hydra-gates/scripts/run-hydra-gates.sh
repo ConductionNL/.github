@@ -11568,9 +11568,10 @@ fi
 # Gate 107: app-chrome — the same chrome at the bottom-left of every app.
 #
 # ADR-126 Decisions 2, 3, 5 and 12. The footer holds Documentation only. The
-# Advanced foldout (section "settings") holds Store, Reports, Features &
-# roadmap and Flows, in that order, then Personal settings and Admin settings,
-# which CnAppNav draws itself and no app declares. No menu entry carries
+# Advanced foldout (section "settings") starts with Personal settings and
+# Admin settings, which CnAppNav draws itself and no app declares, then holds
+# Store, Reports, Features & roadmap and Flows, in that order. The gate judges
+# the order of those four app entries only. No menu entry carries
 # action "replay-walkthrough". Flows sits under Advanced in every app.
 #
 # WHY THIS IS NOT COVERED BY THE FOUR GATES THAT ALREADY READ THIS MENU:

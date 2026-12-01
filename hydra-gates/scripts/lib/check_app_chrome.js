@@ -10,16 +10,17 @@
 //
 //   footer    Documentation only        an href to the app's docs site
 //   settings  the Advanced foldout, in this order:
-//               1 Store                 type: "store"
-//               2 Reports               type: "reports"
-//               3 Features & roadmap    type: "roadmap"
-//               4 Flows                 type: "flows" (or an index over `flows`)
-//               5 Personal settings     drawn by CnAppNav
-//               6 Admin settings        drawn by CnAppNav, admins only
+//               1 Personal settings     drawn by CnAppNav
+//               2 Admin settings        drawn by CnAppNav, admins only
+//               3 Store                 type: "store"
+//               4 Reports               type: "reports"
+//               5 Features & roadmap    type: "roadmap"
+//               6 Flows                 type: "flows" (or an index over `flows`)
 //
-// The app declares the first five rows of the first table and the first four
-// of the foldout. CnAppNav draws Personal settings and Admin settings itself,
-// and no app declares them (Decision 3). Flows sits under Advanced in every
+// CnAppNav draws Personal settings and Admin settings itself, always first,
+// and no app declares them (Decision 3). The app declares Documentation and
+// the last four rows of the foldout, and this gate judges the order of those
+// four only: the shell entries are not in the manifest. Flows sits under Advanced in every
 // app: the main-menu exceptions for openregister, hermiq and integriq end.
 // No menu entry carries `action: "replay-walkthrough"`: the replay lives in the
 // Personal settings modal (Decision 5).
