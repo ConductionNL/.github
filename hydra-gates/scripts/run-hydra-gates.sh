@@ -14067,6 +14067,73 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-131: widget-placeholder-declared
+#
+# A widget is drawn before its content arrives, by launchpad's first paint and
+# by CnWidgetWrapper while it loads, and both draw the shape the widget
+# declares (ADR-127 Decision 7). A Nextcloud dashboard widget class in
+# lib/Dashboard declares it as getPlaceholder(): string|array. A class that
+# declares nothing draws `rows`, so a counter or a tile grid jumps when its
+# content lands.
+#
+# WARNING FIRST, as ADR-127 Decision 15 says. Measured 2026-12-01 on
+# development: launchpad's two widgets declare one, pipelinq, procest,
+# opencatalogi, shillinq, openregister and decidesk declare none. Set
+# HYDRA_GATE_WIDGET_PLACEHOLDER_BLOCKING=1 for a repo to make it block.
+# Whole tree, not diff-scoped: the finding is per class, and a widget class is
+# rarely touched once registered.
+# ---------------------------------------------------------------------------
+if [ -d lib/Dashboard ]; then
+    _wph_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-widget-placeholder-declared.log
+    : > "${_wph_log}"
+    _wph_helper="${SCRIPT_DIR}/lib/check_widget_placeholder_declared.py"
+    if [ ! -f "${_wph_helper}" ]; then
+        _skip 131 "widget-placeholder-declared" wiring "check_widget_placeholder_declared.py not found at ${_wph_helper}, so no widget class in lib/Dashboard was checked by this run."
+    elif ! command -v python3 > /dev/null 2>&1; then
+        _skip 131 "widget-placeholder-declared" wiring "python3 is not on PATH, so no widget class in lib/Dashboard was checked by this run."
+    else
+        set +e
+        python3 "${_wph_helper}" . > "${_wph_log}" 2>&1
+        _wph_rc=$?
+        set +e
+        grep -E '^\[gate-131\] widget-placeholder-declared: checked ' "${_wph_log}" 2>/dev/null | tail -1
+        case "${_wph_rc}" in
+            0)
+                if _helper_finished "${_wph_log}" '^\[gate-131\] widget-placeholder-declared: checked [0-9]+ widget class'; then
+                    _pass 131 "widget-placeholder-declared"
+                else
+                    _skip 131 "widget-placeholder-declared" wiring "check_widget_placeholder_declared.py exited 0 without its census line, so the widget classes are UNVERIFIED by this run. See ${_wph_log}."
+                fi
+                ;;
+            1)
+                if _helper_finished "${_wph_log}" '^\[gate-131\] widget-placeholder-declared: FAIL: [0-9]+ finding'; then
+                    grep -E '^  ' "${_wph_log}" 2>/dev/null
+                    _wph_n=$(sed -n 's/^\[gate-131\] widget-placeholder-declared: FAIL: \([0-9]*\) finding.*/\1/p' "${_wph_log}" | tail -1)
+                    if [ "${HYDRA_GATE_WIDGET_PLACEHOLDER_BLOCKING:-0}" = "1" ]; then
+                        _fail 131 "widget-placeholder-declared" "${_wph_n:-1} widget class(es) in lib/Dashboard declare no getPlaceholder(), so their first paint draws rows whatever their shape (ADR-127 Decision 7). Each is named above. See ${_wph_log}"
+                    else
+                        _warn 131 "widget-placeholder-declared" "${_wph_n:-1} widget class(es) in lib/Dashboard declare no getPlaceholder(), so their first paint draws rows whatever their shape (ADR-127 Decision 7). Each is named above. Advisory while the fleet adds them; this does not block the merge. Set HYDRA_GATE_WIDGET_PLACEHOLDER_BLOCKING=1 for this repo to make it block. See ${_wph_log}"
+                    fi
+                else
+                    # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                    _wph_why=$(tail -3 "${_wph_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+                    _skip 131 "widget-placeholder-declared" wiring "check_widget_placeholder_declared.py exited 1 without its FAIL summary, so it did not finish and the widget classes are UNVERIFIED by this run. Checker output: ${_wph_why:-<empty>}. See ${_wph_log}."
+                fi
+                ;;
+            4)
+                _skip 131 "widget-placeholder-declared" na "$(tail -1 "${_wph_log}" 2>/dev/null | sed 's/^\[gate-131\] widget-placeholder-declared: //' | cut -c1-240)"
+                ;;
+            *)
+                _wph_why=$(tail -3 "${_wph_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+                _skip 131 "widget-placeholder-declared" wiring "check_widget_placeholder_declared.py exited ${_wph_rc} without a verdict, so the widget classes are UNVERIFIED by this run. Checker output: ${_wph_why:-<empty>}. See ${_wph_log}."
+                ;;
+        esac
+    fi
+else
+    _skip 131 "widget-placeholder-declared" na "no lib/Dashboard directory, so this app ships no Nextcloud dashboard widget class to judge."
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
