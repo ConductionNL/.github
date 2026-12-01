@@ -18,7 +18,7 @@ The system MUST store a note on a case.
 
 The system MUST record who wrote a note.
 
-#### Scenario: The author is shown
+#### Scenario 2: The author is shown
 - GIVEN a note
 - WHEN notes are listed
 - THEN each shows its author

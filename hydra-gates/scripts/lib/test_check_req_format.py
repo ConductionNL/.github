@@ -115,7 +115,16 @@ class Rules(unittest.TestCase):
         self.assertEqual(rules(text), ["no-scenario"])
 
     def test_scenario_heading_form(self):
-        text = CLEAN.replace("#### Scenario: Filter by author", "#### Scenario 3: Filter by author")
+        text = CLEAN.replace("#### Scenario: Filter by author", "#### Scenario Filter by author")
+        self.assertEqual(rules(text), ["scenario-heading-form"])
+
+    def test_a_numbered_scenario_is_allowed(self):
+        for numbered in ("#### Scenario 3: Filter by author", "#### Scenario 1b: Filter by author",
+                         "#### Scenario LAYER-04b: Filter by author"):
+            self.assertEqual(rules(CLEAN.replace("#### Scenario: Filter by author", numbered)), [], numbered)
+
+    def test_a_numbered_scenario_without_colon_is_still_a_finding(self):
+        text = CLEAN.replace("#### Scenario: Filter by author", "#### Scenario 3 Filter by author")
         self.assertEqual(rules(text), ["scenario-heading-form"])
 
     def test_bullet_requirements(self):

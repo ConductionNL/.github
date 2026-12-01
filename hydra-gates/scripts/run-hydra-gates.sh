@@ -14071,7 +14071,8 @@ fi
 # the one form ADR-140 Decision 5 allows (formerly ADR-038's Form A):
 #
 #     ### Requirement: <title> (REQ-ID)        id optional, as a suffix
-#     #### Scenario: <behaviour>               at least one per requirement
+#     #### Scenario: <behaviour>               at least one per requirement;
+#                                              `#### Scenario 3: <behaviour>` is allowed
 #
 # The rules and their names are in scripts/lib/check_req_format.py. In short:
 # a legacy `### REQ-XX-NNN:` heading, `### Requirement` without the colon, an

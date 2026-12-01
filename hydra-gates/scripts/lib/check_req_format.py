@@ -22,7 +22,8 @@ Findings, one line each, `<path>:<line> rule=<rule> <detail>`:
   bad-id                 the suffix id does not end in `[A-Z]{2,5}-[0-9]+[a-z]*`,
                          the regex the coverage scanner searches with.
   no-scenario            a requirement with no `#### Scenario:` under it.
-  scenario-heading-form  `#### Scenario <title>` without the colon.
+  scenario-heading-form  `#### Scenario <title>` without the colon. A numbered
+                         `#### Scenario 3: <title>` is allowed.
   bullet-requirements    plain bullets directly under `## Requirements`, before
                          any requirement heading; each must become a heading.
 
@@ -46,7 +47,10 @@ REQ_HEADING = re.compile(r"^###\s+Requirement\b(?P<colon>:?)\s*(?P<title>.*?)\s*
 LEGACY_HEADING = re.compile(r"^###\s+(?P<id>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[0-9]+[a-z]*)\s*[:.\-–]\s*(?P<title>.*)$")
 ID_SUFFIX = re.compile(r"\((?P<id>[A-Za-z0-9][A-Za-z0-9_.\-]*)\)\s*$")
 ID_LEADING = re.compile(r"^(?P<id>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[0-9]+[a-z]*)\b")
-SCENARIO = re.compile(r"^####\s+Scenario\b(?P<colon>:?)")
+SCENARIO = re.compile(r"^####\s+Scenario\b")
+# `#### Scenario: <title>`, or numbered `#### Scenario 3: <title>` (Ruben,
+# 2026-12-01). The number is one token: `3`, `1b`, `LAYER-04b`.
+SCENARIO_FORM = re.compile(r"^####\s+Scenario(?:\s+[A-Za-z0-9][\w.\-]*)?:")
 H2 = re.compile(r"^##\s+(?P<title>.*?)\s*$")
 # `## Requirements`, and the delta forms a spec may still carry. Not
 # `## Non-Functional Requirements`, whose bullets are qualities, not the
@@ -103,7 +107,7 @@ def scan_text(path: str, text: str) -> tuple[list[str], int]:
         if scen:
             if open_req is not None:
                 open_req_has_scenario = True
-            if not scen.group("colon"):
+            if not SCENARIO_FORM.match(line):
                 findings.append(f"{path}:{n} rule=scenario-heading-form {line.strip()}")
             continue
 
