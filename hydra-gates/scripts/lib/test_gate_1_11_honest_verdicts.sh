@@ -59,9 +59,11 @@ printf "import { createRouter } from 'vue-router'\nconst router = createRouter({
 printf "<?php\nreturn ['routes'=>[['name'=>'thing#index','url'=>'/api/thing','verb'=>'GET']]];\n" \
     > "${_app}/appinfo/routes.php"
 
-# A CLEAN controller: correct header, declared auth posture, guarded body.
+# A CLEAN controller: correct header (SPDX line and PHPDoc tags, ADR-140),
+# declared auth posture, guarded body.
 cat > "${_app}/lib/Controller/ThingController.php" <<'PHP'
 <?php
+// SPDX-License-Identifier: EUPL-1.2
 
 /**
  * @copyright 2026 Conduction B.V.
