@@ -5944,7 +5944,6 @@ if [ "${_pcar_ran}" -eq 1 ]; then
         # clean" and "I selected no files". Only the first is a verdict.
         _skip 27 "no-phantom-cross-app-rpc" na "no lib/ or src/ PHP/Vue/JS/TS file is in scope for this run (no such file in the repository, or the diff touches none under ADR-020), so no cross-app call site was inspected. Nothing was judged and nothing could be."
     else
-        echo "[gate-27] no-phantom-cross-app-rpc: ${#_pcar_files[@]} file(s) inspected, ${_pcar_fail} hard finding(s), ${_pcar_chan} filinq-channel finding(s) (${_pcar_chan_note})"
         if [ "${_pcar_fail}" -gt 0 ]; then
             grep -v ' severity=warn ' "${_pcar_log}" 2>/dev/null | head -20
             [ "${HYDRA_GATE_FILINQ_CHANNEL_BLOCKING:-0}" = "1" ] && grep ' severity=warn ' "${_pcar_log}" 2>/dev/null | head -20
@@ -5955,6 +5954,9 @@ if [ "${_pcar_ran}" -eq 1 ]; then
         else
             _pass 27 "no-phantom-cross-app-rpc"
         fi
+        # After the verdict, and without the `[gate-27] ` prefix: harnesses
+        # read the first `[gate-N] ` line as the verdict.
+        echo "[hydra-gates] gate-27 counts: ${#_pcar_files[@]} file(s) inspected, ${_pcar_fail} hard finding(s), ${_pcar_chan} filinq-channel finding(s) (${_pcar_chan_note})"
     fi
 fi
 
