@@ -38,6 +38,7 @@ test_check_manifest_crossref.js	3
 test_check_manifest_l10n_coverage.py	0
 test_check_markup_a11y.py	0
 test_check_migration_version_bump.py	0
+test_check_navigation_budget.js	1
 test_check_nc_select_labels.py	0
 test_check_newman_reach.py	0
 test_check_no_admin_idor.py	0

@@ -1,0 +1,206 @@
+{
+	"$schema": "https://raw.githubusercontent.com/ConductionNL/nextcloud-vue/main/src/schemas/app-manifest-v2.schema.json",
+	"version": "2.0.0",
+	"menu": [
+		{
+			"id": "DashboardMenu",
+			"label": "Dashboard",
+			"icon": "ViewDashboardOutline",
+			"route": "Dashboard",
+			"order": 1,
+			"_note": "The landing dashboard (its page is routed at /). ADR-126 Decision 6 does not count it."
+		},
+		{
+			"id": "MyWorkMenu",
+			"label": "My work",
+			"icon": "InboxOutline",
+			"route": "MyWork",
+			"order": 2,
+			"_note": "The personal surface: a dashboard page with children. ADR-126 Decision 6 does not count one.",
+			"children": [
+				{
+					"id": "MyTasksMenu",
+					"label": "My tasks",
+					"icon": "CheckboxMarkedOutline",
+					"route": "Cases",
+					"order": 1
+				}
+			]
+		},
+		{
+			"id": "CapDomains",
+			"type": "caption",
+			"label": "Domains",
+			"order": 3,
+			"_note": "A caption is a divider, not an entry. ADR-126 Decision 6 does not count it."
+		},
+		{
+			"id": "CasesMenu",
+			"label": "Cases",
+			"icon": "FolderOutline",
+			"route": "Cases",
+			"order": 10,
+			"children": [
+				{
+					"id": "CaseTypesMenu",
+					"label": "Case types",
+					"icon": "TagOutline",
+					"route": "Cases",
+					"order": 1
+				}
+			]
+		},
+		{
+			"id": "ContactsMenu",
+			"label": "Contacts",
+			"icon": "FolderOutline",
+			"route": "Contacts",
+			"order": 11
+		},
+		{
+			"id": "DocumentsMenu",
+			"label": "Documents",
+			"icon": "FolderOutline",
+			"route": "Documents",
+			"order": 12
+		},
+		{
+			"id": "PlanningMenu",
+			"label": "Planning",
+			"icon": "FolderOutline",
+			"route": "Planning",
+			"order": 13
+		},
+		{
+			"id": "FinanceMenu",
+			"label": "Finance",
+			"icon": "FolderOutline",
+			"route": "Finance",
+			"order": 14
+		},
+		{
+			"id": "ArchiveMenu",
+			"label": "Archive",
+			"icon": "FolderOutline",
+			"route": "Archive",
+			"order": 15
+		},
+		{
+			"id": "ReferenceDataGroup",
+			"label": "Reference data",
+			"icon": "TableOutline",
+			"route": "Cases",
+			"order": 90,
+			"section": "settings",
+			"_note": "In the Advanced foldout, not the main menu, so it is not counted.",
+			"children": [
+				{
+					"id": "RefTypes",
+					"label": "Types",
+					"icon": "TagOutline",
+					"route": "Cases",
+					"order": 1
+				}
+			]
+		}
+	],
+	"pages": [
+		{
+			"id": "Dashboard",
+			"route": "/",
+			"type": "dashboard",
+			"title": "Dashboard",
+			"config": {
+				"widgets": []
+			}
+		},
+		{
+			"id": "MyWork",
+			"route": "/my-work",
+			"type": "dashboard",
+			"title": "My work",
+			"config": {
+				"widgets": []
+			}
+		},
+		{
+			"id": "Cases",
+			"route": "/cases",
+			"type": "index",
+			"title": "Cases",
+			"config": {
+				"register": "nbfx",
+				"schema": "cases",
+				"columns": [
+					"name"
+				]
+			}
+		},
+		{
+			"id": "Contacts",
+			"route": "/contacts",
+			"type": "index",
+			"title": "Contacts",
+			"config": {
+				"register": "nbfx",
+				"schema": "contacts",
+				"columns": [
+					"name"
+				]
+			}
+		},
+		{
+			"id": "Documents",
+			"route": "/documents",
+			"type": "index",
+			"title": "Documents",
+			"config": {
+				"register": "nbfx",
+				"schema": "documents",
+				"columns": [
+					"name"
+				]
+			}
+		},
+		{
+			"id": "Planning",
+			"route": "/planning",
+			"type": "index",
+			"title": "Planning",
+			"config": {
+				"register": "nbfx",
+				"schema": "planning",
+				"columns": [
+					"name"
+				]
+			}
+		},
+		{
+			"id": "Finance",
+			"route": "/finance",
+			"type": "index",
+			"title": "Finance",
+			"config": {
+				"register": "nbfx",
+				"schema": "finance",
+				"columns": [
+					"name"
+				]
+			}
+		},
+		{
+			"id": "Archive",
+			"route": "/archive",
+			"type": "index",
+			"title": "Archive",
+			"config": {
+				"register": "nbfx",
+				"schema": "archive",
+				"columns": [
+					"name"
+				]
+			}
+		}
+	],
+	"_note": "CLEAN arm for gate-130 (ADR-126 Decision 6): six domain entries, depth two. The landing dashboard, the personal surface and a caption are present too; counting any of them, or counting the settings-section group, puts this arm over budget."
+}

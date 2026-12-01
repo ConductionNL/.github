@@ -14067,6 +14067,71 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Gate 130: navigation-budget — the main menu stays small.
+#
+# ADR-126 Decision 6. At most six top-level main-menu entries (aim four),
+# counted on the EFFECTIVE manifest after fragments and menu-layout.json.
+# Captions, the landing dashboard and one personal surface (a dashboard page
+# with children) do not count. Depth is at most two levels.
+#
+# ADVISORY to start (ADR-126 Decision 12: a warning, then a ratchet). Measured
+# 2026-12-01 on origin/development: 8 of 18 manifest-driven apps are over six,
+# filinq at 33. The count prints on every run. Per-repo promotion:
+# HYDRA_GATE_NAVIGATION_BUDGET_BLOCKING=1.
+#
+# NOT APPLICABLE with no src/manifest.json, or when the effective manifest
+# declares no pages (ADR-126 Decision 11).
+#
+# Spec:  openspec/architecture/adr-126-app-navigation-and-chrome.md (hydra repo)
+# ---------------------------------------------------------------------------
+if [ -f src/manifest.json ]; then
+    if [ "${SCOPE_TO_DIFF}" = "1" ] && ! _in_scope "src/manifest.json" && ! _in_scope "src/manifest.d/" && ! _in_scope "src/menu-layout.json"; then
+        _skip_empty_scope 130 "navigation-budget" "src/manifest.json, src/manifest.d/ fragment or src/menu-layout.json"
+    else
+    _nb_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-navigation-budget.log
+    : > "${_nb_log}"
+    _nb_builder="${SCRIPT_DIR}/lib/build_effective_manifest.js"
+    _nb_checker="${SCRIPT_DIR}/lib/check_navigation_budget.js"
+    if [ ! -f "${_nb_builder}" ] || [ ! -f "${_nb_checker}" ]; then
+        _skip 130 "navigation-budget" wiring "vendored helper missing under ${SCRIPT_DIR}/lib (need build_effective_manifest.js + check_navigation_budget.js), so the main menu was not counted by this run."
+    elif ! command -v node >/dev/null 2>&1; then
+        _skip 130 "navigation-budget" wiring "src/manifest.json is present but \`node\` is not on PATH, so the effective manifest could not be assembled and the main menu was not counted."
+    else
+        set +e
+        node "${_nb_checker}" --app-dir . >> "${_nb_log}" 2>&1
+        _nb_rc=$?
+        set +e
+        _nb_n=$(grep -oE '\[navigation-budget\] top-level=[0-9]+ budget=[0-9]+ depth=[0-9]+ findings=[0-9]+' "${_nb_log}" 2>/dev/null | tail -1 | sed 's/.*findings=//')
+        case "${_nb_n}" in
+            ''|*[!0-9]*)
+                _skip 130 "navigation-budget" wiring "check_navigation_budget.js exited ${_nb_rc} without its \`findings=\` count, so it did not finish and the main menu is unverified by this run. See ${_nb_log}."
+                ;;
+            *)
+                if grep -q 'NOT APPLICABLE' "${_nb_log}" 2>/dev/null; then
+                    _skip 130 "navigation-budget" na "the effective manifest declares no pages (ADR-126 Decision 11), so there is no main menu to count."
+                else
+                    # The count prints on every run, passing or failing.
+                    grep -E 'navigation-budget: [0-9]+ top-level' "${_nb_log}" 2>/dev/null | tail -1 | sed 's/^at [^:]*: /[gate-130] /'
+                    if [ "${_nb_n}" -eq 0 ]; then
+                        _pass 130 "navigation-budget"
+                    else
+                        grep -E '^at [^:]*: ' "${_nb_log}" 2>/dev/null | grep -v 'navigation-budget: ' | sed 's/^at [^:]*: /  /'
+                        if [ "${HYDRA_GATE_NAVIGATION_BUDGET_BLOCKING:-0}" = "1" ]; then
+                            _fail 130 "navigation-budget" "${_nb_n} finding(s): the main menu is over the ADR-126 Decision 6 budget (six top-level entries, depth two). Each is named above. See ${_nb_log}"
+                        else
+                            _warn 130 "navigation-budget" "${_nb_n} finding(s): the main menu is over the ADR-126 Decision 6 budget (six top-level entries, depth two). Each is named above. Advisory until the fleet is under budget; HYDRA_GATE_NAVIGATION_BUDGET_BLOCKING=1 makes it blocking. See ${_nb_log}"
+                        fi
+                    fi
+                fi
+                ;;
+        esac
+    fi
+    fi
+else
+    _skip 130 "navigation-budget" na "no src/manifest.json, so this app has no manifest-driven main menu to count (ADR-126 Decision 11)."
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
