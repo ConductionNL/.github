@@ -14067,6 +14067,67 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-149: status-implemented-file-exists
+#
+# `Implemented` resolves to code (hydra ADR-139, Decision 6). A spec requirement
+# marked `Implemented` or `done`, by its own status line or by its spec's, that
+# names a file under this repo's source roots which does not exist, or calls
+# `Class::method()` on a class in lib/ that has no such method, reads as built
+# and is not. Claims in a sentence that removes or forbids the file, or that
+# places it in another repository, are not judged, and neither is a class
+# declared outside this repo (the census line counts those). Pairs with gate-46
+# (a `@spec` target resolves) and gate-113 (an exclusion's test exists).
+# Repo-wide, not diff-scoped. NOT APPLICABLE without openspec/specs or when no
+# marked requirement names anything checkable.
+# ---------------------------------------------------------------------------
+_sif_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-status-implemented-file-exists.log
+: > "${_sif_log}"
+_sif_helper="${SCRIPT_DIR}/lib/check_status_implemented_file_exists.py"
+if [ ! -f "${_sif_helper}" ]; then
+    _skip 149 "status-implemented-file-exists" wiring "check_status_implemented_file_exists.py not found at ${_sif_helper}, so nothing was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 149 "status-implemented-file-exists" wiring "python3 is not on PATH, so nothing was checked by this run."
+else
+    set +e
+    python3 "${_sif_helper}" . > "${_sif_log}" 2>&1
+    _sif_rc=$?
+    set +e
+    _sif_why=$(tail -3 "${_sif_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_sif_rc}" in
+        0)
+            if _helper_finished "${_sif_log}" '^\[gate-149\] status-implemented-file-exists: checked [0-9]+ claim'; then
+                grep -E '^\[gate-149\] status-implemented-file-exists: ' "${_sif_log}" | tail -1
+                _pass 149 "status-implemented-file-exists"
+            else
+                _skip 149 "status-implemented-file-exists" wiring "check_status_implemented_file_exists.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_sif_why:-<empty>}. See ${_sif_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_sif_log}" '^\[gate-149\] status-implemented-file-exists: checked [0-9]+ claim.*; [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_sif_log}" 2>/dev/null
+                grep -E '^\[gate-149\] status-implemented-file-exists: ' "${_sif_log}" | tail -1
+                _sif_n=$(sed -n 's/^\[gate-149\] status-implemented-file-exists: .*; \([0-9]*\) finding.*/\1/p' "${_sif_log}" | tail -1)
+                # A new gate ships as a WARNING (hydra ADR-139, Decision 3); a
+                # repo opts in to blocking once its findings are worked down.
+                if [ "${HYDRA_GATE_STATUS_IMPLEMENTED_BLOCKING:-0}" = "1" ]; then
+                    _fail 149 "status-implemented-file-exists" "${_sif_n:-1} claim(s) in requirements marked implemented or done name a file or method that does not exist (ADR-139). Each is named above. See ${_sif_log}"
+                else
+                    _warn 149 "status-implemented-file-exists" "${_sif_n:-1} claim(s) in requirements marked implemented or done name a file or method that does not exist (ADR-139). Each is named above. Report-only: set HYDRA_GATE_STATUS_IMPLEMENTED_BLOCKING=1 for this repo once they are worked down. See ${_sif_log}"
+                fi
+            else
+                _skip 149 "status-implemented-file-exists" wiring "check_status_implemented_file_exists.py exited 1 without its finding count, so it did not finish and nothing is verified by this run. Checker output: ${_sif_why:-<empty>}. See ${_sif_log}."
+            fi
+            ;;
+        4)
+            _skip 149 "status-implemented-file-exists" na "$(tail -1 "${_sif_log}" 2>/dev/null | sed 's/^\[gate-149\] status-implemented-file-exists: //' | cut -c1-300)"
+            ;;
+        *)
+            _skip 149 "status-implemented-file-exists" wiring "check_status_implemented_file_exists.py exited ${_sif_rc} without a verdict, so nothing is verified by this run. Checker output: ${_sif_why:-<empty>}. See ${_sif_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
