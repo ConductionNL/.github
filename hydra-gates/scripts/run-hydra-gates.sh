@@ -14067,6 +14067,59 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-140: foreign-actor-create (ADR-132 Decision 4)
+#
+# A non-admin write that takes an actor id from the caller (grantorId,
+# holderId, assigneeId, ownerId, createdBy, onBehalfOf, ...) as a parameter,
+# a getParam() or an array key, and never compares it with anything nor checks
+# a role (requireAction, authorize*, isAdmin*, hasRole*, isInGroup, can*), lets
+# any logged-in user act in someone else's name. A counterparty (grantee, a
+# member being added) is not an actor and is not read.
+#
+# WARNING (ADR-132 Decision 12). HYDRA_GATE_FOREIGN_ACTOR_BLOCKING=1 blocks.
+# ---------------------------------------------------------------------------
+_fac_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-foreign-actor-create.log
+: > "${_fac_log}"
+_fac_files=()
+while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    _in_scope "$f" || continue
+    _fac_files+=("$f")
+done < <(_enum_controllers tracked)
+_fac_helper="${SCRIPT_DIR}/lib/check_foreign_actor_create.py"
+if [ "${#_fac_files[@]}" -eq 0 ]; then
+    _skip_empty_scope 140 "foreign-actor-create" "controller PHP file"
+elif [ ! -f "${_fac_helper}" ]; then
+    _skip 140 "foreign-actor-create" wiring "check_foreign_actor_create.py not found at ${_fac_helper}, so ${#_fac_files[@]} file(s) were in scope and NONE were inspected; who a non-admin write acts for is UNVERIFIED by this run."
+else
+    set +e
+    python3 "${_fac_helper}" . "${_fac_files[@]}" > "${_fac_log}.all" 2>"${_fac_log}.err"
+    _fac_rc=$?
+    set +e
+    # A CRASH IS NOT A FINDING: the summary line is the evidence it finished.
+    _fac_sum=$(grep -E '^# checked [0-9]+ ' "${_fac_log}.all" 2>/dev/null | tail -1)
+    grep -vE '^(# |REPORT )' "${_fac_log}.all" > "${_fac_log}" 2>/dev/null
+    if [ "${_fac_rc}" -ne 0 ] || [ -z "${_fac_sum}" ]; then
+        _fac_why=$(tail -3 "${_fac_log}.err" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 140 "foreign-actor-create" wiring "check_foreign_actor_create.py exited ${_fac_rc} without its summary line, so who a non-admin write acts for is UNVERIFIED by this run. Checker output: ${_fac_why:-<empty>}. See ${_fac_log}.err."
+    else
+        echo "[gate-140] foreign-actor-create: ${_fac_sum#\# }"
+        grep -E '^REPORT ' "${_fac_log}.all" 2>/dev/null | sed 's/^REPORT /[gate-140] NOTE: /'
+        _fac_checked=$(printf '%s' "${_fac_sum}" | sed -E 's/^# checked ([0-9]+) .*/\1/')
+        _fac_n=$(printf '%s' "${_fac_sum}" | sed -E 's/.* ([0-9]+) finding\(s\)$/\1/')
+        if [ "${_fac_checked}" -eq 0 ]; then
+            _skip 140 "foreign-actor-create" na "${#_fac_files[@]} file(s) were read and none holds a non-admin write, so nothing was judged. This is NOT a pass."
+        elif [ "${_fac_n}" -eq 0 ]; then
+            _pass 140 "foreign-actor-create"
+        elif [ "${HYDRA_GATE_FOREIGN_ACTOR_BLOCKING:-0}" = "1" ]; then
+            _fail 140 "foreign-actor-create" "${_fac_n} finding(s): non-admin write(s) take an actor id from the caller and never compare it with the caller or check a role (ADR-132 Decision 4). — see ${_fac_log}"
+        else
+            _warn 140 "foreign-actor-create" "${_fac_n} finding(s): non-admin write(s) take an actor id from the caller and never compare it with the caller or check a role (ADR-132 Decision 4). WARNING, not blocking (HYDRA_GATE_FOREIGN_ACTOR_BLOCKING=1 blocks) — see ${_fac_log}"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
