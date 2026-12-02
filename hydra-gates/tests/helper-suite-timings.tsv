@@ -54,6 +54,7 @@ test_check_register_auth_dialect.py	0
 test_check_register_handler_resolution.py	0
 test_check_register_version_bump.py	0
 test_check_relation_dialect.py	1
+test_check_response_envelope.py	0
 test_check_schema_property_meta.py	1
 test_check_security_cochange.py	1
 test_check_seed_required_slugs.py	1

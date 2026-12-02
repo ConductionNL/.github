@@ -14067,6 +14067,80 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-134: response-envelope-consistency
+#
+# Hydra ADR-130 Decision 6: one response shape. Success (2xx) is the payload,
+# flat, with no `{message, data}` wrapper and no `message` field. An error
+# (4xx, 5xx) is `{message, error?}`, never a nested `data.error`. OCS
+# controllers follow the OCS envelope and are not judged.
+#
+# Reads every `new JSONResponse([...])` / `new DataResponse([...])` whose
+# first argument is an array literal, in lib/Controller/ and in an area's
+# lib/<Area>/Controller/. A response built from a variable is counted, not
+# judged. The shape census prints on every run, pass or warn.
+#
+# ADVISORY (WARN), as ADR-130 starts it: measured 2026-12-01, openregister
+# carries 1,159 off-shape responses and pipelinq 377, almost all of them an
+# error without `message`. A legacy endpoint aligns at its next material
+# change. HYDRA_GATE_RESPONSE_ENVELOPE_BLOCKING=1 makes it block for a repo
+# that has aligned.
+# ---------------------------------------------------------------------------
+_rec_files=$(_enum_tracked '^lib/([^/]+/)?Controller/.*\.php$' lib)
+if [ -z "${_rec_files}" ]; then
+    _skip 134 "response-envelope-consistency" na "this repo has no controller under lib/Controller/ or lib/<Area>/Controller/, so it returns no JSON response to judge."
+else
+    _rec_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-response-envelope-consistency.log
+    _rec_scoped=${HYDRA_GATE_LOG_DIR}/hydra-gate-response-envelope-consistency.files
+    : > "${_rec_log}"
+    printf '%s\n' "${_rec_files}" | _filter_files_by_scope > "${_rec_scoped}" || true
+    _rec_helper="${SCRIPT_DIR}/lib/check_response_envelope.py"
+    if [ ! -f "${_rec_helper}" ]; then
+        _skip 134 "response-envelope-consistency" wiring "check_response_envelope.py not found at ${_rec_helper}, so no response shape was checked by this run."
+    elif ! command -v python3 > /dev/null 2>&1; then
+        _skip 134 "response-envelope-consistency" wiring "python3 is not on PATH, so no response shape was checked by this run."
+    elif [ ! -s "${_rec_scoped}" ]; then
+        _skip_empty_scope 134 "response-envelope-consistency" "controller file"
+    else
+        set +e
+        python3 "${_rec_helper}" . --files-from "${_rec_scoped}" > "${_rec_log}" 2>&1
+        _rec_rc=$?
+        set +e
+        grep -E '^\[gate-134\] response-envelope-consistency: (shapes|checked)[: ]' "${_rec_log}" 2>/dev/null
+        _rec_why=$(tail -3 "${_rec_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        case "${_rec_rc}" in
+            0)
+                if _helper_finished "${_rec_log}" '^\[gate-134\] response-envelope-consistency: checked [0-9]+ controller file'; then
+                    _pass 134 "response-envelope-consistency"
+                else
+                    _skip 134 "response-envelope-consistency" wiring "check_response_envelope.py exited 0 without its census line, so the response shape is UNVERIFIED by this run. Checker output: ${_rec_why:-<empty>}. See ${_rec_log}."
+                fi
+                ;;
+            1)
+                if _helper_finished "${_rec_log}" '^\[gate-134\] response-envelope-consistency: checked [0-9]+ controller file.*, [0-9]+ finding'; then
+                    grep -E '^  [^ ]' "${_rec_log}" 2>/dev/null | head -50
+                    _rec_n=$(sed -n 's/^\[gate-134\] response-envelope-consistency: checked .*, \([0-9]*\) finding.*/\1/p' "${_rec_log}" | tail -1)
+                    _rec_msg="${_rec_n:-1} JSON response(s) off the ADR-130 shape: a {message, data} wrapper, a message on a success, an error without message, or a nested data.error. Each is named in ${_rec_log}"
+                    if [ "${HYDRA_GATE_RESPONSE_ENVELOPE_BLOCKING:-0}" = "1" ]; then
+                        _fail 134 "response-envelope-consistency" "${_rec_msg}"
+                    else
+                        _warn 134 "response-envelope-consistency" "${_rec_msg}. Report-only (ADR-130 starts it as WARN): set HYDRA_GATE_RESPONSE_ENVELOPE_BLOCKING=1 for this repo once its controllers are aligned."
+                    fi
+                else
+                    # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                    _skip 134 "response-envelope-consistency" wiring "check_response_envelope.py exited 1 without its census line, so it did not finish and the response shape is UNVERIFIED by this run. Checker output: ${_rec_why:-<empty>}. See ${_rec_log}."
+                fi
+                ;;
+            4)
+                _skip 134 "response-envelope-consistency" na "$(tail -1 "${_rec_log}" 2>/dev/null | sed 's/^\[gate-134\] response-envelope-consistency: //' | cut -c1-240)"
+                ;;
+            *)
+                _skip 134 "response-envelope-consistency" wiring "check_response_envelope.py exited ${_rec_rc} without a verdict, so the response shape is UNVERIFIED by this run. Checker output: ${_rec_why:-<empty>}. See ${_rec_log}."
+                ;;
+        esac
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
