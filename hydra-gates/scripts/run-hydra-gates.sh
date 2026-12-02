@@ -14067,6 +14067,59 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-141: write-path-symmetry (ADR-132 Decision 4)
+#
+# When one non-admin write of a controller applies a role gate or a field
+# allow-list, every sibling non-admin write of that controller applies one too.
+# The classic defect: update() was hardened, patch() was added later and was
+# not. A sibling that may differ says so with `@write-symmetry exclude
+# <reason>` in its docblock. Admin-only siblings are guarded by their posture
+# and are not compared.
+#
+# WARNING (ADR-132 Decision 12). HYDRA_GATE_WRITE_SYMMETRY_BLOCKING=1 blocks.
+# ---------------------------------------------------------------------------
+_wps_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-write-path-symmetry.log
+: > "${_wps_log}"
+_wps_files=()
+while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    _in_scope "$f" || continue
+    _wps_files+=("$f")
+done < <(_enum_controllers tracked)
+_wps_helper="${SCRIPT_DIR}/lib/check_write_symmetry.py"
+if [ "${#_wps_files[@]}" -eq 0 ]; then
+    _skip_empty_scope 141 "write-path-symmetry" "controller PHP file"
+elif [ ! -f "${_wps_helper}" ]; then
+    _skip 141 "write-path-symmetry" wiring "check_write_symmetry.py not found at ${_wps_helper}, so ${#_wps_files[@]} file(s) were in scope and NONE were inspected; guard symmetry between sibling writes is UNVERIFIED by this run."
+else
+    set +e
+    python3 "${_wps_helper}" . "${_wps_files[@]}" > "${_wps_log}.all" 2>"${_wps_log}.err"
+    _wps_rc=$?
+    set +e
+    # A CRASH IS NOT A FINDING: the summary line is the evidence it finished.
+    _wps_sum=$(grep -E '^# checked [0-9]+ ' "${_wps_log}.all" 2>/dev/null | tail -1)
+    grep -vE '^(# |REPORT )' "${_wps_log}.all" > "${_wps_log}" 2>/dev/null
+    if [ "${_wps_rc}" -ne 0 ] || [ -z "${_wps_sum}" ]; then
+        _wps_why=$(tail -3 "${_wps_log}.err" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 141 "write-path-symmetry" wiring "check_write_symmetry.py exited ${_wps_rc} without its summary line, so guard symmetry between sibling writes is UNVERIFIED by this run. Checker output: ${_wps_why:-<empty>}. See ${_wps_log}.err."
+    else
+        echo "[gate-141] write-path-symmetry: ${_wps_sum#\# }"
+        grep -E '^REPORT ' "${_wps_log}.all" 2>/dev/null | sed 's/^REPORT /[gate-141] NOTE: /'
+        _wps_checked=$(printf '%s' "${_wps_sum}" | sed -E 's/^# checked ([0-9]+) .*/\1/')
+        _wps_n=$(printf '%s' "${_wps_sum}" | sed -E 's/.* ([0-9]+) finding\(s\)$/\1/')
+        if [ "${_wps_checked}" -eq 0 ]; then
+            _skip 141 "write-path-symmetry" na "${#_wps_files[@]} file(s) were read and none holds a non-admin write, so nothing was judged. This is NOT a pass."
+        elif [ "${_wps_n}" -eq 0 ]; then
+            _pass 141 "write-path-symmetry"
+        elif [ "${HYDRA_GATE_WRITE_SYMMETRY_BLOCKING:-0}" = "1" ]; then
+            _fail 141 "write-path-symmetry" "${_wps_n} finding(s): non-admin write(s) with no guard while a sibling write of the same controller has a role gate or field allow-list (ADR-132 Decision 4). — see ${_wps_log}"
+        else
+            _warn 141 "write-path-symmetry" "${_wps_n} finding(s): non-admin write(s) with no guard while a sibling write of the same controller has a role gate or field allow-list (ADR-132 Decision 4). WARNING, not blocking (HYDRA_GATE_WRITE_SYMMETRY_BLOCKING=1 blocks) — see ${_wps_log}"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
