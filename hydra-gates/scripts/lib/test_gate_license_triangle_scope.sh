@@ -103,6 +103,8 @@ _mkrepo() {
         mkdir -p "./tests/performance"
         printf '{"app":"fixture","pages":[{"name":"home","path":"/apps/fixture/"}]}\n' > "./tests/performance/budget.json"
         printf "import { definePerformanceSpec } from '@conduction/nextcloud-vue/testing/performance'\\ndefinePerformanceSpec()\\n" > "./tests/performance/budget.spec.ts"
+        # gate-136 (repository-root) fails an app whose .gitignore misses a path ADR-130 requires.
+        printf '%s\n' vendor/ node_modules/ coverage/ playwright-report/ test-results/ .e2e-state/ .phpunit.cache .phpunit.result.cache .stale/ > "./.gitignore"
         # gate-65 (coding-standard-adoption) is deliberately NOT diff-scoped:
         # it judges the repo's standing configuration, so it fires on this
         # fixture too. Two assertions below require the whole run to end
