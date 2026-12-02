@@ -14067,6 +14067,62 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-139: csrf-on-writes (ADR-132 Decision 5)
+#
+# CSRF protection exists to protect the session cookie, so `#[NoCSRFRequired]`
+# follows the session. On a GET it is fine and not judged. On a write (POST,
+# PUT, PATCH, DELETE, from appinfo/routes.php or a route attribute) it is
+# allowed only when the method verifies its own signature or token (webhook,
+# OAuth callback, bearer machine caller) AND a comment beside the attribute
+# names that check. `#[PublicPage]` is not a reason: a public browser form
+# keeps the request token. Removing the attribute changes the frontend
+# callers in the same change; gate-48 checks that half.
+#
+# Starts as WARNING with a fleet count (ADR-132 Decision 12). It turns HARD by
+# changing the default of HYDRA_GATE_CSRF_ON_WRITES_BLOCKING below from 0 to 1.
+# ---------------------------------------------------------------------------
+_cow_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-csrf-on-writes.log
+: > "${_cow_log}"
+_cow_files=()
+while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    _in_scope "$f" || continue
+    _cow_files+=("$f")
+done < <(_enum_controllers tracked)
+_cow_helper="${SCRIPT_DIR}/lib/check_csrf_on_writes.py"
+if [ "${#_cow_files[@]}" -eq 0 ]; then
+    _skip_empty_scope 139 "csrf-on-writes" "controller PHP file"
+elif [ ! -f "${_cow_helper}" ]; then
+    _skip 139 "csrf-on-writes" wiring "check_csrf_on_writes.py not found at ${_cow_helper}, so ${#_cow_files[@]} file(s) were in scope and NONE were inspected; the CSRF exemption on writes is UNVERIFIED by this run."
+else
+    set +e
+    python3 "${_cow_helper}" . "${_cow_files[@]}" > "${_cow_log}.all" 2>"${_cow_log}.err"
+    _cow_rc=$?
+    set +e
+    # A CRASH IS NOT A FINDING: the summary line is the evidence it finished.
+    _cow_sum=$(grep -E '^# checked [0-9]+ ' "${_cow_log}.all" 2>/dev/null | tail -1)
+    grep -vE '^(# |REPORT )' "${_cow_log}.all" > "${_cow_log}" 2>/dev/null
+    if [ "${_cow_rc}" -ne 0 ] || [ -z "${_cow_sum}" ]; then
+        _cow_why=$(tail -3 "${_cow_log}.err" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 139 "csrf-on-writes" wiring "check_csrf_on_writes.py exited ${_cow_rc} without its summary line, so the CSRF exemption on writes is UNVERIFIED by this run. Checker output: ${_cow_why:-<empty>}. See ${_cow_log}.err."
+    else
+        echo "[gate-139] csrf-on-writes: ${_cow_sum#\# }"
+        grep -E '^REPORT ' "${_cow_log}.all" 2>/dev/null | sed 's/^REPORT /[gate-139] NOTE: /'
+        _cow_checked=$(printf '%s' "${_cow_sum}" | sed -E 's/^# checked ([0-9]+) .*/\1/')
+        _cow_n=$(printf '%s' "${_cow_sum}" | sed -E 's/.* ([0-9]+) finding\(s\)$/\1/')
+        if [ "${_cow_checked}" -eq 0 ]; then
+            _skip 139 "csrf-on-writes" na "${#_cow_files[@]} file(s) were read and none holds a write carrying #[NoCSRFRequired], so nothing was judged. This is NOT a pass."
+        elif [ "${_cow_n}" -eq 0 ]; then
+            _pass 139 "csrf-on-writes"
+        elif [ "${HYDRA_GATE_CSRF_ON_WRITES_BLOCKING:-0}" = "1" ]; then
+            _fail 139 "csrf-on-writes" "${_cow_n} finding(s): #[NoCSRFRequired] on a write that does not verify its own signature or token, or does not say which check it relies on beside the attribute (ADR-132 Decision 5). — see ${_cow_log}"
+        else
+            _warn 139 "csrf-on-writes" "${_cow_n} finding(s): #[NoCSRFRequired] on a write that does not verify its own signature or token, or does not say which check it relies on beside the attribute (ADR-132 Decision 5). WARNING, not blocking (HYDRA_GATE_CSRF_ON_WRITES_BLOCKING=1 blocks) — see ${_cow_log}"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
