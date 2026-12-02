@@ -5938,14 +5938,23 @@ fi
 # EUPL-1.2). Gate-1 (SPDX) only checks PRESENCE of the @license tag; this gate
 # checks that the VALUES line up.
 #
-# SCOPE, stated exactly, because the name oversells it: this compares TWO
-# locations — composer.json `.license` and per-file `@license` PHPDoc tags under
-# lib/. It does NOT read appinfo/info.xml. The `<licence>` element is outside
-# this gate's reach entirely, so nothing here can be read as a verdict on it.
-# (ADR-014 currently tells apps to declare `<licence>agpl</licence>` there while
-# the whole fleet declares EUPL-1.2 and the appstore's own info.xsd enumerates
-# EUPL-1.2 as valid. That contradiction is an ADR decision, not a gate change,
-# and is deliberately not resolved here.)
+# SCOPE, stated exactly. ADR-140 Decision 1 names four places that declare the
+# licence and must agree; this gate compares three of them:
+#
+#   * per-file declarations under lib/: the `@license` PHPDoc tag AND the
+#     `// SPDX-License-Identifier:` line (ADR-140 Decision 2). They must agree
+#     with each other (`license-internal-conflict`) and with composer.json
+#     (`license-triangle-drift`). HARD.
+#   * composer.json `.license`.
+#   * appinfo/info.xml `<licence>`, which must be `EUPL-1.2` and agree with
+#     composer.json. ADR-140 settled the agpl-vs-EUPL contradiction ADR-014 left
+#     open: info.xml declares EUPL-1.2, which the fleet ships and the App Store
+#     info.xsd accepts. These comparisons are NEW and start as a WARNING;
+#     HYDRA_GATE_LICENCE_INFOXML_BLOCKING=1 makes them blocking for one repo.
+#
+# The fourth place, REUSE.toml, is `reuse lint`'s business, not this gate's.
+# Presence of the per-file tag and line is gate-1's job; this gate compares
+# VALUES.
 #
 # WHY THE SKIP BRANCHES BELOW EXIST. Until 2026-08-05 this gate ran its
 # comparison inside `if [ -n "${_composer_lic}" ] && [ -d lib ]` but called
@@ -6009,6 +6018,71 @@ fi
 # The gate was reporting the DIFF's shape as the REPOSITORY's defect.
 _lt_ran=1
 _lt_helper="${SCRIPT_DIR}/lib/check_license_triangle.py"
+
+# appinfo/info.xml `<licence>` (ADR-140 Decision 1). Judged when info.xml
+# exists and, under --scope-to-diff, when the diff touches it or composer.json
+# (the two sides of the comparison). Its findings go to their own log and
+# never reach `_lt_fail`: they are advisory until the fleet is known to agree.
+_lt_info_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-license-triangle-infoxml.log
+: > "${_lt_info_log}"
+_lt_info_n=0
+_lt_info_state="none"   # none | judged | wiring
+if [ -f appinfo/info.xml ] && { _in_scope appinfo/info.xml || _in_scope composer.json; }; then
+    if [ ! -f "${_lt_helper}" ]; then
+        _lt_info_state="wiring"
+    else
+        set +e
+        python3 "${_lt_helper}" --info-xml appinfo/info.xml "${_composer_lic}" \
+            > "${_lt_info_log}" 2> "${_lt_info_log}.err"
+        _lt_info_rc=$?
+        set +e
+        if [ "${_lt_info_rc}" -eq 0 ] && _helper_finished "${_lt_info_log}.err" '^infoxml_licences=[0-9]+'; then
+            _lt_info_state="judged"
+            _lt_info_n=$(grep -c . "${_lt_info_log}" 2>/dev/null || true)
+            case "${_lt_info_n}" in ''|*[!0-9]*) _lt_info_n=0 ;; esac
+            echo "[gate-28] license-triangle: appinfo/info.xml <licence> compared with EUPL-1.2 and composer.json license=${_composer_lic:-<none>}: ${_lt_info_n} finding(s)"
+            sed 's/^/  /' "${_lt_info_log}"
+        else
+            _lt_info_state="wiring"
+        fi
+    fi
+fi
+_lt_info_note() {
+    case "${_lt_info_state}" in
+        judged) printf '%s' "appinfo/info.xml <licence>: ${_lt_info_n} finding(s)" ;;
+        wiring) printf '%s' "appinfo/info.xml <licence> NOT compared: check_license_triangle.py --info-xml did not finish, see ${_lt_info_log}.err" ;;
+        *)      printf '%s' "appinfo/info.xml <licence> not in scope" ;;
+    esac
+}
+# _lt_info_verdict <fallback-command...> — the final verdict once the per-file
+# half has nothing blocking to say. The fallback is that half's own verdict (a
+# PASS, or a NOT APPLICABLE for no lib/, an empty scope, no composer.json).
+#   * info.xml has findings        -> WARNING (FAIL with the blocking switch)
+#   * info.xml was not compared    -> a PASS becomes SKIPPED (wiring); a
+#                                     NOT APPLICABLE stays, since nothing else
+#                                     was judged either
+#   * info.xml judged clean        -> a NOT APPLICABLE becomes PASS: one
+#                                     declaration WAS compared, and it agrees
+#   * otherwise                    -> the fallback
+_lt_info_verdict() {
+    if [ "${_lt_info_state}" = "wiring" ] && [ "$1" = "_pass" ]; then
+        _skip 28 "license-triangle" wiring "the per-file declarations agree with composer.json, but $(_lt_info_note), so ADR-140's info.xml comparison is UNVERIFIED by this run."
+        return
+    fi
+    if [ "${_lt_info_state}" = "judged" ] && [ "${_lt_info_n}" -eq 0 ] && [ "$1" = "_skip" ]; then
+        _pass 28 "license-triangle"
+        return
+    fi
+    if [ "${_lt_info_state}" = "judged" ] && [ "${_lt_info_n}" -gt 0 ]; then
+        if [ "${HYDRA_GATE_LICENCE_INFOXML_BLOCKING:-0}" = "1" ]; then
+            _fail 28 "license-triangle" "${_lt_info_n} appinfo/info.xml <licence> finding(s): it must be EUPL-1.2 and agree with composer.json (ADR-140 Decision 1; blocking because HYDRA_GATE_LICENCE_INFOXML_BLOCKING=1) — see ${_lt_info_log}"
+        else
+            _warn 28 "license-triangle" "${_lt_info_n} appinfo/info.xml <licence> finding(s): it must be EUPL-1.2 and agree with composer.json (ADR-140 Decision 1). NOT BLOCKING yet; HYDRA_GATE_LICENCE_INFOXML_BLOCKING=1 blocks on it. See ${_lt_info_log}"
+        fi
+    else
+        "$@"
+    fi
+}
 if [ -n "${_composer_lic}" ] && [ -d lib ]; then
     _lt_files=()
     _lt_tracked=0
@@ -6021,9 +6095,9 @@ if [ -n "${_composer_lic}" ] && [ -d lib ]; then
     if [ "${#_lt_files[@]}" -eq 0 ]; then
         _lt_ran=0
         if [ "${_lt_tracked}" -gt 0 ]; then
-            _skip 28 "license-triangle" na "this diff touches none of the ${_lt_tracked} tracked lib/**/*.php file(s), so there is no per-file @license declaration in scope for composer.json's license=${_composer_lic} to be compared against. Diff-scoped out under ADR-020, exactly as gate-4 is for the same diff — not a gap: no change in this repository can make this gate inspect a file the diff does not contain. It runs on the next PR that touches PHP."
+            _lt_info_verdict _skip 28 "license-triangle" na "this diff touches none of the ${_lt_tracked} tracked lib/**/*.php file(s), so there is no per-file @license declaration in scope for composer.json's license=${_composer_lic} to be compared against. Diff-scoped out under ADR-020, exactly as gate-4 is for the same diff — not a gap: no change in this repository can make this gate inspect a file the diff does not contain. It runs on the next PR that touches PHP."
         else
-            _skip 28 "license-triangle" na "lib/ exists but contains no tracked .php file, so there are no per-file @license declarations for composer.json's license=${_composer_lic} to be compared against. Nothing was inspected and nothing could be."
+            _lt_info_verdict _skip 28 "license-triangle" na "lib/ exists but contains no tracked .php file, so there are no per-file @license declarations for composer.json's license=${_composer_lic} to be compared against. Nothing was inspected and nothing could be."
         fi
     elif [ ! -f "${_lt_helper}" ]; then
         # A MISSING HELPER MUST NOT REPORT PASS (#147). This is the one state
@@ -6081,18 +6155,18 @@ if [ "${_lt_ran}" -eq 0 ]; then
     : # the gate already declared itself via _skip above (no lib/, empty scope,
       # or a missing helper). Falling through would print a second verdict.
 elif [ "${_lt_fail}" -ne 0 ]; then
-    _fail 28 "license-triangle" "${_lt_fail} file(s) with @license != composer.json — see ${_lt_log}"
+    _fail 28 "license-triangle" "${_lt_fail} file(s) with @license != composer.json; $(_lt_info_note) — see ${_lt_log}"
 elif [ "${_lt_checked}" -gt 0 ]; then
-    _pass 28 "license-triangle"
+    _lt_info_verdict _pass 28 "license-triangle"
 elif [ ! -d lib ]; then
-    _skip 28 "license-triangle" na "this repo has no lib/ directory, so there are no per-file @license PHPDoc tags for composer.json's license to be compared against. Nothing was inspected and nothing could be. Typical of the Python ExApp sidecars, whose application code lives in ex_app/ and whose only PHP is phpcs-custom-sniffs/. This gate becomes applicable the moment PHP app code lands under lib/."
+    _lt_info_verdict _skip 28 "license-triangle" na "this repo has no lib/ directory, so there are no per-file @license PHPDoc tags for composer.json's license to be compared against. Nothing was inspected and nothing could be. Typical of the Python ExApp sidecars, whose application code lives in ex_app/ and whose only PHP is phpcs-custom-sniffs/. This gate becomes applicable the moment PHP app code lands under lib/."
 elif [ ! -f composer.json ]; then
     # NOT APPLICABLE, not structural. This gate compares two declarations; with
     # no composer.json there is no second declaration to compare against and no
     # change inside this repo can create one to compare. Nothing is missing —
     # the gate simply has no subject matter. (Contrast the branch below: a
     # composer.json that exists but declares no license IS a fixable gap.)
-    _skip 28 "license-triangle" na "lib/ exists but this repo has no composer.json, so there is no \`license\` declaration for per-file @license tags to be compared against. This gate compares two declarations and only one exists here."
+    _lt_info_verdict _skip 28 "license-triangle" na "lib/ exists but this repo has no composer.json, so there is no \`license\` declaration for per-file @license tags to be compared against. This gate compares two declarations and only one exists here."
 elif [ -z "${_composer_lic}" ]; then
     _skip 28 "license-triangle" structural "lib/ and composer.json both exist, but composer.json declares no \`license\` field, so there is nothing to compare per-file @license tags against. Per-file/composer license agreement is UNVERIFIED by this run. Fixable here: add \`\"license\": \"EUPL-1.2\"\` to composer.json."
 else
