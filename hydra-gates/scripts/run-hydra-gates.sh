@@ -14067,6 +14067,66 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-150: surface-coverage
+#
+# Every UI surface is reached by an e2e spec, as a ratchet against the base
+# (hydra ADR-139, Decision 8). The denominator is every routed page of the
+# effective manifest (build_effective_manifest.js), every settings section the
+# app registers, every dashboard widget and every #[PublicPage] template route.
+# A surface is reached when an e2e spec's code holds its address. With a delta
+# base, a surface reached at the base and unreached now, or a new surface that
+# arrives unreached, is a finding. Without a base the stock is printed and the
+# gate is NOT APPLICABLE, like every delta gate (Decision 1). Not diff-scoped:
+# the census always covers the whole tree.
+# ---------------------------------------------------------------------------
+_sfc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-surface-coverage.log
+: > "${_sfc_log}"
+_sfc_helper="${SCRIPT_DIR}/lib/check_surface_coverage.py"
+if [ ! -f "${_sfc_helper}" ]; then
+    _skip 150 "surface-coverage" wiring "check_surface_coverage.py not found at ${_sfc_helper}, so nothing was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 150 "surface-coverage" wiring "python3 is not on PATH, so nothing was checked by this run."
+else
+    set +e
+    python3 "${_sfc_helper}" . $( [ "${HAVE_DELTA_BASE}" = "1" ] && [ -n "${BASE_REF}" ] && printf -- "--base %s" "${BASE_REF}" ) > "${_sfc_log}" 2>&1
+    _sfc_rc=$?
+    set +e
+    _sfc_why=$(tail -3 "${_sfc_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_sfc_rc}" in
+        0)
+            if _helper_finished "${_sfc_log}" '^\[gate-150\] surface-coverage: [0-9]+ of [0-9]+ surface'; then
+                grep -E '^\[gate-150\] surface-coverage: ' "${_sfc_log}" | tail -1
+                _pass 150 "surface-coverage"
+            else
+                _skip 150 "surface-coverage" wiring "check_surface_coverage.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_sfc_why:-<empty>}. See ${_sfc_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_sfc_log}" '^\[gate-150\] surface-coverage: [0-9]+ of [0-9]+ surface.*; [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_sfc_log}" 2>/dev/null
+                grep -E '^\[gate-150\] surface-coverage: ' "${_sfc_log}" | tail -1
+                _sfc_n=$(sed -n 's/^\[gate-150\] surface-coverage: .*; \([0-9]*\) finding.*/\1/p' "${_sfc_log}" | tail -1)
+                # A new gate ships as a WARNING (hydra ADR-139, Decision 3); a
+                # repo opts in to blocking once its findings are worked down.
+                if [ "${HYDRA_GATE_SURFACE_COVERAGE_BLOCKING:-0}" = "1" ]; then
+                    _fail 150 "surface-coverage" "${_sfc_n:-1} surface(s) lost their e2e coverage or arrive without it (ADR-139). Each is named above. See ${_sfc_log}"
+                else
+                    _warn 150 "surface-coverage" "${_sfc_n:-1} surface(s) lost their e2e coverage or arrive without it (ADR-139). Each is named above. Report-only: set HYDRA_GATE_SURFACE_COVERAGE_BLOCKING=1 for this repo once they are worked down. See ${_sfc_log}"
+                fi
+            else
+                _skip 150 "surface-coverage" wiring "check_surface_coverage.py exited 1 without its finding count, so it did not finish and nothing is verified by this run. Checker output: ${_sfc_why:-<empty>}. See ${_sfc_log}."
+            fi
+            ;;
+        4)
+            _skip 150 "surface-coverage" na "$(tail -1 "${_sfc_log}" 2>/dev/null | sed 's/^\[gate-150\] surface-coverage: //' | cut -c1-300)"
+            ;;
+        *)
+            _skip 150 "surface-coverage" wiring "check_surface_coverage.py exited ${_sfc_rc} without a verdict, so nothing is verified by this run. Checker output: ${_sfc_why:-<empty>}. See ${_sfc_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
