@@ -14067,6 +14067,65 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-146: dutch-identifier
+#
+# ADR-137 Decision 8: identifiers, comments and docblocks are English. Reads the
+# lines a change ADDS to .php/.vue/.js/.ts under lib/, src/, tests/, templates/
+# and appinfo/ (ADR-020), so it judges new code and never the names the per-app
+# clean-up will rename later. The four exceptions of Decision 8 are allow-lists:
+# ZGW/StUF/BRP names and Dutch legal terms in dutch_words.py, frozen slugs in the
+# app's own `.dutch-identifier-allow`.
+#
+# WARN ONLY, as the ADR sets it: a heuristic over names will hit legal terms the
+# lists do not know yet. Findings are printed and never reach `_FAILED`.
+# A DELTA RULE: without a base it is NOT APPLICABLE, never PASS.
+# ---------------------------------------------------------------------------
+_did_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-dutch-identifier.log
+: > "${_did_log}"
+_did_helper="${SCRIPT_DIR}/lib/check_dutch_identifier.py"
+if [ ! -f "${_did_helper}" ]; then
+    _skip 146 "dutch-identifier" wiring "check_dutch_identifier.py not found at ${_did_helper}, so added identifiers were NOT checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 146 "dutch-identifier" wiring "python3 is not on PATH, so added identifiers were NOT checked by this run."
+elif [ "${HAVE_DELTA_BASE}" != "1" ] || [ -z "${BASE_REF}" ] || [ "${BASE_REF}" = "${_empty_tree:-}" ]; then
+    _skip 146 "dutch-identifier" na "no delta base, and this rule reads only the lines a change adds. Give the run a base (--base <ref> or HYDRA_GATE_BASE_REF) to judge it."
+else
+    set +e
+    python3 "${_did_helper}" . --base "${BASE_REF}" > "${_did_log}" 2>&1
+    _did_rc=$?
+    set +e
+    _did_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) added line(s)$/\1/p' "${_did_log}" 2>/dev/null | tail -1)
+    _did_why=$(tail -3 "${_did_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+    case "${_did_rc}" in
+        0)
+            if _helper_finished "${_did_log}" '^checked [0-9]+ added line\(s\)$'; then
+                echo "[gate-146] dutch-identifier: checked ${_did_checked} added line(s), 0 Dutch"
+                _pass 146 "dutch-identifier"
+            else
+                _skip 146 "dutch-identifier" wiring "check_dutch_identifier.py exited 0 without its 'checked N added line(s)' line, so added identifiers are UNVERIFIED by this run. See ${_did_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_did_log}" '^checked [0-9]+ added line\(s\)$'; then
+                grep -E '^WARN ' "${_did_log}" 2>/dev/null | head -50
+                _did_n=$(_count '^WARN ' "${_did_log}")
+                [ "${_did_n}" -eq 0 ] && _did_n=1
+                _warn 146 "dutch-identifier" "${_did_n} Dutch identifier(s) or comment(s) on ${_did_checked:-?} added line(s) (ADR-137 Decision 8). Advisory by decision: ZGW names, legal terms and frozen slugs are allowed, and a frozen slug goes in .dutch-identifier-allow. See ${_did_log}"
+            else
+                # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                _skip 146 "dutch-identifier" wiring "check_dutch_identifier.py exited 1 without its 'checked N added line(s)' line, so it did not finish and added identifiers are UNVERIFIED by this run. Checker output: ${_did_why:-<empty>}. See ${_did_log}."
+            fi
+            ;;
+        4)
+            _skip 146 "dutch-identifier" na "the change against '${BASE_REF}' adds no line to a .php/.vue/.js/.ts file under lib/, src/, tests/, templates/ or appinfo/, so there is no new identifier to read. NOTHING was inspected, so this is NOT a pass."
+            ;;
+        *)
+            _skip 146 "dutch-identifier" wiring "check_dutch_identifier.py exited ${_did_rc} without a verdict, so added identifiers are UNVERIFIED by this run. Checker output: ${_did_why:-<empty>}. See ${_did_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
