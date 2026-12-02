@@ -48,6 +48,7 @@ test_check_orphan_auth.py	1
 test_check_orphaned_write_capability.py	0
 test_check_perf_budget.py	0
 test_check_phantom_cross_app_rpc.py	0
+test_check_portal_public_widgets.py	0
 test_check_procedure_code.py	0
 test_check_public_endpoint_throttling.py	0
 test_check_register_auth_dialect.py	0

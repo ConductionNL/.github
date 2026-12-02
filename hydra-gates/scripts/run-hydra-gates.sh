@@ -14067,6 +14067,72 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-144: portal-public-widgets
+#
+# A portal renders only public-safe widgets (hydra ADR-133 Decision 11). Every
+# widgetKey a portal page (portaliq's lib/: seeded sites, example sets,
+# provisioned pages) or a portal contribution (another app's lib/Portal/)
+# places must be registered in the communal widget registry with
+# `public: true`. Registrations are read from the installed
+# @conduction/nextcloud-vue source and from the app's own src/ (host
+# overrides, which win). This is the security boundary of the `public` flag;
+# gate-53 reads the field but does not judge it.
+#
+# ADVISORY until the fleet count is zero (ADR-133: "WARN with a count, HARD
+# once the count is zero"). HYDRA_GATE_PORTAL_PUBLIC_WIDGETS_BLOCKING=1 makes
+# it block. Without the library in node_modules a key the app does not
+# register itself cannot be judged, which is SKIPPED (wiring), never PASS.
+# ---------------------------------------------------------------------------
+_ppw_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-portal-public-widgets.log
+: > "${_ppw_log}"
+_ppw_helper="${SCRIPT_DIR}/lib/check_portal_public_widgets.py"
+if [ ! -f "${_ppw_helper}" ]; then
+    _skip 144 "portal-public-widgets" wiring "check_portal_public_widgets.py not found at ${_ppw_helper}, so portal widget placements were NOT checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 144 "portal-public-widgets" wiring "python3 is not on PATH, so portal widget placements were NOT checked by this run."
+else
+    set +e
+    python3 "${_ppw_helper}" . > "${_ppw_log}" 2>&1
+    _ppw_rc=$?
+    set +e
+    _ppw_why=$(tail -3 "${_ppw_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    grep -E '^\[gate-144\] portal-public-widgets: (checked|NOTE)' "${_ppw_log}" 2>/dev/null
+    case "${_ppw_rc}" in
+        0)
+            if _helper_finished "${_ppw_log}" '^\[gate-144\] portal-public-widgets: checked [0-9]+ placement'; then
+                _pass 144 "portal-public-widgets"
+            else
+                _skip 144 "portal-public-widgets" wiring "check_portal_public_widgets.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_ppw_why:-<empty>}. See ${_ppw_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_ppw_log}" '^\[gate-144\] portal-public-widgets: FAIL: [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_ppw_log}" 2>/dev/null | head -50
+                _ppw_n=$(sed -n 's/^\[gate-144\] portal-public-widgets: FAIL: \([0-9]*\) finding.*/\1/p' "${_ppw_log}" | tail -1)
+                _ppw_keys=$(sed -n 's/^\[gate-144\] portal-public-widgets: FAIL: [0-9]* finding(s): //p' "${_ppw_log}" | tail -1 | cut -c1-300)
+                _ppw_msg="${_ppw_n:-1} portal widget placement(s) not registered public: true (ADR-133 Decision 11); ${_ppw_keys}. See ${_ppw_log}"
+                if [ "${HYDRA_GATE_PORTAL_PUBLIC_WIDGETS_BLOCKING:-0}" = "1" ]; then
+                    _fail 144 "portal-public-widgets" "${_ppw_msg}"
+                else
+                    _warn 144 "portal-public-widgets" "${_ppw_msg} (advisory until the count is zero; HYDRA_GATE_PORTAL_PUBLIC_WIDGETS_BLOCKING=1 makes it block)"
+                fi
+            else
+                _skip 144 "portal-public-widgets" wiring "check_portal_public_widgets.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_ppw_why:-<empty>}. See ${_ppw_log}."
+            fi
+            ;;
+        3)
+            _skip 144 "portal-public-widgets" wiring "the @conduction/nextcloud-vue source is not in node_modules, so placements of keys this app does not register itself could not be judged. Run npm ci before the gates. See ${_ppw_log}."
+            ;;
+        4)
+            _skip 144 "portal-public-widgets" na "$(tail -1 "${_ppw_log}" 2>/dev/null | sed 's/^\[gate-144\] portal-public-widgets: not applicable: //' | cut -c1-240)"
+            ;;
+        *)
+            _skip 144 "portal-public-widgets" wiring "check_portal_public_widgets.py exited ${_ppw_rc} without a verdict, so nothing is verified by this run. Checker output: ${_ppw_why:-<empty>}. See ${_ppw_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was

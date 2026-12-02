@@ -1,0 +1,12 @@
+{
+  "objects": [
+    {
+      "@self": { "schema": "page" },
+      "route": "/",
+      "widgets": [
+        { "widgetKey": "hero", "gridX": 0, "gridY": 0, "gridWidth": 12, "gridHeight": 5 },
+        { "widgetKey": "nlCases", "gridX": 0, "gridY": 5, "gridWidth": 12, "gridHeight": 4 }
+      ]
+    }
+  ]
+}
