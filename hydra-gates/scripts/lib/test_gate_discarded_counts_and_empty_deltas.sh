@@ -880,13 +880,19 @@ fi
 #                          openregister alone keeps 16.5% of its PHP in units
 #                          over 60 lines. Per-repo opt-in:
 #                          HYDRA_GATE_SIG_MAINTAINABILITY_BLOCKING=1.
+#   130  navigation-budget ConductionNL/hydra#801 (ADR-126 Decision 12). A NEW
+#                          gate, advisory under the fleet rule that a new gate
+#                          ships as a warning and ADR-126's own start level.
+#                          Measured 2026-12-01: 8 of 18 manifest-driven apps
+#                          carry more than six top-level main entries. Per-repo
+#                          opt-in: HYDRA_GATE_NAVIGATION_BUDGET_BLOCKING=1.
 #   gate-123 sig-floor - only its Vue, JS and TS file findings warn, because
 #                          lizard misparses those languages until the fixed
 #                          release (terryyin/lizard#549). PHP findings block.
 #
 # All of them are worked down per app and flipped back individually; the
 # findings print on every run either way, so none is hidden.
-_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124"
+_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124 130"
 
 _runner_src="${GF_PKG_ROOT}/scripts/run-hydra-gates.sh"
 _warn_gates="$(grep -oE '^[[:space:]]*_warn[[:space:]]+[0-9]+' "${_runner_src}" \

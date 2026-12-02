@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<id>nbfx</id>
+	<name>Navigation Budget Fixture</name>
+	<summary>Fixture app for gate-130 acceptance. Not a real app.</summary>
+	<description>Exists so the gate suite can drive an app whose main menu is and is not within the ADR-126 Decision 6 budget, through the real effective-manifest builder.</description>
+	<version>1.0.0</version>
+	<licence>agpl</licence>
+	<author>Conduction</author>
+	<namespace>AcFx</namespace>
+	<category>tools</category>
+	<dependencies><nextcloud min-version="30" max-version="32"/></dependencies>
+</info>
