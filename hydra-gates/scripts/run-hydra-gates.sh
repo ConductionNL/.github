@@ -12514,6 +12514,16 @@ fi
 # gate-98 shipped the opposite of this a day earlier by keying on
 # `SCOPE_TO_DIFF` (which defaults to 0) instead of HAVE_DELTA_BASE, and ran
 # full-tree in production. Same variable, same file — hence the explicit note.
+#
+# EXAMPLE SETS TOO (ADR-138 Decision 8). A touched
+# `lib/Settings/example-sets/<set>.json` or `<set>.d/*.json` has each object
+# validated against the app's own schemas, its placeholders replaced by
+# stand-ins of the shape the loader writes. HARD from the start, on touched
+# files only. Before this the only check was the live
+# `occ openregister:example-set:install <set> --check`.
+#
+# A diff that touches lib/ JSON but neither a descriptor nor an example set
+# inspected nothing, and reports NOT APPLICABLE rather than PASS.
 # ---------------------------------------------------------------------------
 _ddc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-demo-data-coverage.log
 : > "${_ddc_log}"
@@ -12529,7 +12539,7 @@ if [ "${HAVE_DELTA_BASE}" != "1" ]; then
 elif [ "${_ddc_rc}" -eq 0 ]; then
     _pass 101 "demo-data-coverage"
 elif [ "${_ddc_rc}" -eq 4 ]; then
-    _skip 101 "demo-data-coverage" na "this diff touches no register descriptor under lib/, so no schema needed its demo data checked. See ${_ddc_log}."
+    _skip 101 "demo-data-coverage" na "this diff touches no register descriptor or example set under lib/, so no demo data needed checking. See ${_ddc_log}."
 elif ! _helper_finished "${_ddc_log}" '^checked [0-9]+ schema'; then
     # A CRASH IS NOT A FINDING.
     _ddc_why=$(head -3 "${_ddc_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
@@ -12537,7 +12547,7 @@ elif ! _helper_finished "${_ddc_log}" '^checked [0-9]+ schema'; then
 else
     _ddc_n=$(grep -cE '^FAIL ' "${_ddc_log}" 2>/dev/null || true)
     case "${_ddc_n}" in ''|*[!0-9]*) _ddc_n=1 ;; esac
-    _fail 101 "demo-data-coverage" "${_ddc_n} schema(s) without valid demo data (ADR-111 rule 1) — see ${_ddc_log}"
+    _fail 101 "demo-data-coverage" "${_ddc_n} demo-data finding(s): a schema without valid mock objects, or an example-set object that does not satisfy its schema (ADR-138 Decisions 7 and 8) — see ${_ddc_log}"
 fi
 
 # ---------------------------------------------------------------------------
