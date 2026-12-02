@@ -565,7 +565,7 @@ mkdir -p "${_hi_app}/lib/AppInfo" "${_hi_app}/lib/Service" "${_hi_app}/src" \
          "${_hi_app}/appinfo"
 printf '<?xml version="1.0"?>\n<info>\n <id>hg</id>\n</info>\n' \
     > "${_hi_app}/appinfo/info.xml"
-# gate-59: a config key READ but never WRITTEN (the docudesk shape, ADR-076).
+# gate-59: a config key READ but never WRITTEN (the docudesk shape, hydra ADR-130 Decision 8).
 cat > "${_hi_app}/lib/Service/SettingsInitializer.php" <<'PHP'
 <?php
 namespace OCA\Hg\Service;
