@@ -12120,13 +12120,24 @@ fi
 # the string is either covered or it is not, and a diff-scoped version reports
 # clean on every PR that does not happen to touch the manifest.
 #
+# EVERY KEY IN EVERY SHIPPED LOCALE (ADR-137 Decision 10). A key the change
+# ADDS to l10n/en.json (against the delta base) FAILS when en.json or nl.json
+# leaves it missing or empty. The same key missing in another shipped locale,
+# and every older gap, is printed per locale as a REPORT line and counted on a
+# NOTE line; neither fails (Ruben, 2026-12-01). Without a delta base nothing is
+# new, so every gap is reported and none fails.
+#
 # NOTE ON PLACEMENT: top level, outside any `_FAILED` guard — a gate that only
 # runs once everything else passed is green-but-dead.
 # ---------------------------------------------------------------------------
 _mlc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-manifest-l10n-coverage.log
 : > "${_mlc_log}"
+_mlc_base=()
+if [ "${HAVE_DELTA_BASE}" = "1" ] && [ -n "${BASE_REF}" ] && [ "${BASE_REF}" != "${_empty_tree:-}" ]; then
+    _mlc_base=(--base "${BASE_REF}")
+fi
 set +e
-python3 "${SCRIPT_DIR}/lib/check_manifest_l10n_coverage.py" . > "${_mlc_log}" 2>&1
+python3 "${SCRIPT_DIR}/lib/check_manifest_l10n_coverage.py" . ${_mlc_base[@]+"${_mlc_base[@]}"} > "${_mlc_log}" 2>&1
 _mlc_rc=$?
 # `set +e`, not `set -e`: errexit off is the state this script actually runs
 # in. See the note at the top of this file.
@@ -12139,19 +12150,32 @@ set +e
 # there.
 _mlc_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) manifest string.*/\1/p' "${_mlc_log}" 2>/dev/null | tail -1)
 case "${_mlc_checked}" in ''|*[!0-9]*) _mlc_checked=0 ;; esac
+# The locale half: `checked N locale key(s) in M locale(s), K older gap(s) reported`.
+_mlc_keys=$(sed -n 's/^checked \([0-9]\{1,\}\) locale key(s).*/\1/p' "${_mlc_log}" 2>/dev/null | tail -1)
+case "${_mlc_keys}" in ''|*[!0-9]*) _mlc_keys=0 ;; esac
+_mlc_old=$(sed -n 's/^checked [0-9]* locale key(s) in [0-9]* locale(s), \([0-9]\{1,\}\) older gap.*/\1/p' "${_mlc_log}" 2>/dev/null | tail -1)
+case "${_mlc_old}" in ''|*[!0-9]*) _mlc_old=0 ;; esac
+_mlc_other=$(sed -n 's/^checked .*older gap(s) reported, \([0-9]\{1,\}\) new-key gap.*/\1/p' "${_mlc_log}" 2>/dev/null | tail -1)
+case "${_mlc_other}" in ''|*[!0-9]*) _mlc_other=0 ;; esac
+if [ "${_mlc_old}" -gt 0 ] || [ "${_mlc_other}" -gt 0 ]; then
+    echo "[gate-102] NOTE: ${_mlc_other} new key(s) missing in a locale other than en and nl, and ${_mlc_old} older locale key gap(s), reported, not blocking (ADR-137 Decision 10: a new key needs en and nl). Per locale in ${_mlc_log}"
+fi
 
-if [ "${_mlc_rc}" -eq 4 ] || { [ "${_mlc_rc}" -eq 0 ] && [ "${_mlc_checked}" -eq 0 ]; }; then
-    _skip_empty_scope 102 "manifest-l10n-coverage" "user-visible manifest string checkable against a Dutch catalogue (src/manifest.json or src/manifest.d/*.json plus l10n/nl.json)"
+if [ "${_mlc_rc}" -eq 4 ] || { [ "${_mlc_rc}" -eq 0 ] && [ "${_mlc_checked}" -eq 0 ] && [ "${_mlc_keys}" -eq 0 ]; }; then
+    _skip_empty_scope 102 "manifest-l10n-coverage" "translatable string (a user-visible manifest string with l10n/nl.json beside it, or an l10n/en.json key with a non-English locale bundle beside it)"
 elif [ "${_mlc_rc}" -eq 0 ]; then
     _pass 102 "manifest-l10n-coverage"
 elif ! _helper_finished "${_mlc_log}" '^checked [0-9]+ manifest string'; then
-    # A CRASH IS NOT A FINDING.
+    # A CRASH IS NOT A FINDING. So is an unresolvable base (exit 2).
     _mlc_why=$(head -3 "${_mlc_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
-    _skip 102 "manifest-l10n-coverage" wiring "check_manifest_l10n_coverage.py exited ${_mlc_rc} without printing its terminal 'checked N manifest string(s)' summary, so manifest translation coverage is UNVERIFIED by this run. Checker output: ${_mlc_why:-<empty>}. See ${_mlc_log}."
+    _skip 102 "manifest-l10n-coverage" wiring "check_manifest_l10n_coverage.py exited ${_mlc_rc} without printing its terminal 'checked N manifest string(s)' summary, so translation coverage is UNVERIFIED by this run. Checker output: ${_mlc_why:-<empty>}. See ${_mlc_log}."
 else
-    _mlc_n=$(grep -cE '^FAIL ' "${_mlc_log}" 2>/dev/null || true)
-    case "${_mlc_n}" in ''|*[!0-9]*) _mlc_n=1 ;; esac
-    _fail 102 "manifest-l10n-coverage" "${_mlc_n} manifest string(s) have no l10n/nl.json key and will render English to a Dutch user - see ${_mlc_log}"
+    _mlc_m=$(_count '^FAIL no nl\.json key: ' "${_mlc_log}")
+    _mlc_k=$(_count '^FAIL l10n/.*: key added in this change' "${_mlc_log}")
+    grep -E '^FAIL ' "${_mlc_log}" 2>/dev/null | head -50 | sed 's/^/  /'
+    _mlc_n=$((_mlc_m + _mlc_k))
+    [ "${_mlc_n}" -eq 0 ] && _mlc_n=1
+    _fail 102 "manifest-l10n-coverage" "${_mlc_m} manifest string(s) have no l10n/nl.json key and will render English to a Dutch user; ${_mlc_k} en/nl entries for keys this change adds to l10n/en.json are missing or empty (ADR-137 Decision 10) - see ${_mlc_log}"
 fi
 
 # ---------------------------------------------------------------------------

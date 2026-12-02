@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: EUPL-1.2
 """
-Gate 99 — manifest-l10n-coverage.
+Gate 102 — manifest-l10n-coverage (ADR-137 Decision 10).
 
 Every user-visible string the manifest declares must have a key in the app's
-Dutch catalogue, or a Dutch user reads English.
+Dutch catalogue, or a Dutch user reads English. Every key in l10n/en.json must
+be present and non-empty in every locale the app ships.
 
 WHY THIS IS NOT ALREADY COVERED.
 
@@ -88,11 +89,27 @@ every European locale would make the gate unpassable rather than useful.
 FULL-TREE, not diff-scoped: the string is either covered or it is not, and a
 diff-scoped version would report clean on every PR that does not happen to
 touch the manifest.
+
+EVERY KEY IN EVERY SHIPPED LOCALE (ADR-137 Decision 10).
+
+`l10n/en.json` is the source. Every other locale bundle the app ships
+(`l10n/<locale>.json`) must carry each of its keys with a non-empty value; an
+empty value counts as missing. English variants (`en_US`, `en_GB`) are not
+judged: a key they lack falls back to the same English source. Dotfiles in
+l10n/ are tooling, not locales.
+
+A key the change ADDS to en.json (compared with `--base`) must have a
+non-empty value in en.json and in nl.json; that fails. The same key missing
+in another shipped locale is reported, not failed (Ruben, 2026-12-01: the
+fleet writes en and nl with a feature and the other locales later). Older
+gaps are reported per locale and never fail. Without a base nothing is new,
+and every gap is reported.
 """
 
 import json
 import os
 import re
+import subprocess
 import sys
 
 VISIBLE_FIELDS = (
@@ -248,47 +265,181 @@ def _manifest_files(root):
     return found
 
 
+# A locale bundle: `nl.json`, `pt_BR.json`, `sr@latin.json`. Dotfiles such as
+# `.schema-l10n-baseline.json` are tooling, not a locale.
+SHIPPED_LOCALE = re.compile(r"[a-z]{2,3}(?:[_@-][A-Za-z0-9]+)*\.json")
+
+
+# A key the change adds must be in en.json (the source) and in this locale.
+# Other shipped locales are reported (Ruben, 2026-12-01, on ADR-137 Decision 10).
+REQUIRED_LOCALE = "nl.json"
+
+
+def _translations(data):
+    """
+    The translations object of a Nextcloud l10n JSON bundle.
+
+    :param data: the parsed bundle.
+    :return: dict key -> value.
+    """
+    if isinstance(data, dict) and isinstance(data.get("translations"), dict):
+        return data["translations"]
+    return {}
+
+
+def _is_empty(value):
+    """
+    Whether a translated value counts as missing.
+
+    :param value: a string, or a list of plural forms.
+    :return: True for an empty string, an empty list or a list of empty strings.
+    """
+    if isinstance(value, list):
+        return not any(isinstance(v, str) and v.strip() for v in value)
+    return not (isinstance(value, str) and value.strip())
+
+
+def _base_keys(root, base):
+    """
+    The l10n/en.json keys at the base.
+
+    :param root: repository root.
+    :param base: the base ref.
+    :return: set of keys (empty when en.json did not exist there), or None when
+        the base cannot be resolved.
+    """
+    git = ["git", "-c", "safe.directory=*", "-C", root]
+    try:
+        resolved = subprocess.run(git + ["rev-parse", "--verify", "--quiet", base + "^{commit}"],
+                                  capture_output=True, text=True)
+        if resolved.returncode != 0:
+            return None
+        shown = subprocess.run(git + ["show", base + ":l10n/en.json"], capture_output=True, text=True)
+    except OSError:
+        return None
+    if shown.returncode != 0:
+        return set()
+    try:
+        return set(_translations(json.loads(shown.stdout)).keys())
+    except ValueError:
+        return set()
+
+
+def _locale_gaps(root, base):
+    """
+    Keys of l10n/en.json that a shipped locale lacks or leaves empty.
+
+    :param root: repository root.
+    :param base: the base ref, or None.
+    :return: None when there is nothing to compare, "base" when the base cannot
+        be resolved, else (checked, locales, new_gaps, new_other, old_gaps)
+        where each maps a locale file to its keys. new_gaps are keys the
+        change adds that en.json or nl.json leaves empty or missing (these
+        fail); new_other are added keys missing in another locale, and
+        old_gaps keys missing from before (both reported).
+    """
+    l10n = os.path.join(root, "l10n")
+    source = os.path.join(l10n, "en.json")
+    if not os.path.isfile(source):
+        return None
+    try:
+        with open(source, "r", encoding="utf-8") as handle:
+            keys = _translations(json.load(handle))
+    except (OSError, ValueError) as exc:
+        print("SKIP l10n/en.json: unreadable (%s)" % exc)
+        return None
+    locales = sorted(n for n in os.listdir(l10n) if SHIPPED_LOCALE.fullmatch(n) and not n.startswith("en"))
+    if not keys or not locales:
+        return None
+    added = set()
+    if base:
+        before = _base_keys(root, base)
+        if before is None:
+            return "base"
+        added = set(keys) - before
+    checked = 0
+    new_gaps = {}
+    new_other = {}
+    old_gaps = {}
+    for key in sorted(added):
+        if _is_empty(keys[key]):
+            new_gaps.setdefault("l10n/en.json", []).append(key)
+    if added and "nl.json" not in locales:
+        new_gaps.setdefault("l10n/nl.json", []).extend(sorted(added))
+    for name in locales:
+        try:
+            with open(os.path.join(l10n, name), "r", encoding="utf-8") as handle:
+                values = _translations(json.load(handle))
+        except (OSError, ValueError) as exc:
+            print("SKIP l10n/%s: unreadable (%s)" % (name, exc))
+            continue
+        for key in keys:
+            checked += 1
+            if key in values and not _is_empty(values[key]):
+                continue
+            if key not in added:
+                bucket = old_gaps
+            elif name == REQUIRED_LOCALE:
+                bucket = new_gaps
+            else:
+                bucket = new_other
+            bucket.setdefault("l10n/" + name, []).append(key)
+    return checked, locales, new_gaps, new_other, old_gaps
+
+
+def _excerpt(value, limit=120):
+    return value if len(value) <= limit else value[:limit - 3] + "..."
+
+
 def main(argv):
     """
     Entry point.
 
-    :param argv: argv, where argv[1] is the repository root (default ".").
-    :return: 0 covered, 1 uncovered strings, 4 nothing to check.
+    :param argv: argv: [prog, root, "--base", ref]; root defaults to ".".
+    :return: 0 covered, 1 uncovered manifest strings or new locale gaps,
+        2 the base cannot be resolved, 4 nothing to check.
     """
-    root = argv[1] if len(argv) > 1 else "."
+    args = list(argv[1:])
+    base = None
+    if "--base" in args:
+        at = args.index("--base")
+        base = args[at + 1] if at + 1 < len(args) else None
+        del args[at:at + 2]
+    root = args[0] if args else "."
+
+    gaps = _locale_gaps(root, base)
+    if gaps == "base":
+        print("ERROR the base %s cannot be resolved, so no key can be judged new" % base)
+        return 2
+
     files = _manifest_files(root)
     catalogue = os.path.join(root, "l10n", "nl.json")
-
-    if not files or not os.path.isfile(catalogue):
-        print("checked 0 manifest string(s)")
-        return 4
-
-    try:
-        with open(catalogue, "r", encoding="utf-8") as handle:
-            keys = set((json.load(handle).get("translations") or {}).keys())
-    except (OSError, ValueError) as exc:
-        # An unreadable catalogue is not a coverage verdict. Say so.
-        print("SKIP l10n/nl.json: unreadable (%s)" % exc)
-        print("checked 0 manifest string(s)")
-        return 4
+    keys = None
+    if files and os.path.isfile(catalogue):
+        try:
+            with open(catalogue, "r", encoding="utf-8") as handle:
+                keys = set((json.load(handle).get("translations") or {}).keys())
+        except (OSError, ValueError) as exc:
+            # An unreadable catalogue is not a coverage verdict. Say so.
+            print("SKIP l10n/nl.json: unreadable (%s)" % exc)
 
     strings = set()
     counter = [0]
-    for path in files:
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, ValueError) as exc:
-            # A manifest that will not parse is gate-manifest-validation's
-            # finding, not this gate's.
-            print("SKIP %s: unreadable (%s)" % (os.path.relpath(path, root), exc))
-            continue
-        _walk(data, strings, counter)
+    if keys is not None:
+        for path in files:
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError) as exc:
+                # A manifest that will not parse is gate-manifest-validation's
+                # finding, not this gate's.
+                print("SKIP %s: unreadable (%s)" % (os.path.relpath(path, root), exc))
+                continue
+            _walk(data, strings, counter)
 
-    uncovered = sorted(s for s in strings if s not in keys)
+    uncovered = sorted(s for s in strings if s not in keys) if keys is not None else []
     for value in uncovered:
-        excerpt = value if len(value) <= 120 else value[:117] + "..."
-        print("FAIL no nl.json key: %s" % excerpt)
+        print("FAIL no nl.json key: %s" % _excerpt(value))
 
     if uncovered:
         print("")
@@ -297,8 +448,32 @@ def main(argv):
         print("nl.json to nl.js, and a string absent from both is in sync.")
         print("Add the key to l10n/nl.json, then run `npm run l10n:build`.")
 
+    new_count = 0
+    if gaps is not None:
+        checked, locales, new_gaps, new_other, old_gaps = gaps
+        for name in sorted(new_gaps):
+            for key in new_gaps[name]:
+                new_count += 1
+                print("FAIL %s: key added in this change is missing or empty: %s" % (name, _excerpt(key)))
+        for name in sorted(new_other):
+            sample = ", ".join("'%s'" % _excerpt(k, 60) for k in new_other[name][:3])
+            print("REPORT %s: %d key(s) added in this change missing or empty (reported, not failed), e.g. %s"
+                  % (name, len(new_other[name]), sample))
+        for name in sorted(old_gaps):
+            sample = ", ".join("'%s'" % _excerpt(k, 60) for k in old_gaps[name][:3])
+            print("REPORT %s: %d older key(s) missing or empty, e.g. %s" % (name, len(old_gaps[name]), sample))
+        if new_count:
+            print("")
+            print("A key a change adds carries a non-empty English and Dutch entry in the")
+            print("same pull request (ADR-137 Decision 10). Other locales are reported.")
+        print("checked %d locale key(s) in %d locale(s), %d older gap(s) reported, %d new-key gap(s) outside en and nl reported"
+              % (checked, len(locales), sum(len(v) for v in old_gaps.values()),
+                 sum(len(v) for v in new_other.values())))
+
     print("checked %d manifest string(s)" % counter[0])
-    return 1 if uncovered else 0
+    if counter[0] == 0 and gaps is None:
+        return 4
+    return 1 if uncovered or new_count else 0
 
 
 if __name__ == "__main__":
