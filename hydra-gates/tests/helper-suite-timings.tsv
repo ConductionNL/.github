@@ -28,6 +28,7 @@ test_check_header_action_budget.py	0
 test_check_icon_vocabulary.py	0
 test_check_initial_state.py	0
 test_check_js_call_sites.py	0
+test_check_lib_vocabulary.py	0
 test_check_license_triangle.py	0
 test_check_link_text.py	1
 test_check_listener_placement.py	0
