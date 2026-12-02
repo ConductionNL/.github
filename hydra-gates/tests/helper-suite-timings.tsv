@@ -71,6 +71,7 @@ test_check_table_headers.py	0
 test_check_unclosable_gate.py	0
 test_check_unsafe_auth_resolver.py	0
 test_check_visual_coverage.py	2
+test_check_widget_placeholder_declared.py	4
 test_checker_patterns_match_documented_shapes.py	1
 test_controller_resolver.py	0
 test_deptrac_tools.py	0
