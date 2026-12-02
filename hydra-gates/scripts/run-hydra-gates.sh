@@ -14067,6 +14067,78 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-135: application-lifecycle
+#
+# Hydra ADR-130 Decision 8: work runs as often as it needs to, never per
+# request. `register()` and `boot()` run on every request, so:
+#   register()  only registration calls: no container resolution, no config
+#               read, no class_exists(), no filesystem or database access;
+#   boot()      no setup: no call to import*, initialize*, ensure*,
+#               provision*, validate*, backfill* or migrat*.
+# Same-class helpers they call are followed; closures handed to
+# registerService() and listeners are deferred and not judged, a closure
+# handed to injectFn() runs at once and is. The third check of the decision, a
+# version key read and never written, is gate-59 and is not repeated here.
+#
+# ADVISORY (WARN), as ADR-130 starts it. HYDRA_GATE_APPLICATION_LIFECYCLE_BLOCKING=1
+# makes it block for a repo that has moved its boot-time work out.
+# ---------------------------------------------------------------------------
+_alc_files=$(_enum_tracked '^lib/AppInfo/[^/]+\.php$' lib/AppInfo)
+if [ -z "${_alc_files}" ]; then
+    _skip 135 "application-lifecycle" na "this repo has no lib/AppInfo/*.php, so it has no register() or boot() to judge."
+else
+    _alc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-application-lifecycle.log
+    _alc_scoped=${HYDRA_GATE_LOG_DIR}/hydra-gate-application-lifecycle.files
+    : > "${_alc_log}"
+    printf '%s\n' "${_alc_files}" | _filter_files_by_scope > "${_alc_scoped}" || true
+    _alc_helper="${SCRIPT_DIR}/lib/check_application_lifecycle.py"
+    if [ ! -f "${_alc_helper}" ]; then
+        _skip 135 "application-lifecycle" wiring "check_application_lifecycle.py not found at ${_alc_helper}, so register() and boot() were NOT checked by this run."
+    elif ! command -v python3 > /dev/null 2>&1; then
+        _skip 135 "application-lifecycle" wiring "python3 is not on PATH, so register() and boot() were NOT checked by this run."
+    elif [ ! -s "${_alc_scoped}" ]; then
+        _skip_empty_scope 135 "application-lifecycle" "lib/AppInfo/*.php file"
+    else
+        set +e
+        python3 "${_alc_helper}" . --files-from "${_alc_scoped}" > "${_alc_log}" 2>&1
+        _alc_rc=$?
+        set +e
+        grep -E '^\[gate-135\] application-lifecycle: (blind spot|checked)[: ]' "${_alc_log}" 2>/dev/null
+        _alc_why=$(tail -3 "${_alc_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        case "${_alc_rc}" in
+            0)
+                if _helper_finished "${_alc_log}" '^\[gate-135\] application-lifecycle: checked [0-9]+ Application class'; then
+                    _pass 135 "application-lifecycle"
+                else
+                    _skip 135 "application-lifecycle" wiring "check_application_lifecycle.py exited 0 without its census line, so register() and boot() are UNVERIFIED by this run. Checker output: ${_alc_why:-<empty>}. See ${_alc_log}."
+                fi
+                ;;
+            1)
+                if _helper_finished "${_alc_log}" '^\[gate-135\] application-lifecycle: checked [0-9]+ Application class.*, [0-9]+ finding'; then
+                    grep -E '^  [^ ]' "${_alc_log}" 2>/dev/null
+                    _alc_n=$(sed -n 's/^\[gate-135\] application-lifecycle: checked [0-9]* Application class(es), \([0-9]*\) finding.*/\1/p' "${_alc_log}" | tail -1)
+                    _alc_msg="${_alc_n:-1} per-request finding(s) in register() or boot(): a container resolution, config read, class_exists(), filesystem or database access in register(), or a setup call in boot(). Each is named above. Move the work to a repair step, a TimedJob or a listener (ADR-130 Decision 8). See ${_alc_log}"
+                    if [ "${HYDRA_GATE_APPLICATION_LIFECYCLE_BLOCKING:-0}" = "1" ]; then
+                        _fail 135 "application-lifecycle" "${_alc_msg}"
+                    else
+                        _warn 135 "application-lifecycle" "${_alc_msg}. Report-only (ADR-130 starts it as WARN): set HYDRA_GATE_APPLICATION_LIFECYCLE_BLOCKING=1 for this repo once it is clean."
+                    fi
+                else
+                    # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                    _skip 135 "application-lifecycle" wiring "check_application_lifecycle.py exited 1 without its census line, so it did not finish and register() and boot() are UNVERIFIED by this run. Checker output: ${_alc_why:-<empty>}. See ${_alc_log}."
+                fi
+                ;;
+            4)
+                _skip 135 "application-lifecycle" na "$(tail -1 "${_alc_log}" 2>/dev/null | sed 's/^\[gate-135\] application-lifecycle: //' | cut -c1-240)"
+                ;;
+            *)
+                _skip 135 "application-lifecycle" wiring "check_application_lifecycle.py exited ${_alc_rc} without a verdict, so register() and boot() are UNVERIFIED by this run. Checker output: ${_alc_why:-<empty>}. See ${_alc_log}."
+                ;;
+        esac
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was

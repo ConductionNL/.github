@@ -2,6 +2,7 @@ test_analyse_dependencies.py	0
 test_build_effective_manifest.js	0
 test_check_admin_router.py	0
 test_check_apphost_autoload_prelude.py	0
+test_check_application_lifecycle.py	0
 test_check_aria_hidden_focusable.py	0
 test_check_autocomplete.py	1
 test_check_button_name.py	0
