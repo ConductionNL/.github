@@ -883,10 +883,16 @@ fi
 #   gate-123 sig-floor - only its Vue, JS and TS file findings warn, because
 #                          lizard misparses those languages until the fixed
 #                          release (terryyin/lizard#549). PHP findings block.
+#   133  metrics-auth      hydra ADR-129 decision 3. A NEW gate, advisory
+#                          under the fleet rule that a new gate ships as a
+#                          warning; the ADR turns it HARD. Measured 2026-12-01
+#                          on 14 fleet apps: 0 findings (11 metrics methods
+#                          admin-only, openregister's engine guarded). Per-repo
+#                          opt-in: HYDRA_GATE_METRICS_AUTH_BLOCKING=1.
 #
 # All of them are worked down per app and flipped back individually; the
 # findings print on every run either way, so none is hidden.
-_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124"
+_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124 133"
 
 _runner_src="${GF_PKG_ROOT}/scripts/run-hydra-gates.sh"
 _warn_gates="$(grep -oE '^[[:space:]]*_warn[[:space:]]+[0-9]+' "${_runner_src}" \

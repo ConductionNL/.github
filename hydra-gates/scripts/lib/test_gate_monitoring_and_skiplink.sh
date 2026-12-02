@@ -10,12 +10,11 @@
 # the finding.
 #
 #   gate-30  demanded #[PublicPage] on every monitoring-shaped route,
-#            including /api/metrics. ADR-006 makes metrics admin-only ON
-#            PURPOSE — openregister's engine-owned GenericMetricsController
-#            carries only #[NoCSRFRequired] and says "admin-only, ADR-006",
-#            while its GenericHealthController IS #[PublicPage]. The only way
-#            to close the finding was to publish the fleet's metrics to
-#            anonymous callers.
+#            including /api/metrics. Metrics are admin-only by default and
+#            open to a scraper only through MetricsAccessGuard (hydra
+#            ADR-129 decision 3), so gate-30 now selects health, liveness,
+#            readiness and probe routes only, and gate-133 (metrics-auth)
+#            judges metrics routes.
 #
 #   gate-38  looked for <NcContent> in the root component. All 18 fleet apps
 #            root on <CnAppRoot>, which RENDERS an NcContent one component
@@ -23,15 +22,14 @@
 #            no skip link. The only way to close it was to bolt a second,
 #            redundant skip link on top of the one already there.
 #
-# Both fixes widen what counts as an answer, and widening is exactly how a
-# gate goes quiet. So each fixture here has a sibling that differs by the ONE
-# thing the widening accepts, and must still fail:
+# Both fixes narrow or widen what the gate asks, and that is exactly how a
+# gate goes quiet. So each fixture here has a sibling that must still fail:
 #
-#   stated/      metrics documents its admin-only posture   -> gate-30 PASS
-#                health is #[PublicPage]
+#   stated/      health is #[PublicPage]                    -> gate-30 PASS
+#                metrics is not gate-30's subject
 #                App.vue is a CnAppRoot                     -> gate-38 PASS
 #
-#   accidental/  metrics says NOTHING about its posture     -> gate-30 FAIL
+#   accidental/  metrics says NOTHING about its posture     -> not gate-30's
 #                health is admin-only, however documented   -> gate-30 FAIL
 #                App.vue is a bespoke shell whose only      -> gate-38 FAIL
 #                mention of NcContent/skip-link is a comment
@@ -105,10 +103,10 @@ done
 # ---------------------------------------------------------------------------
 if _run "${FIXTURES}/accidental"; then
     _expect_gate 30 FAIL "accidental: an undeclared monitoring posture is still reported"
-    _expect_log "${_PMLOG}" 'MetricsController.php:[0-9]+ method=index' \
-        "accidental: metrics with no stated posture at all is named"
     _expect_log "${_PMLOG}" 'HealthController.php:[0-9]+ method=index' \
-        "accidental: an admin-only HEALTH endpoint is named — the carve-out is metrics-only"
+        "accidental: an admin-only HEALTH endpoint is named, however it is documented"
+    _expect_not_log "${_PMLOG}" 'MetricsController' \
+        "accidental: metrics is not gate-30's subject (ADR-129), even with the gate firing"
 
     _expect_gate 38 FAIL "accidental: a bespoke shell with no skip link is still reported"
     _expect_log "${_SLLOG}" 'App\.vue: no <NcContent> shell' \
@@ -124,7 +122,7 @@ fi
 # 2. The shapes that were being reported wrongly.
 # ---------------------------------------------------------------------------
 if _run "${FIXTURES}/stated"; then
-    _expect_gate 30 PASS "stated: a documented admin-only metrics endpoint is not a finding"
+    _expect_gate 30 PASS "stated: a public health endpoint passes, and metrics is not judged"
     _expect_not_log "${_PMLOG}" 'MetricsController' \
         "stated: metrics is absent from the log entirely"
     _expect_not_log "${_PMLOG}" 'HealthController' \

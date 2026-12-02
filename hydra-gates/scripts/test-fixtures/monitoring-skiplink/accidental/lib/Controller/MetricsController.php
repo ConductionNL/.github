@@ -8,11 +8,9 @@ use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
 use OCP\AppFramework\Http\TextPlainResponse;
 
 /**
- * THE CONTROL for the metrics carve-out.
- *
- * The `stated` fixture's shape with its posture sentence taken out. Nothing
- * here declares what the endpoint requires, which is precisely what a
- * forgotten attribute looks like, so it must still be reported.
+ * Metrics with no stated posture. Gate-30 does not select metrics routes
+ * (hydra ADR-129 decision 3), so this must NOT appear in its log even in the
+ * run where the health endpoint beside it is reported.
  *
  * Nothing in this file names an attribute, in prose or otherwise — a fixture
  * that quotes the pattern it is meant to defeat defeats itself instead (the
