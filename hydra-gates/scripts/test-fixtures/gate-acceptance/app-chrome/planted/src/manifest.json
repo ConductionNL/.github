@@ -131,5 +131,19 @@
 			"type": "roadmap",
 			"title": "Features & roadmap"
 		}
-	]
+	],
+	"store": {
+		"types": [
+			"openregister.configset"
+		],
+		"builtIn": [
+			{
+				"slug": "starter-set",
+				"title": "Starter set",
+				"description": "The configuration this fixture ships itself.",
+				"kind": "openregister.configset"
+			}
+		],
+		"_note": "ADR-126 Decision 4: the Store page lists at least the built-in items, so a working Store needs this block with builtIn items."
+	}
 }

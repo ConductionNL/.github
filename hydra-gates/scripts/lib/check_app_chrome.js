@@ -117,6 +117,11 @@ const ADVANCED_MOVE_IS_BLOCKING = false
 // instead of failing.
 const FLOWS_IN_MAIN_UNTIL_MOVED = new Set(['openregister', 'hermiq', 'integriq'])
 
+// ADR-126 Decision 4: an entry ships only when its page works. A Store page
+// that lists nothing, a roadmap with no features and a Reports page with no
+// cards are warnings while the fleet fills them; flip to true to block.
+const WORKING_SURFACE_IS_BLOCKING = false
+
 // --- argument parsing --------------------------------------------------------
 
 let APP_DIR = process.cwd()
@@ -442,6 +447,67 @@ for (const spec of CHROME) {
 
 	if (actual.join(' > ') !== expected.join(' > ')) {
 		report(moveSeverity, 'Advanced order', `the Advanced foldout reads ${JSON.stringify(actual.join(' > '))}, and ADR-126 Decision 3 orders it ${JSON.stringify(expected.join(' > '))}. The relative order is the rule, not the numbers.`)
+	}
+}
+
+// --- Decision 4: an entry ships only when its page works ---------------------
+//
+// Decided statically where the repo can answer:
+//   Store               the manifest's `store` block lists at least one
+//                       `builtIn` item (what the page shows with no registry),
+//                       and an objects store (`schema`) allows at least one
+//                       schema in `installable`, without which every install
+//                       is refused. Whether a configuration store (`types`)
+//                       or an app's own store controller can install is
+//                       runtime behaviour and is not judged here.
+//   Features & roadmap  docs/features.json is committed and is a list with at
+//                       least one feature, the shape the app's initial-state
+//                       provider passes to the page.
+//   Reports             a `type: "reports"` page has at least one
+//                       `config.cards[]` entry. A custom reports page is not
+//                       judged: its cards live in a component.
+{
+	const severity = WORKING_SURFACE_IS_BLOCKING ? 'error' : 'warning'
+
+	if (hits.has('Store')) {
+		const store = manifest && typeof manifest.store === 'object' && manifest.store !== null ? manifest.store : null
+		const builtIn = store && Array.isArray(store.builtIn) ? store.builtIn.length : 0
+		if (store === null) {
+			report(severity, 'Store page', 'the Store entry has no `store` block in the manifest, so the page has nothing to list and nothing to install into. ADR-126 Decision 4: an entry ships only when its page works. Declare the block with `builtIn` items, or leave the entry out.')
+		} else if (builtIn === 0) {
+			report(severity, 'Store page', 'the manifest\'s `store` block declares no `builtIn` items, so with no registry configured the Store page lists nothing. ADR-126 Decision 4: a Store page lists items, at least the built-in ones.')
+		}
+		if (store !== null && typeof store.schema === 'string' && !(Array.isArray(store.installable) && store.installable.length > 0)) {
+			report(severity, 'Store page', 'the manifest\'s `store` block names a remote `schema` but its `installable` allowlist is empty, so every install is refused. ADR-126 Decision 4: a Store page can install what it lists.')
+		}
+	}
+
+	if (hits.has('Features & roadmap')) {
+		const file = path.join(APP_DIR, 'docs', 'features.json')
+		let features = null
+		let why = 'docs/features.json is not committed'
+		if (fs.existsSync(file)) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+				features = Array.isArray(parsed) ? parsed : null
+				why = features === null ? 'docs/features.json is not a list' : 'docs/features.json lists no features'
+			} catch (e) {
+				why = `docs/features.json does not parse (${e.message})`
+			}
+		}
+		if (features === null || features.length === 0) {
+			report(severity, 'Features & roadmap page', `${why}, so the Features & roadmap page shows "No features documented yet". ADR-126 Decision 4: the entry needs a committed docs/features.json with at least one feature.`)
+		}
+	}
+
+	if (hits.has('Reports')) {
+		const p = pageOf(hits.get('Reports').node)
+		if (p && p.type === 'reports') {
+			const cards = Array.isArray(p.config && p.config.cards) ? p.config.cards : []
+			if (cards.length === 0) {
+				report(severity, 'Reports page', `the Reports page ${JSON.stringify(p.id)} has no config.cards, so it renders empty. ADR-126 Decision 4: a Reports entry needs at least one report card; an app without reports builds a starter set from the schemas it owns.`)
+			}
+		}
 	}
 }
 

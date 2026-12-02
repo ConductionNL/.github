@@ -34,10 +34,13 @@ function assert(cond, label, detail) {
 const PAGES = [
 	{ id: 'Dashboard', route: '/', type: 'dashboard', title: 'Dashboard', config: { widgets: [] } },
 	{ id: 'Store', route: '/store', type: 'store', title: 'Store' },
-	{ id: 'Reports', route: '/reports', type: 'reports', title: 'Reports', config: { cards: [] } },
+	{ id: 'Reports', route: '/reports', type: 'reports', title: 'Reports', config: { cards: [{ id: 'r', label: 'Throughput', route: 'Dashboard' }] } },
 	{ id: 'Roadmap', route: '/features-roadmap', type: 'roadmap', title: 'Features & roadmap' },
 	{ id: 'Flows', route: '/flows', type: 'index', title: 'Flows', config: { entitySource: 'flows' } },
 ]
+
+const STORE = { types: ['openregister.configset'], builtIn: [{ slug: 'starter', title: 'Starter' }] }
+const FEATURES = [{ slug: 'cases', title: 'Cases' }]
 
 /**
  * The ADR-126 layout. Each case starts from this and changes one thing.
@@ -59,15 +62,21 @@ function compliantMenu() {
  * Run the checker over a throwaway app.
  *
  * @param {string} name Case name, used as the directory name.
- * @param {object} opts { appId, menu, pages }.
+ * @param {object} opts { appId, menu, pages, store, features }; null leaves the store block or docs/features.json out.
  * @return {object} { rc, errors, warnings, out }.
  */
-function run(name, { appId = 'fixture', menu = compliantMenu(), pages = PAGES } = {}) {
+function run(name, { appId = 'fixture', menu = compliantMenu(), pages = PAGES, store = STORE, features = FEATURES } = {}) {
 	const dir = path.join(WORK, name)
 	fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
 	fs.mkdirSync(path.join(dir, 'appinfo'), { recursive: true })
 	fs.writeFileSync(path.join(dir, 'appinfo', 'info.xml'), `<?xml version="1.0"?><info><id>${appId}</id></info>\n`)
-	fs.writeFileSync(path.join(dir, 'src', 'manifest.json'), JSON.stringify({ version: '2.0.0', menu, pages }))
+	const manifest = { version: '2.0.0', menu, pages }
+	if (store !== null) { manifest.store = store }
+	fs.writeFileSync(path.join(dir, 'src', 'manifest.json'), JSON.stringify(manifest))
+	if (features !== null) {
+		fs.mkdirSync(path.join(dir, 'docs'), { recursive: true })
+		fs.writeFileSync(path.join(dir, 'docs', 'features.json'), typeof features === 'string' ? features : JSON.stringify(features))
+	}
 	const r = spawnSync('node', [CHECKER, '--app-dir', dir], { encoding: 'utf8' })
 	const out = `${r.stdout}${r.stderr}`
 	const m = out.match(/\[app-chrome\] findings=(\d+) warnings=(\d+)/)
@@ -157,6 +166,31 @@ try {
 	{
 		const r = run('admin-link', { menu: compliantMenu().concat([{ id: 'Admin', label: 'Admin settings', href: '/index.php/settings/admin/fixture', section: 'settings' }]) })
 		assert(r.rc === 1 && /hand-rolls the Admin settings link/.test(r.out), 'a hand-rolled Admin settings link blocks', r.out)
+	}
+	{
+		const empty = run('features-empty', { features: [] })
+		assert(empty.rc === 0 && empty.warnings === 1 && /\[warning\] Features & roadmap page: docs\/features.json lists no features/.test(empty.out), 'an empty docs/features.json warns: the roadmap page would be empty', empty.out)
+		const missing = run('features-missing', { features: null })
+		assert(missing.warnings === 1 && /docs\/features.json is not committed/.test(missing.out), 'a missing docs/features.json warns', missing.out)
+		const shape = run('features-not-list', { features: { features: [{ slug: 'a' }] } })
+		assert(shape.warnings === 1 && /is not a list/.test(shape.out), 'a docs/features.json that is not a list warns: the provider passes only a list', shape.out)
+	}
+	{
+		const none = run('store-no-block', { store: null })
+		assert(none.rc === 0 && none.warnings === 1 && /\[warning\] Store page: the Store entry has no `store` block/.test(none.out), 'a Store entry without a store block warns', none.out)
+		const nothing = run('store-no-builtin', { store: { types: ['openregister.configset'] } })
+		assert(nothing.warnings === 1 && /declares no `builtIn` items/.test(nothing.out), 'a store block with no built-in items warns: the page lists nothing without a registry', nothing.out)
+		const noInstall = run('store-no-installable', { store: { schema: 'template', installable: [], builtIn: [{ slug: 'a' }] } })
+		assert(noInstall.warnings === 1 && /`installable` allowlist is empty/.test(noInstall.out), 'an objects store with an empty installable list warns: every install is refused', noInstall.out)
+		const keepiq = run('store-keepiq', { appId: 'keepiq', store: null, menu: compliantMenu().filter((e) => e.id !== 'StoreMenu') })
+		assert(!/Store page/.test(keepiq.out), 'no Store entry, no Store page check', keepiq.out)
+	}
+	{
+		const pages = PAGES.map((p) => (p.id === 'Reports' ? { ...p, config: { cards: [] } } : p))
+		const r = run('reports-no-cards', { pages })
+		assert(r.rc === 0 && r.warnings === 1 && /\[warning\] Reports page/.test(r.out), 'a reports page with no cards warns', r.out)
+		const custom = run('reports-custom', { pages: PAGES.map((p) => (p.id === 'Reports' ? { id: 'Reports', route: '/reports', type: 'custom', title: 'Reports' } : p)) })
+		assert(!/Reports page/.test(custom.out), 'a custom reports page is not judged on cards', custom.out)
 	}
 	{
 		const r = run('no-pages', { pages: [] })
