@@ -5,7 +5,7 @@
 		"includePersonalSettings": false,
 		"_note": "DEFECT 5: Personal settings is suppressed and nothing replaces it, so the user's notification preferences and the ADR-110 Integrations section are reachable nowhere. CnAppRoot's #user-settings slot is NOT empty by default."
 	},
-	"_note": "PLANTED arm for gate-107 (ADR-114). Three blocking defects, one per direction of the rule: Documentation sits in main instead of footer (Decision 1), there is no Flows surface at all (Decision 6 / ADR-110 D4), and AdminSettingsLink hand-rolls the link CnAppNav already prepends (Decision 2). Store and Reports are PRESENT in their right sections in both arms on purpose (Reports in the settings foldout since 2026-10-07; Store carries the footer-order defect): they are on the D8 ratchet, so if they were absent here the arm would still fail for the three real reasons and the fixture would stop proving anything the day the ratchet promotes.",
+	"_note": "PLANTED arm for gate-107 (ADR-126). Blocking defects: Documentation sits in main instead of the footer (Decision 2), there is no Flows surface (Decision 4), AdminSettingsLink hand-rolls the link CnAppNav already draws (Decision 3), and Personal settings is suppressed with nothing in its place. Warned defects, the ADR-126 move (Decisions 2, 3 and 5): Store still in the footer, an About entry in the footer, Features & roadmap above Reports in the foldout, and a Restart tutorial entry.",
 	"menu": [
 		{
 			"id": "DashboardMenu",
@@ -27,9 +27,9 @@
 			"label": "Store",
 			"icon": "StoreOutline",
 			"route": "Store",
-			"order": 200,
+			"order": 92,
 			"section": "footer",
-			"_note": "DEFECT 4: Store sits BELOW Features & roadmap, so the footer group reads in a different order from every other app. ADR-114 Decision 1 fixes the sequence: Documentation, Store, Features & roadmap. The RELATIVE order is the rule, which is why 200 fails here while pipelinq's 160/200/230 passes on the live fleet. Until 2026-10-07 this defect was planted on Reports; Reports has since left the footer for the settings foldout."
+			"_note": "WARNED DEFECT 1: Store in the footer, where ADR-114 put it. ADR-126 Decision 3 moves it into the Advanced foldout. A warning until the fleet has moved."
 		},
 		{
 			"id": "ReportsMenu",
@@ -44,8 +44,9 @@
 			"label": "Features & roadmap",
 			"icon": "MapMarkerPath",
 			"route": "FeaturesRoadmap",
-			"order": 100,
-			"section": "footer"
+			"order": 80,
+			"section": "settings",
+			"_note": "WARNED DEFECT 2: Features & roadmap in the foldout ABOVE Reports (80 < 95). ADR-126 Decision 3 orders the foldout Store, Reports, Features & roadmap, Flows."
 		},
 		{
 			"id": "AdminSettingsLink",
@@ -55,6 +56,24 @@
 			"order": 1,
 			"section": "settings",
 			"_note": "DEFECT 3: CnAppNav auto-prepends this link for instance admins (ADR-079). This copy misses the shell's isAdmin gating, so it renders for users who cannot open it."
+		},
+		{
+			"id": "AboutMenu",
+			"label": "About",
+			"icon": "InformationOutline",
+			"route": "Dashboard",
+			"order": 99,
+			"section": "footer",
+			"_note": "WARNED DEFECT 3: a footer entry other than Documentation. ADR-126 Decision 2: the footer holds Documentation only."
+		},
+		{
+			"id": "RestartTutorial",
+			"label": "Restart tutorial",
+			"icon": "SchoolOutline",
+			"action": "replay-walkthrough",
+			"order": 99,
+			"section": "settings",
+			"_note": "WARNED DEFECT 4: ADR-126 Decision 5 moves the walkthrough replay into the Personal settings modal."
 		}
 	],
 	"pages": [
@@ -112,5 +131,19 @@
 			"type": "roadmap",
 			"title": "Features & roadmap"
 		}
-	]
+	],
+	"store": {
+		"types": [
+			"openregister.configset"
+		],
+		"builtIn": [
+			{
+				"slug": "starter-set",
+				"title": "Starter set",
+				"description": "The configuration this fixture ships itself.",
+				"kind": "openregister.configset"
+			}
+		],
+		"_note": "ADR-126 Decision 4: the Store page lists at least the built-in items, so a working Store needs this block with builtIn items."
+	}
 }

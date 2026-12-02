@@ -5,7 +5,7 @@
 		"includePersonalSettings": false,
 		"_note": "ANTI-WIDENING 4: suppressing the auto-prepended entry is LEGITIMATE when the app declares its own action:\"user-settings\" entry, which opens the same dialog. keepiq does exactly this and injects its own sections into CnAppRoot's #user-settings slot; re-enabling the shell copy would give it two entries onto one dialog. A gate that flagged the flag alone would red keepiq."
 	},
-	"_note": "CLEAN arm for gate-107 (ADR-114). The remedy the gate prescribes, applied to all three planted defects: Documentation moved to footer, a Flows surface added in the settings foldout, and the hand-rolled AdminSettingsLink deleted (CnAppNav prepends it). Two anti-widening controls ride along, see their own notes.",
+	"_note": "CLEAN arm for gate-107 (ADR-126). The remedy the gate prescribes, applied to every planted defect: Documentation alone in the footer, Store, Reports, Features & roadmap and a nested Flows in the Advanced foldout in that order, no hand-rolled Admin settings link, no Restart tutorial entry, and a way to reach Personal settings. The anti-widening controls ride along, see their own notes.",
 	"menu": [
 		{
 			"id": "DashboardMenu",
@@ -35,8 +35,8 @@
 			"label": "Store",
 			"icon": "StoreOutline",
 			"route": "Store",
-			"order": 92,
-			"section": "footer"
+			"order": 91,
+			"section": "settings"
 		},
 		{
 			"id": "ReportsMenu",
@@ -51,8 +51,8 @@
 			"label": "Features & roadmap",
 			"icon": "MapMarkerPath",
 			"route": "FeaturesRoadmap",
-			"order": 100,
-			"section": "footer"
+			"order": 97,
+			"section": "settings"
 		},
 		{
 			"id": "UserSettings",
@@ -67,7 +67,7 @@
 			"label": "Configuration",
 			"icon": "CogOutline",
 			"section": "settings",
-			"order": 50,
+			"order": 98,
 			"children": [
 				{
 					"id": "FlowsMenu",
@@ -78,7 +78,8 @@
 					"section": "settings",
 					"_note": "ANTI-WIDENING 2: nested under a group rather than declared top-level. ADR-110's own fleet audit walked only top-level menu[] entries, read integriq's nested Flows as absent, and had to withdraw the claim inside the ADR. A gate that does not descend into children[] turns this clean arm red."
 				}
-			]
+			],
+			"_note": "ANTI-WIDENING 5: the foldout order is read from RENDERED positions. Flows is nested in this group, so it sits where the group sits (98, after Features & roadmap at 97), not at its own child order 10. A gate comparing the child's own order would call this arm out of order."
 		}
 	],
 	"pages": [
@@ -172,5 +173,19 @@
 			"title": "Features & roadmap",
 			"_note": "ANTI-WIDENING 3: the roadmap surface is type:\"custom\" at the canonical path, which is what openregister actually ships (\"the built-in roadmap page is not adopted in this shell-swap change\"), and what shillinq ships for reports. A gate that insisted on the page TYPE would call this MISSING and red an app that is right. Reverting isSurface() to a type-only test turns this clean arm red, which is the point: the regression was found on the live fleet before the gate merged, and this is what stops it coming back."
 		}
-	]
+	],
+	"store": {
+		"types": [
+			"openregister.configset"
+		],
+		"builtIn": [
+			{
+				"slug": "starter-set",
+				"title": "Starter set",
+				"description": "The configuration this fixture ships itself.",
+				"kind": "openregister.configset"
+			}
+		],
+		"_note": "ADR-126 Decision 4: the Store page lists at least the built-in items, so a working Store needs this block with builtIn items."
+	}
 }

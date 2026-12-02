@@ -11565,34 +11565,36 @@ if [ -f src/manifest.json ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Gate 107: app-chrome — the same seven items at the bottom-left of every app.
+# Gate 107: app-chrome — the same chrome at the bottom-left of every app.
 #
-# ADR-114. CnAppNav draws Personal settings and Admin settings itself and no
-# app declares them (ADR-079 / ADR-110 D2). The other five are the app's own:
-# Documentation, Store and Features & roadmap in `footer`, Reports and Flows in
-# the settings foldout labelled Advanced (Reports moved there from the footer
-# on 2026-10-07, ADR-114 D1 and D3 as amended). Measured 2026-09-03: ONE of 21 apps carries all seven.
+# ADR-126 Decisions 2, 3, 5 and 12. The footer holds Documentation only. The
+# Advanced foldout (section "settings") starts with Personal settings and
+# Admin settings, which CnAppNav draws itself and no app declares, then holds
+# Store, Reports, Features & roadmap and Flows, in that order. The gate judges
+# the order of those four app entries only. No menu entry carries
+# action "replay-walkthrough". Flows sits under Advanced in every app.
 #
 # WHY THIS IS NOT COVERED BY THE FOUR GATES THAT ALREADY READ THIS MENU:
 # every one of them is presence-blind. gate-60 validates the icon on an entry
 # that exists, gates 62/63 judge the names of entries that exist, gate-104
-# says in its own header that it does NOT require an app to HAVE a reports
-# page, and gate-53 checks a declared entry resolves. Fifteen apps ship no
-# Store at all and every one of those gates is green.
+# answers NOT APPLICABLE when there is no reports page, and gate-53 checks a
+# declared entry resolves.
 #
-# RATCHET (ADR-114 D8). Documentation, Features & roadmap, Flows and the
-# hand-rolled Admin settings link are BLOCKING from day one. Store and Reports
-# WARN until their rollouts land; the two constants at the top of the checker
-# are the promotion.
+# RATCHET. A missing item, Documentation outside the footer, Reports outside
+# the foldout, an item in a section no ADR allowed, and a hand-rolled Admin
+# settings link BLOCK. The move ADR-126 makes (Store and Features & roadmap
+# out of the footer, Flows out of main for openregister, hermiq and integriq,
+# any other footer entry, a Restart tutorial entry, the foldout order) WARNS
+# with a count until the apps have moved; ADVANCED_MOVE_IS_BLOCKING in the
+# checker is the promotion. The verdict stays PASS while only warnings remain,
+# and the warning count is printed on every run.
 #
-# NOT APPLICABLE when the effective manifest declares no pages (ADR-040
-# Tier-0). The test is the measurement, not a list of app names: ADR-110 named
-# planninq Tier-0 while it shipped pages:[], it now ships nine, and nobody
-# noticed the exemption had lapsed.
+# NOT APPLICABLE when the effective manifest declares no pages (ADR-126
+# Decision 11). The test is the measurement, not a list of app names.
 #
 # Fail-closed (mirrors gates 68 and 104): a missing vendored helper FAILs.
 #
-# Spec:  openspec/architecture/adr-114-app-chrome-is-seven-items.md (hydra repo)
+# Spec:  openspec/architecture/adr-126-app-navigation-and-chrome.md (hydra repo)
 # ---------------------------------------------------------------------------
 if [ -f src/manifest.json ]; then
     # AN UNOPENED SCOPE IS NEVER A PASS (.github#374). This gate reads the whole
@@ -11629,21 +11631,20 @@ if [ -f src/manifest.json ]; then
                 # THE HELPER DID NOT FINISH (#209 convention). No `findings=`
                 # line means it crashed or was killed. Never read its silence
                 # as a compliant chrome.
-                _skip 107 "app-chrome" wiring "check_app_chrome.js exited ${_ac_rc} without printing its \`findings=\` count — it did NOT finish, so the app's navigation chrome was left uninspected and ADR-114 is UNVERIFIED by this run. This is a broken checker, NOT a finding about the manifest. See ${_ac_log}."
+                _skip 107 "app-chrome" wiring "check_app_chrome.js exited ${_ac_rc} without printing its \`findings=\` count — it did NOT finish, so the app's navigation chrome was left uninspected and ADR-126 is UNVERIFIED by this run. This is a broken checker, NOT a finding about the manifest. See ${_ac_log}."
                 ;;
             *)
-                if grep -q 'NOT APPLICABLE' "${_ac_log}" 2>/dev/null; then
-                    echo "[gate-107] app-chrome: NOT APPLICABLE — the effective manifest declares no pages (ADR-040 Tier-0, ADR-114 Decision 7). Nothing was inspected; this is not evidence the app's navigation is right."
-                fi
                 # THE COUNT IS PRINTED ON EVERY RUN, PASSING OR FAILING
-                # (ADR-114 D8). A gate that is silent when it passes cannot be
-                # shown to have run.
-                grep -E 'app-chrome: [0-9]+ of [0-9]+ declared chrome items' "${_ac_log}" 2>/dev/null | tail -1 | sed 's/^/[gate-107] /'
-                [ "${_ac_warns:-0}" -gt 0 ] && echo "[gate-107] app-chrome: ${_ac_warns} WARN finding(s) (non-blocking) — Store and Reports are on the ADR-114 D8 ratchet and promote to blocking once their rollouts land. See ${_ac_log}."
-                if [ "${_ac_rc}" -eq 0 ]; then
+                # (ADR-126 Decision 12). A gate that is silent when it passes
+                # cannot be shown to have run.
+                grep -E 'app-chrome: [0-9]+ of [0-9]+ declared chrome items' "${_ac_log}" 2>/dev/null | tail -1 | sed 's/^at [^:]*: /[gate-107] /'
+                [ "${_ac_warns:-0}" -gt 0 ] && echo "[gate-107] app-chrome: ${_ac_warns} WARN finding(s) (non-blocking): the ADR-126 move into the Advanced foldout has not landed in this app yet. Each is named in ${_ac_log}."
+                if grep -q 'NOT APPLICABLE' "${_ac_log}" 2>/dev/null; then
+                    _skip 107 "app-chrome" na "the effective manifest declares no pages (ADR-126 Decision 11). Nothing was inspected; this is not evidence the app's navigation is right."
+                elif [ "${_ac_rc}" -eq 0 ]; then
                     _pass 107 "app-chrome"
                 else
-                    _fail 107 "app-chrome" "${_ac_reported} blocking finding(s) against ADR-114 (Documentation, Features & roadmap and Flows in every app, in their declared sections, and no hand-rolled Admin settings link) — see ${_ac_log}"
+                    _fail 107 "app-chrome" "${_ac_reported} blocking finding(s) against ADR-126 (Documentation alone in the footer, Store, Reports, Features & roadmap and Flows present and in the Advanced foldout, and no hand-rolled Admin settings link) — see ${_ac_log}"
                 fi
                 ;;
         esac
@@ -11656,7 +11657,7 @@ else
     # 98 on it. Without this arm gate-107 was the only silent gate in the
     # package and it failed the entry-point invariant suite on a fixture with
     # no manifest at all.
-    _skip 107 "app-chrome" na "no src/manifest.json — this app declares no manifest-driven navigation for the ADR-114 chrome to sit in (ADR-040 Tier-0 by the first half of Decision 7's test; the second half, pages.length == 0, is answered by the checker itself)."
+    _skip 107 "app-chrome" na "no src/manifest.json — this app declares no manifest-driven navigation for the ADR-126 chrome to sit in (the first half of ADR-126 Decision 11's test; the second half, pages.length == 0, is answered by the checker itself)."
 fi
 
 # ---------------------------------------------------------------------------

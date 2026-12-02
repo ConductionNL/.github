@@ -3,35 +3,35 @@
 //
 // check_app_chrome.js — gate-107 (app-chrome) checker.
 //
-// Implements ADR-114: "The app chrome is seven items, and one gate says so."
+// Implements ADR-126 "App navigation and chrome", Decisions 2, 3, 5 and 11,
+// which replace ADR-114 and ADR-110 Decision 4.
 //
-// Seven things belong at the bottom-left of every Conduction app. CnAppNav
-// draws two of them itself (Personal settings, Admin settings, ADR-079 /
-// ADR-110 D2) and no app declares those. The other five are the app's own
-// manifest declarations:
+// The bottom-left of every Conduction app has two places:
 //
-//   footer   Documentation        order  90   href to the app's docs site
-//   footer   Store                order  92   type: "store"
-//   footer   Features & roadmap   order 100   type: "roadmap"
-//   settings Reports                           type: "reports"
-//   settings Flows                             type: "flows"
+//   footer    Documentation only        an href to the app's docs site
+//   settings  the Advanced foldout, in this order:
+//               1 Personal settings     drawn by CnAppNav
+//               2 Admin settings        drawn by CnAppNav, admins only
+//               3 Store                 type: "store"
+//               4 Reports               type: "reports"
+//               5 Features & roadmap    type: "roadmap"
+//               6 Flows                 type: "flows" (or an index over `flows`)
 //
-// The settings foldout is labelled Advanced. Reports moved there from the
-// footer on 2026-10-07, on Ruben's decision (ADR-114 Decisions 1 and 3 and
-// ADR-112 Decision 3, amended that day). A Reports entry in the footer or the
-// main menu is now a placement finding.
+// CnAppNav draws Personal settings and Admin settings itself, always first,
+// and no app declares them (Decision 3). The app declares Documentation and
+// the last four rows of the foldout, and this gate judges the order of those
+// four only: the shell entries are not in the manifest. Flows sits under Advanced in every
+// app: the main-menu exceptions for openregister, hermiq and integriq end.
+// No menu entry carries `action: "replay-walkthrough"`: the replay lives in the
+// Personal settings modal (Decision 5).
 //
-// Measured 2026-09-03 across the 21 core apps: ONE carries all seven, and it
-// is dossiq. Reports is in 3 of 19, Store in 4 of 19.
-//
-// WHY A NEW GATE, WHEN FOUR ALREADY READ THIS MENU.
-// -------------------------------------------------
+// WHY A GATE, WHEN FOUR OTHERS ALREADY READ THIS MENU.
+// ----------------------------------------------------
 // Because every one of them is presence-blind. gate-60 validates the ICON on
 // an entry that exists. gate-62 and gate-63 judge the NAMES of entries that
-// exist. gate-104 states in its own header that it "does NOT require an app to
-// HAVE a reports page" and answers NOT APPLICABLE when there is none. gate-53
-// checks a declared entry RESOLVES, which cannot ask why an entry was never
-// declared. Fifteen apps ship no Store and every gate is green.
+// exist. gate-104 answers NOT APPLICABLE when there is no reports page.
+// gate-53 checks a declared entry RESOLVES, which cannot ask why an entry was
+// never declared.
 //
 // DETECTION IS STRUCTURAL, NEVER BY LABEL.
 // ----------------------------------------
@@ -40,31 +40,28 @@
 // "AnalyticsGroup", and any of them may be translated. So four of the five
 // items are resolved by following `entry.route` to a page, and that page
 // counts when EITHER its `type` is the canonical one OR its `route` is the
-// canonical path (see isSurface). Only Documentation has no page behind it —
-// it is an href to a docs site — and it is matched on id/label as the one
-// documented exception.
+// canonical path (see isSurface; ADR-126 Decision 3 says the same). Only
+// Documentation has no page behind it, so it is matched on id/label.
 //
-// Both signals are needed. Requiring the page TYPE alone reds apps that are
-// right: openregister's /features-roadmap is `type: "custom"` because the
-// built-in page was deliberately not adopted in a shell swap, and shillinq's
-// reports catalogue is `type: "custom"` because CnReportsPage cannot express
-// its per-card Generate action. Accepting the route PATH as well is not a
-// loosening — the path is the half of the contract deep links and e2e specs
-// already address, and gate-53 holds the menu-to-page join independently.
+// THE MENU WALK DESCENDS INTO children[], AND A CHILD RENDERS WHERE ITS
+// PARENT RENDERS.
+// ----------------------------------------------------------------------
+// ADR-110's own fleet audit walked only top-level `menu[]` entries and read
+// integriq's nested Flows as absent. CnAppNav splits the menu into sections at
+// the top level, so a child without its own `section` sits wherever its parent
+// sits.
 //
-// THE MENU WALK DESCENDS INTO children[].
-// ---------------------------------------
-// ADR-110's own fleet audit walked only top-level `menu[]` entries, read
-// integriq's nested `Flows` as absent, and published a claim it then had to
-// withdraw in the ADR itself. A nested entry renders; this gate sees it.
-//
-// THE RATCHET (ADR-114 Decision 8).
-// ---------------------------------
-// A hard gate on all five items would red every app on the day it ships, and a
-// gate that blocks everything gets suppressed. So Documentation, Features &
-// roadmap and Flows are blocking from day one (three apps short between them),
-// while Store and Reports WARN until their rollouts land. Flip the two
-// constants below to promote them; ADR-114 D8 commits to that edit.
+// THE MOVE IS A RATCHET (ADR-126 Consequences).
+// ---------------------------------------------
+// On the day ADR-126 lands every app still has Store and Features & roadmap in
+// the footer, three apps keep Flows in main, and one ships a Restart tutorial
+// entry. Blocking on that would red the fleet for following the previous ADR.
+// So the OLD placement is a warning, counted on every run, and the NEW
+// placement passes immediately. ADVANCED_MOVE_IS_BLOCKING is the one-line
+// promotion once the apps have moved. What was already blocking stays
+// blocking: a missing item, an item in a section neither ADR ever allowed,
+// Reports outside the foldout, Documentation outside the footer, and a
+// hand-rolled Admin settings link.
 //
 // Usage:
 //   node scripts/lib/check_app_chrome.js [--app-dir DIR]
@@ -72,8 +69,8 @@
 //
 // Output: human diagnostics to stderr as `at <path>: <message>`; a JSON
 // findings line and a JSON summary line to stdout; a terminal
-// `[app-chrome] findings=N` marker on every completed run, so the wrapper can
-// tell "ran and found N" from "did not finish".
+// `[app-chrome] findings=N warnings=M` marker on every completed run, so the
+// wrapper can tell "ran and found N" from "did not finish".
 //
 // Exit codes:
 //   0 — no blocking findings, or the app renders no manifest-driven UI
@@ -94,43 +91,36 @@ try {
 }
 
 // --- the ratchet -------------------------------------------------------------
-// ADR-114 Decision 8. Each of these is the one-line promotion the ADR commits
-// to, taken once that item's fleet rollout has landed. Promoting an item makes
-// BOTH its absence and its misplacement blocking, so an app is never hard-
-// failed for putting a Store in the wrong place while fifteen others are
-// merely warned for having none at all.
-// Promoted 2026-09-04: the Store rollout has landed in every in-scope app.
-// Measured, not assumed — gate-107 was run against origin/development for all
-// 20 manifest-driven apps and every one passed. Eighteen carry a Store row;
-// the two that do not are exempt for different reasons (see below and the
-// pages.length === 0 test above).
+// Store and Reports were promoted to blocking once their rollouts landed
+// (2026-09-04 and 2026-09-03, measured against origin/development). Promoting
+// an item makes both its absence and a placement in a section no ADR allowed
+// blocking.
 const STORE_IS_BLOCKING = true
-
-// ADR-114 Decision 4's one documented Store exemption.
-//
-// keepiq's OpenRegister register declares ZERO schemas — it keeps secrets in
-// its own tables — so an install would have nothing to write into and ADR-080
-// Decision 4 refuses the word Store on a surface that cannot honour it.
-//
-// This is a NAME rather than a measurement, unlike the whole-app exemption
-// above, and that is a deliberate narrowing: "the register declares no
-// schemas" reads as TRUE for several apps that merely keep their schemas in a
-// second file, so measuring it would silently excuse apps that should be
-// failed. A one-app list is checkable by hand; a wrong measurement is not.
-// If keepiq ever grows a schema an install could write into, delete the entry.
-const STORE_NOT_APPLICABLE = new Set(['keepiq'])
-// Promoted 2026-09-03: the Reports rollout has landed in every in-scope app.
-// Measured, not assumed — gate-107 was run against origin/development for all
-// 19 and every one passed with zero hard failures. keepiq, whose register
-// declares no schemas, has a Reports page like the rest; its exemption is from
-// the STORE, not from this.
 const REPORTS_IS_BLOCKING = true
 
-// ADR-110 Decision 4's three documented placement exceptions: these keep Flows
-// in `main`. openregister owns the engine and its /flows is the unscoped
-// fleet-wide view; hermiq authors flows as a core activity; integriq's Flows is
-// a leaf of an Automation group whose other members are the same concern.
-const FLOWS_IN_MAIN_ALLOWED = new Set(['openregister', 'hermiq', 'integriq'])
+// ADR-126 Decision 11: keepiq keeps secrets in its own tables and declares no
+// schemas, so an install could write nothing and it gets no Store. A name, not
+// a measurement: "the register declares no schemas" reads true for apps that
+// keep their schemas in a second file. Delete the entry if keepiq gains a
+// schema an install could write into.
+const STORE_NOT_APPLICABLE = new Set(['keepiq'])
+
+// ADR-126 Decisions 2, 3 and 5: the move into the Advanced foldout. While
+// false, the placements ADR-114 and ADR-110 required (Store and Features &
+// roadmap in the footer, Flows in main for the three apps below), any other
+// footer entry, a Restart tutorial menu entry and the foldout order are
+// warnings. Flip to true once the fleet has moved.
+const ADVANCED_MOVE_IS_BLOCKING = false
+
+// The three apps ADR-110 Decision 4 let keep Flows in main. ADR-126 Decision 3
+// ends that exception; until the move is blocking, their Flows in main warns
+// instead of failing.
+const FLOWS_IN_MAIN_UNTIL_MOVED = new Set(['openregister', 'hermiq', 'integriq'])
+
+// ADR-126 Decision 4: an entry ships only when its page works. A Store page
+// that lists nothing, a roadmap with no features and a Reports page with no
+// cards are warnings while the fleet fills them; flip to true to block.
+const WORKING_SURFACE_IS_BLOCKING = false
 
 // --- argument parsing --------------------------------------------------------
 
@@ -147,9 +137,9 @@ const rel = path.relative(process.cwd(), APP_DIR) || '.'
 /**
  * The app id from appinfo/info.xml, which is the only authority for it.
  *
- * Needed for two things: the Flows placement exceptions above, and the
+ * Needed for the Store exemption, the Flows-in-main transition and the
  * hand-rolled Admin settings link, whose href is `/settings/admin/<appId>`.
- * An unreadable info.xml yields null, and both checks then decline to fire
+ * An unreadable info.xml yields null, and those checks then decline to fire
  * rather than guessing an id.
  *
  * @param {string} root The app repo root.
@@ -169,10 +159,9 @@ function readAppId(root) {
 
 let manifest
 try {
-	// assembleFromDir returns { manifest, inputs, expansion } — the assembled
+	// assembleFromDir returns { manifest, inputs, expansion }: the assembled
 	// manifest is NESTED. Reading .pages off the wrapper yields undefined, and
-	// this gate would then call every app NOT APPLICABLE, which is a pass.
-	// That defect shipped once already, in gate-104's first version.
+	// this gate would then call every app NOT APPLICABLE.
 	const assembled = builder.assembleFromDir(APP_DIR)
 	manifest = (assembled && assembled.manifest) ? assembled.manifest : assembled
 } catch (e) {
@@ -186,40 +175,79 @@ const pages = Array.isArray(manifest && manifest.pages) ? manifest.pages : []
 const menu = Array.isArray(manifest && manifest.menu) ? manifest.menu : []
 const appId = readAppId(APP_DIR)
 
-// --- Decision 7: the exemption is measured, never listed ---------------------
+// --- Decision 11: the scope is measured, never listed ------------------------
 //
-// An app is out of scope when it renders no manifest-driven UI. The test is
-// `pages.length === 0` on the EFFECTIVE manifest (the runner has already
-// established that src/manifest.json exists, which is the other half).
-//
-// It is stated as a measurement rather than a list of app names because the
-// list went stale and nobody noticed: ADR-110 named planninq a Tier-0 adopter
-// while it shipped pages:[], it now ships nine pages, and its exemption had
-// quietly lapsed. Naming the app instead of the property is what let that sit.
+// An app is out of scope when it renders no manifest-driven UI: no
+// src/manifest.json (the runner answers that half) or `pages.length === 0` on
+// the EFFECTIVE manifest. A measurement rather than a list of app names,
+// because such a list went stale once already (planninq, ADR-110).
 if (pages.length === 0) {
-	console.error(`at ${rel}: NOT APPLICABLE — the effective manifest declares no pages, so this app renders no manifest-driven UI (ADR-040 Tier-0, ADR-114 Decision 7) and has no navigation for the chrome to sit in. Nothing was inspected. This is NOT evidence that the app's navigation is right.`)
-	console.log(JSON.stringify({ status: 'passed', checked: 0, failed: 0 }))
-	console.log('[app-chrome] findings=0')
+	console.error(`at ${rel}: NOT APPLICABLE — the effective manifest declares no pages, so this app renders no manifest-driven UI (ADR-126 Decision 11) and has no navigation for the chrome to sit in. Nothing was inspected. This is NOT evidence that the app's navigation is right.`)
+	console.log(JSON.stringify({ status: 'not-applicable', checked: 0, failed: 0 }))
+	console.log('[app-chrome] findings=0 warnings=0')
 	process.exit(0)
+}
+
+/**
+ * Order two menu entries the way CnAppNav does: entries with a numeric
+ * `order` first, ascending; entries without one last, in manifest order.
+ *
+ * @param {object} a First entry.
+ * @param {object} b Second entry.
+ * @return {number} Comparator result.
+ */
+function byManifestOrder(a, b) {
+	const aHas = typeof a.order === 'number'
+	const bHas = typeof b.order === 'number'
+	if (aHas && !bHas) { return -1 }
+	if (!aHas && bHas) { return 1 }
+	if (!aHas && !bHas) { return 0 }
+	return a.order - b.order
 }
 
 /**
  * Every menu entry, flattened, children included.
  *
+ * Each entry carries the section it renders in and its rendered position: a
+ * list of indices into its siblings as CnAppNav sorts them. A child without
+ * its own `section` renders inside its parent, so it inherits the parent's.
+ * An entry with no section at all renders in main.
+ *
  * @param {Array<object>} nodes The menu nodes.
- * @param {object|null} parent The parent node, if any.
- * @return {Array<object>} Flattened entries, each carrying its parent.
+ * @param {string|null} inherited The section of the parent, if any.
+ * @param {Array<number>} trail The rendered position of the parent.
+ * @return {Array<object>} Flattened entries: { node, section, position }.
  */
-function flatten(nodes, parent = null) {
+function flatten(nodes, inherited = null, trail = []) {
 	const out = []
-	for (const node of nodes) {
-		if (!node || typeof node !== 'object') { continue }
-		out.push({ node, parent })
+	const sorted = nodes
+		.filter((node) => node && typeof node === 'object')
+		.map((node, i) => ({ node, i }))
+		.sort((a, b) => byManifestOrder(a.node, b.node) || a.i - b.i)
+	sorted.forEach(({ node }, rank) => {
+		const own = typeof node.section === 'string' && node.section ? node.section : null
+		const section = own || inherited || 'main'
+		const position = trail.concat([rank])
+		out.push({ node, section, position })
 		for (const key of ['children', 'items']) {
-			if (Array.isArray(node[key])) { out.push(...flatten(node[key], node)) }
+			if (Array.isArray(node[key])) { out.push(...flatten(node[key], section, position)) }
 		}
-	}
+	})
 	return out
+}
+
+/**
+ * Compare two rendered positions, parent before child, siblings by rank.
+ *
+ * @param {Array<number>} a First position.
+ * @param {Array<number>} b Second position.
+ * @return {number} Comparator result.
+ */
+function byPosition(a, b) {
+	for (let i = 0; i < Math.min(a.length, b.length); i++) {
+		if (a[i] !== b[i]) { return a[i] - b[i] }
+	}
+	return a.length - b.length
 }
 
 const entries = flatten(menu)
@@ -229,10 +257,7 @@ for (const p of pages) {
 }
 
 /**
- * The page an entry routes to, if any.
- *
- * `route` names a page ID, not a path. An entry with an `href`, an `action`,
- * or nothing at all resolves to null and is classified by id/label instead.
+ * The page an entry routes to, if any. `route` names a page ID, not a path.
  *
  * @param {object} node A menu entry.
  * @return {object|null} The page, or null.
@@ -242,21 +267,9 @@ function pageOf(node) {
 }
 
 /**
- * The section an entry renders in. An entry with no `section` renders in the
- * main navigation, so the default is not "unknown", it is "main".
- *
- * @param {object} node A menu entry.
- * @return {string} The section name.
- */
-function sectionOf(node) {
-	return typeof node.section === 'string' && node.section ? node.section : 'main'
-}
-
-/**
  * True when an entry looks like the Documentation link.
  *
- * Documentation is the one chrome item with no page behind it: it is an href
- * to the app's own docs site, so there is no `type` to read and it must be
+ * Documentation is the one chrome item with no page behind it, so it is
  * matched on identity. Both an id and a label are accepted because an app may
  * translate the label, and launchpad and humaniq ship i18n keys as labels.
  *
@@ -268,7 +281,6 @@ function isDocumentation(node) {
 	const label = String(node.label || '')
 	if (/^documentation$/i.test(id)) { return true }
 	if (/^(documentation|docs|documentatie)$/i.test(label.trim())) { return true }
-	// An i18n-keyed label such as "launchpad.menu.documentation".
 	if (/\.(documentation|docs)$/i.test(label.trim())) { return true }
 	return Boolean(node.href) && /doc/i.test(id)
 }
@@ -277,44 +289,24 @@ function isDocumentation(node) {
  * True when a page IS one of the chrome surfaces, by page type OR by the
  * canonical route path.
  *
- * ⚠️ THE PAGE TYPE IS NOT THE ONLY CORRECT IMPLEMENTATION, and a gate that
- * insisted on it would red apps that are right. Two live cases, both
- * deliberate and both documented in the manifest that ships them:
- *
- *   openregister's `/features-roadmap` is `type: "custom"` over its own
- *   FeaturesRoadmapIndex ("the built-in roadmap page is not adopted in this
- *   shell-swap change").
- *
- *   shillinq's reports catalogue is `type: "custom"` because its cards carry a
- *   per-card output-format picker and a Generate action that CnReportsPage
- *   cannot express: its cards navigate, they do not generate. gate-104's own
- *   header says converting it would LOSE that, which ADR-044 forbids.
- *
- * What ADR-114 actually requires is that the surface EXISTS and the chrome
- * points at it. The route path is the stable half of that contract anyway:
- * deep links and e2e specs address these pages by path, and gate-53 already
- * holds the menu-to-page join. So either signal satisfies the item, and
- * neither is a label.
+ * ADR-126 Decision 3 allows `type: "custom"` at the canonical route. Two live
+ * cases: openregister's `/features-roadmap` and shillinq's reports catalogue,
+ * whose per-card Generate action CnReportsPage cannot express.
  *
  * @param {object} page A manifest page.
  * @param {string} type The canonical page type for this chrome item.
- * @param {string} path The canonical route path for this chrome item.
+ * @param {string} route The canonical route path for this chrome item.
  * @return {boolean} Whether the page implements the surface.
  */
-function isSurface(page, type, path) {
+function isSurface(page, type, route) {
 	if (!page) { return false }
 	if (page.type === type) { return true }
-	return typeof page.route === 'string' && page.route.replace(/\/+$/, '') === path
+	return typeof page.route === 'string' && page.route.replace(/\/+$/, '') === route
 }
 
 /**
- * True when a page is the app's flow index.
- *
- * Three shapes are live in the fleet and all three render the same surface:
- * `type: "flows"` (the dedicated type), and `type: "index"` over the named
- * `flows` entity source, which is what most apps adopted before the type
- * existed. Both are correct; ADR-110 Decision 4 is about the components and
- * the `app` scoping, not the spelling.
+ * True when a page is the app's flow index: `type: "flows"`, `type: "index"`
+ * over the named `flows` entity source, or any page at `/flows`.
  *
  * @param {object} page A manifest page.
  * @return {boolean} Whether this page is a flow index.
@@ -324,13 +316,11 @@ function isFlowsPage(page) {
 	if (page.type === 'flows') { return true }
 	const src = page.config && page.config.entitySource
 	if (page.type === 'index' && src === 'flows') { return true }
-	// A custom flow surface at the canonical path counts too, on the same
-	// reasoning as isSurface(): the ADR is about the surface existing and the
-	// chrome pointing at it, not about which component renders it.
 	return typeof page.route === 'string' && page.route.replace(/\/+$/, '') === '/flows'
 }
 
 const findings = []
+const moveSeverity = ADVANCED_MOVE_IS_BLOCKING ? 'error' : 'warning'
 
 /**
  * Record one finding.
@@ -345,146 +335,213 @@ function report(severity, item, message) {
 }
 
 // --- the five declared items -------------------------------------------------
+//
+// `legacy` names the section the previous ADRs required. An item found there
+// is reported at the move severity; an item anywhere else outside its section
+// is reported at the item's own severity.
 
 const CHROME = [
 	{
 		item: 'Documentation',
 		section: 'footer',
 		blocking: true,
-		find: () => entries.find(({ node }) => isDocumentation(node)),
-		absent: 'no Documentation entry. ADR-114 Decision 1: an href to the app\'s own docs site, section:"footer", order 90. It is the one chrome item that leaves the app without being an Integrations link (ADR-110), because it does not leave for another app.',
+		match: (node) => isDocumentation(node),
+		absent: 'no Documentation entry. ADR-126 Decision 2: an href to the app\'s own docs site, section:"footer". It is the only entry in the footer.',
 	},
 	{
 		item: 'Store',
-		section: 'footer',
+		section: 'settings',
+		legacy: () => 'footer',
 		blocking: STORE_IS_BLOCKING && !STORE_NOT_APPLICABLE.has(appId),
-		find: () => entries.find(({ node }) => {
-			const p = pageOf(node)
-			return isSurface(p, 'store', '/store')
-				|| /^(store|app store|marketplace)$/i.test(String(node.label || '').trim())
-		}),
-		absent: 'no Store entry. ADR-114 Decision 4: section:"footer", order 92, over a type:"store" page. ADR-080 Decision 4 still governs what may carry the word: registry-backed via GenericStoreService, and with no registry configured it renders the app\'s built-in items and makes no network call.',
+		match: (node) => isSurface(pageOf(node), 'store', '/store')
+			|| /^(store|app store|marketplace)$/i.test(String(node.label || '').trim()),
+		absent: 'no Store entry. ADR-126 Decisions 3 and 4: section:"settings", first in the Advanced foldout, over a type:"store" page. With no registry configured the page shows the app\'s built-in items and makes no network call.',
 	},
 	{
 		item: 'Reports',
 		section: 'settings',
 		blocking: REPORTS_IS_BLOCKING,
-		find: () => entries.find(({ node }) => isSurface(pageOf(node), 'reports', '/reports')),
-		absent: 'no Reports entry. ADR-114 Decision 3 amends ADR-112 Decision 4: every app in scope declares one type:"reports" page and one entry for it in section:"settings", the foldout labelled Advanced (amended 2026-10-07). An empty Reports page is still forbidden, so an app with nothing to report fills the page rather than skipping it.',
-		misplaced: 'ADR-114 Decisions 1 and 3, amended 2026-10-07: Reports is one entry in the settings foldout, labelled Advanced, not in the footer or the main menu.',
+		match: (node) => isSurface(pageOf(node), 'reports', '/reports'),
+		absent: 'no Reports entry. ADR-126 Decision 4: every app in scope declares one type:"reports" page and one entry for it in section:"settings", the Advanced foldout. An empty Reports page is forbidden, so an app with nothing to report builds a starter set from the schemas it owns.',
 	},
 	{
 		item: 'Features & roadmap',
-		section: 'footer',
+		section: 'settings',
+		legacy: () => 'footer',
 		blocking: true,
-		find: () => entries.find(({ node }) => isSurface(pageOf(node), 'roadmap', '/features-roadmap')),
-		absent: 'no Features & roadmap entry. ADR-018 requires it in every app and ADR-114 Decision 5 repeals the clause that forbade gates from enforcing that.',
+		match: (node) => isSurface(pageOf(node), 'roadmap', '/features-roadmap'),
+		absent: 'no Features & roadmap entry. ADR-126 Decision 4: a type:"roadmap" page at /features-roadmap in every app, with its entry in section:"settings".',
 	},
 	{
 		item: 'Flows',
 		section: 'settings',
+		legacy: () => (appId && FLOWS_IN_MAIN_UNTIL_MOVED.has(appId) ? 'main' : null),
 		blocking: true,
-		find: () => entries.find(({ node }) => isFlowsPage(pageOf(node))),
-		absent: 'no Flows entry. ADR-110 Decision 4: every app with a manifest-driven UI hosts its own /flows and /flows/:id on the shared CnFlowIndexPage and CnFlowDetail, scoped app:"<appId>", with the entry in the settings foldout. A flow is app-specific, so the authoring surface belongs in the app whose objects it drives.',
+		match: (node) => isFlowsPage(pageOf(node)),
+		absent: 'no Flows entry. ADR-126 Decision 4: every app hosts its own /flows and /flows/:id on CnFlowIndexPage and CnFlowDetail, scoped app:"<appId>", with the entry in section:"settings".',
 	},
 ]
 
+const hits = new Map()
+
+/**
+ * The entry that implements a chrome item. When an app has more than one, the
+ * one in the item's own section counts, so a second shortcut elsewhere does
+ * not hide a correctly placed entry.
+ *
+ * @param {object} spec A CHROME row.
+ * @return {object|undefined} The flattened entry, or undefined.
+ */
+function findItem(spec) {
+	const all = entries.filter(({ node }) => spec.match(node))
+	return all.find((e) => e.section === spec.section) || all[0]
+}
+
 for (const spec of CHROME) {
 	const severity = spec.blocking ? 'error' : 'warning'
-	const hit = spec.find()
+	const hit = findItem(spec)
 
 	if (hit === undefined) {
 		report(severity, spec.item, spec.absent)
 		continue
 	}
+	hits.set(spec.item, hit)
 
-	const section = sectionOf(hit.node)
-	if (section === spec.section) { continue }
+	if (hit.section === spec.section) { continue }
 
-	// ADR-110 Decision 4's three documented exceptions keep Flows in `main`.
-	if (spec.item === 'Flows' && section === 'main' && appId && FLOWS_IN_MAIN_ALLOWED.has(appId)) {
+	const legacy = spec.legacy ? spec.legacy() : null
+	if (legacy !== null && hit.section === legacy) {
+		report(spec.blocking ? moveSeverity : 'warning', spec.item, `the ${spec.item} entry is in section:${JSON.stringify(hit.section)}, where the previous navigation ADRs put it. ADR-126 Decision 3 moves it into the Advanced foldout, section:"settings". Warned until the fleet has moved, then blocking.`)
 		continue
 	}
 
-	const why = spec.misplaced || 'ADR-114 Decision 1 fixes the sections so the bottom-left of the navigation reads the same in every app.'
-	report(severity, spec.item, `the ${spec.item} entry is section:${JSON.stringify(hit.node.section ?? null)}, not ${JSON.stringify(spec.section)}. ${why}`)
+	report(severity, spec.item, `the ${spec.item} entry is in section:${JSON.stringify(hit.section)}, not ${JSON.stringify(spec.section)}. ADR-126 Decision ${spec.section === 'footer' ? '2' : '3'} places it ${spec.section === 'footer' ? 'in the footer' : 'in the Advanced foldout'}.`)
 }
 
-// --- Decision 1: the footer group reads in the same ORDER everywhere --------
+// --- Decision 2: Documentation is the only footer entry ---------------------
 //
-// RELATIVE order, not the absolute numbers. ADR-114 Decision 1 names 90 / 92 /
-// 95 / 100 and those are what a NEW entry should use, but the fleet's absolute
-// numbers are all over the place for reasons that have nothing to do with this
-// contract: openregister runs 1 and 2, pipelinq 160 / 200 / 230, keepiq 80 and
-// 85. Every one of those is already in the right ORDER, and renumbering them
-// would be a fleet-wide diff that changes not one pixel.
-//
-// What a user can actually see is the sequence, so the sequence is the rule:
-// Documentation, then Store, then Features & roadmap. Measured 2026-09-03:
-// all 19 manifest-driven apps already satisfy it, so this blocks nothing today
-// and catches the next entry dropped in at the wrong number.
-//
-// Reports left this sequence on 2026-10-07, when it moved to the settings
-// foldout (ADR-114 Decision 1, amended). A Reports entry still in the footer is
-// reported once, as a placement finding above, and is not ordered here.
+// Chrome items already reported above are not reported twice, and a Restart
+// tutorial entry is reported once, by the Decision 5 check below.
 {
-	const wanted = ['Documentation', 'Store', 'Features & roadmap']
-	const placed = []
-	for (const spec of CHROME) {
-		if (spec.section !== 'footer') { continue }
-		if (!wanted.includes(spec.item)) { continue }
-		const hit = spec.find()
-		if (hit === undefined || sectionOf(hit.node) !== 'footer') { continue }
-		const order = typeof hit.node.order === 'number' ? hit.node.order : null
-		if (order === null) { continue }
-		placed.push({ item: spec.item, order })
+	const reported = new Set([...hits.values()].map((h) => h.node))
+	for (const { node, section } of entries) {
+		if (section !== 'footer' || reported.has(node)) { continue }
+		if (node.action === 'replay-walkthrough') { continue }
+		report(moveSeverity, 'Footer', `menu entry ${JSON.stringify(node.id || node.label || '?')} is in section:"footer". ADR-126 Decision 2: Documentation is the only footer entry. Move it to the main menu if it is a domain, or to the Advanced foldout (section:"settings").`)
 	}
+}
 
-	placed.sort((a, b) => a.order - b.order)
+// --- Decision 3: the Advanced foldout reads in one order --------------------
+//
+// RELATIVE order, not the numbers: an app may use any `order` values that put
+// Store, Reports, Features & roadmap and Flows in that sequence. Positions are
+// the rendered ones, so an item nested in a group sits where its group sits.
+{
+	const wanted = ['Store', 'Reports', 'Features & roadmap', 'Flows']
+	const placed = wanted
+		.map((item) => ({ item, hit: hits.get(item) }))
+		.filter(({ hit }) => hit !== undefined && hit.section === 'settings')
+		.sort((a, b) => byPosition(a.hit.position, b.hit.position))
 	const actual = placed.map((p) => p.item)
 	const expected = wanted.filter((w) => actual.includes(w))
 
 	if (actual.join(' > ') !== expected.join(' > ')) {
-		report('error', 'footer order', `the footer group reads ${JSON.stringify(actual.join(' > '))}, and ADR-114 Decision 1 orders it ${JSON.stringify(expected.join(' > '))}. The RELATIVE order is the rule, not the absolute numbers: a new entry takes Documentation 90, Store 92, Features & roadmap 100, but an app already running its footer at other numbers only has to keep the sequence.`)
+		report(moveSeverity, 'Advanced order', `the Advanced foldout reads ${JSON.stringify(actual.join(' > '))}, and ADR-126 Decision 3 orders it ${JSON.stringify(expected.join(' > '))}. The relative order is the rule, not the numbers.`)
 	}
 }
 
-// --- Decision 1, item 6: Personal settings must be reachable ----------------
+// --- Decision 4: an entry ships only when its page works ---------------------
 //
-// `CnAppNav` auto-prepends Personal settings, and `nav.includePersonalSettings:
-// false` turns it off. That flag is legitimate for an app that declares its own
-// entry with `action: "user-settings"`, which opens the SAME dialog: keepiq does
-// exactly that and injects its own sections into CnAppRoot's `#user-settings`
-// slot, so re-enabling the shell's copy would give it two entries onto one
-// dialog.
+// Decided statically where the repo can answer:
+//   Store               the manifest's `store` block lists at least one
+//                       `builtIn` item (what the page shows with no registry),
+//                       and an objects store (`schema`) allows at least one
+//                       schema in `installable`, without which every install
+//                       is refused. Whether a configuration store (`types`)
+//                       or an app's own store controller can install is
+//                       runtime behaviour and is not judged here.
+//   Features & roadmap  docs/features.json is committed and is a list with at
+//                       least one feature, the shape the app's initial-state
+//                       provider passes to the page.
+//   Reports             a `type: "reports"` page has at least one
+//                       `config.cards[]` entry. A custom reports page is not
+//                       judged: its cards live in a component.
+{
+	const severity = WORKING_SURFACE_IS_BLOCKING ? 'error' : 'warning'
+
+	if (hits.has('Store')) {
+		const store = manifest && typeof manifest.store === 'object' && manifest.store !== null ? manifest.store : null
+		const builtIn = store && Array.isArray(store.builtIn) ? store.builtIn.length : 0
+		if (store === null) {
+			report(severity, 'Store page', 'the Store entry has no `store` block in the manifest, so the page has nothing to list and nothing to install into. ADR-126 Decision 4: an entry ships only when its page works. Declare the block with `builtIn` items, or leave the entry out.')
+		} else if (builtIn === 0) {
+			report(severity, 'Store page', 'the manifest\'s `store` block declares no `builtIn` items, so with no registry configured the Store page lists nothing. ADR-126 Decision 4: a Store page lists items, at least the built-in ones.')
+		}
+		if (store !== null && typeof store.schema === 'string' && !(Array.isArray(store.installable) && store.installable.length > 0)) {
+			report(severity, 'Store page', 'the manifest\'s `store` block names a remote `schema` but its `installable` allowlist is empty, so every install is refused. ADR-126 Decision 4: a Store page can install what it lists.')
+		}
+	}
+
+	if (hits.has('Features & roadmap')) {
+		const file = path.join(APP_DIR, 'docs', 'features.json')
+		let features = null
+		let why = 'docs/features.json is not committed'
+		if (fs.existsSync(file)) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+				features = Array.isArray(parsed) ? parsed : null
+				why = features === null ? 'docs/features.json is not a list' : 'docs/features.json lists no features'
+			} catch (e) {
+				why = `docs/features.json does not parse (${e.message})`
+			}
+		}
+		if (features === null || features.length === 0) {
+			report(severity, 'Features & roadmap page', `${why}, so the Features & roadmap page shows "No features documented yet". ADR-126 Decision 4: the entry needs a committed docs/features.json with at least one feature.`)
+		}
+	}
+
+	if (hits.has('Reports')) {
+		const p = pageOf(hits.get('Reports').node)
+		if (p && p.type === 'reports') {
+			const cards = Array.isArray(p.config && p.config.cards) ? p.config.cards : []
+			if (cards.length === 0) {
+				report(severity, 'Reports page', `the Reports page ${JSON.stringify(p.id)} has no config.cards, so it renders empty. ADR-126 Decision 4: a Reports entry needs at least one report card; an app without reports builds a starter set from the schemas it owns.`)
+			}
+		}
+	}
+}
+
+// --- Decision 5: no Restart tutorial in the menu ----------------------------
+for (const { node } of entries) {
+	if (node.action !== 'replay-walkthrough') { continue }
+	report(moveSeverity, 'Restart tutorial', `menu entry ${JSON.stringify(node.id || node.label || '?')} declares action:"replay-walkthrough". ADR-126 Decision 5: the walkthrough replay lives in the Personal settings modal (CnAppRoot's default walkthrough section). Delete the menu entry.`)
+}
+
+// --- Personal settings must be reachable ------------------------------------
 //
-// It is NOT legitimate on its own. The dialog is not empty by default —
-// CnAppRoot's slot falls back to the user's notification preferences, and the
-// ADR-110 Integrations section renders below it — so an app that suppresses the
-// entry and offers no replacement puts those out of reach entirely. Measured
-// 2026-09-03: openregister and decidiq both do, each with a bare
-// `{"includePersonalSettings": false}` and no note.
+// `nav.includePersonalSettings: false` is legitimate only for an app that
+// declares its own entry with `action: "user-settings"` onto the same dialog
+// (keepiq). Without one, the user's notification preferences and the
+// Integrations section (ADR-126 Decision 8) are reachable nowhere.
 {
 	const nav = (manifest && typeof manifest.nav === 'object' && manifest.nav !== null) ? manifest.nav : {}
 	const suppressed = nav.includePersonalSettings === false
 	const ownEntry = entries.some(({ node }) => node.action === 'user-settings')
 
 	if (suppressed && ownEntry === false) {
-		report('error', 'Personal settings', 'nav.includePersonalSettings is false and no menu entry declares action:"user-settings", so Personal settings is reachable NOWHERE. That dialog is not empty: CnAppRoot falls back to the user\'s notification preferences and renders the ADR-110 Integrations section below them, and suppressing the entry puts both out of reach. Either drop the flag, or declare your own entry with action:"user-settings" the way keepiq does.')
+		report('error', 'Personal settings', 'nav.includePersonalSettings is false and no menu entry declares action:"user-settings", so Personal settings is reachable NOWHERE. That dialog is not empty: CnAppRoot falls back to the user\'s notification preferences and renders the Integrations section (ADR-126 Decision 8) below them. Either drop the flag, or declare your own entry with action:"user-settings" the way keepiq does.')
 	}
 }
 
-// --- Decision 2: the shell draws Admin settings, and no app declares it ------
+// --- Decision 3: the shell draws Admin settings, and no app declares it ------
 //
 // A hand-rolled copy renders twice for an instance admin, and once for a user
-// who cannot use it: the app's own entry misses the isAdmin gating CnAppNav
-// applies to the entry it prepends. This is live, not hypothetical. shillinq
-// declares `GeneralSettings` at /index.php/settings/admin/shillinq.
+// who cannot use it: it misses the isAdmin gating CnAppNav applies.
 if (appId) {
 	const adminHref = new RegExp(`^(?:/index\\.php)?/settings/admin/${appId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/?$`)
 	for (const { node } of entries) {
 		if (typeof node.href !== 'string' || !adminHref.test(node.href.trim())) { continue }
-		report('error', 'Admin settings', `menu entry ${JSON.stringify(node.id || node.label || node.href)} hand-rolls the Admin settings link (${node.href}). CnAppNav auto-prepends that link for instance admins, so this is a second copy of it, and the copy misses the shell's isAdmin gating: it renders for users who cannot open it. ADR-110 Decision 2 and ADR-114 Decision 2: delete the entry, the capability is already there.`)
+		report('error', 'Admin settings', `menu entry ${JSON.stringify(node.id || node.label || node.href)} hand-rolls the Admin settings link (${node.href}). CnAppNav adds that link for instance admins, so this is a second copy that misses the shell's admin check. ADR-126 Decision 3: delete the entry.`)
 	}
 }
 
@@ -501,10 +558,9 @@ if (findings.length > 0) {
 	console.log(JSON.stringify({ file: rel, schemaVersion: 'v2-effective', findings }))
 }
 
-// THE COUNT IS PRINTED ON EVERY RUN, PASSING OR FAILING (ADR-114 D8). A gate
-// that is silent when it passes cannot be shown to have run, and this one's
-// whole value is the number it carries.
-console.error(`at ${rel}: app-chrome: ${CHROME.length - findings.filter((f) => f.item !== 'Admin settings').length} of ${CHROME.length} declared chrome items present and correctly placed.`)
+// The count is printed on every run, passing or failing (ADR-126 Decision 12).
+const clean = CHROME.filter((spec) => !findings.some((f) => f.item === spec.item)).length
+console.error(`at ${rel}: app-chrome: ${clean} of ${CHROME.length} declared chrome items present and correctly placed; ${blocking.length} blocking, ${warned.length} warned.`)
 
 console.log(JSON.stringify({ status: blocking.length > 0 ? 'failed' : 'passed', checked: CHROME.length, failed: blocking.length, warned: warned.length }))
 console.log(`[app-chrome] findings=${blocking.length} warnings=${warned.length}`)
