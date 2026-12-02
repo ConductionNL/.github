@@ -1,0 +1,8 @@
+{
+  "name": "portaliq",
+  "dependencies": {
+    "@conduction/nextcloud-vue": "^2.270.0",
+    "@gemeente-denhaag/card": "5.1.4",
+    "@utrecht/button-css": "^4.0.1"
+  }
+}
