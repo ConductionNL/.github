@@ -24,6 +24,7 @@ test_check_e2e_skips.sh	1
 test_check_exclusion_evidence.py	0
 test_check_forbidden_patterns.py	0
 test_check_form_labels.py	0
+test_check_frontend_bundle_hygiene.py	3
 test_check_header_action_budget.py	0
 test_check_icon_vocabulary.py	0
 test_check_initial_state.py	0

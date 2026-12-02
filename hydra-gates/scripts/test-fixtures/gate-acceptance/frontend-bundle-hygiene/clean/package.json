@@ -1,0 +1,9 @@
+{
+	"name": "bundlefixture",
+	"dependencies": {
+		"@conduction/nextcloud-vue": "^2.274.0",
+		"@nextcloud/vue": "^9.0.0",
+		"lodash": "^4.17.21",
+		"vue": "^3.5.0"
+	}
+}
