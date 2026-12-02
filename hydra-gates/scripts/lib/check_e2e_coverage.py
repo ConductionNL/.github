@@ -176,7 +176,12 @@ from collections.abc import Container
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exclusion_reason import exclude_pattern, is_reason_bearing  # noqa: E402
+from exclusion_reason import (  # noqa: E402
+    exclude_pattern,
+    is_reason_bearing,
+    meets_reason_rule,
+    why_reason_rule_fails,
+)
 
 # ---------------------------------------------------------------------------
 # Slug helpers
@@ -2262,6 +2267,44 @@ def _diff_base_commit(base_ref: str, app_dir: Path) -> str:
     return merge_base or base_ref
 
 
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def added_line_numbers(base_ref: str, app_dir: Path, rel: str) -> set[int]:
+    """1-based line numbers of ``rel`` that this change added, against the
+    same merge base ``changed_spec_files`` diffs from."""
+    diff = _git(["diff", "-U0", f"{base_ref}...HEAD", "--", rel], app_dir)
+    if not diff.strip():
+        diff = _git(["diff", "-U0", base_ref, "--", rel], app_dir)
+    added: set[int] = set()
+    for line in diff.splitlines():
+        m = _HUNK_RE.match(line)
+        if m:
+            start = int(m.group(1))
+            count = 1 if m.group(2) is None else int(m.group(2))
+            added.update(range(start, start + count))
+    return added
+
+
+def weak_excludes(text: str) -> list[tuple[int, str]]:
+    """Every ``@e2e exclude`` in ``text`` whose reason passes the structural
+    floor but not the ADR-140 rule (an identifier, or at least 40 characters).
+
+    Returns ``(line_number, reason)`` pairs, 1-based. A bare marker is left
+    out: the scenario walk already reports it. A marker quoted in backticks is
+    prose about the tag, not a tag.
+    """
+    out: list[tuple[int, str]] = []
+    for no, line in enumerate(text.splitlines(), start=1):
+        m = _EXCLUDE_RE.search(line)
+        if not m or line[:m.start()].endswith("`"):
+            continue
+        reason = m.group("reason").strip()
+        if is_reason_bearing(reason) and not meets_reason_rule(reason):
+            out.append((no, reason))
+    return out
+
+
 def added_scenario_refs(base_ref: str, app_dir: Path,
                         touched: set[str]) -> set[str]:
     """Refs of scenarios that exist at HEAD and did not exist at the base.
@@ -2536,10 +2579,21 @@ def run_gate(app_dir: Path) -> int:
     # counted in one total (the runner reads that number) and the new ones are
     # named in their own count on the summary line.
     new_without_test: list[str] = []
+    weak_existing: list[str] = []
     for rel in sorted(touched):
         spec_md = app_dir / rel
         if not spec_md.is_file():
             continue
+        # ADR-140 Decision 7: an exclusion reason names an identifier or is
+        # 40+ characters. A marker this change adds is a finding; one that was
+        # already there is an advisory line until the fleet has rewritten them.
+        added_lines = added_line_numbers(base_ref, app_dir, rel) if base_ref else set()
+        for no, reason in weak_excludes(spec_md.read_text(encoding="utf-8", errors="replace")):
+            why = why_reason_rule_fails(reason)
+            if no in added_lines:
+                findings.append(f"{rel}:{no} — added @e2e exclude: {why}")
+            else:
+                weak_existing.append(f"{rel}:{no} — {why}")
         scenarios = parse_spec_scenarios(spec_md)
         # The refs this spec declares, so `covering_ref` can refuse to hand one
         # scenario's anchor to another. Per spec file is enough: a ref carries
@@ -2639,6 +2693,10 @@ def run_gate(app_dir: Path) -> int:
         print(line)
     for line in sorted(set(contradictions)):
         print(f"[gate-{GATE_NUM}] WARN {line}")
+    for line in sorted(set(weak_existing)):
+        print(f"[gate-{GATE_NUM}] WARN weak exclude reason {line}")
+    if weak_existing:
+        print(f"# weak-excludes={len(set(weak_existing))}")
 
     new_count = len(set(new_without_test))
     count = len(set(findings)) + new_count

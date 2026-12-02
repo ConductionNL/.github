@@ -84,7 +84,12 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exclusion_reason import exclude_pattern, is_reason_bearing  # noqa: E402
+from exclusion_reason import (  # noqa: E402
+    exclude_pattern,
+    is_reason_bearing,
+    meets_reason_rule,
+    why_reason_rule_fails,
+)
 
 # `@spec openspec/…` AT TAG POSITION, NOT ANYWHERE ON THE LINE (#422).
 #
@@ -1302,6 +1307,25 @@ def spec_tags_removed(base_ref: str, cwd: Path) -> set[str]:
     return removed
 
 
+def weak_excludes(text: str) -> list[tuple[int, str]]:
+    """Every ``@spec exclude`` in ``text`` whose reason passes the structural
+    floor but not the ADR-140 rule (an identifier, or at least 40 characters).
+
+    Returns ``(line_number, reason)`` pairs, 1-based. A bare or degenerate
+    marker is left out: gate-16 already reports it as missing @spec. A marker
+    quoted in backticks is prose about the tag, not a tag.
+    """
+    out: list[tuple[int, str]] = []
+    for no, line in enumerate(text.splitlines(), start=1):
+        m = SPEC_EXCLUDE_RE.search(line)
+        if not m or line[:m.start()].endswith("`"):
+            continue
+        reason = m.group("reason").strip().rstrip("*/").strip()
+        if is_reason_bearing(reason) and not meets_reason_rule(reason):
+            out.append((no, reason))
+    return out
+
+
 def _docblock_spec_status(lines: list[str], decl_idx: int) -> tuple[str, str | None]:
     """Classify the docblock immediately above ``decl_idx`` into one of:
       - ``("covered", None)``        — has ``@spec openspec/...``
@@ -1667,6 +1691,7 @@ def run_gate(app_dir: Path) -> int:
     # had).
     merge_base = _merge_base(base_ref, app_dir)
     findings: list[str] = []
+    weak_existing: list[str] = []
 
     for rel in sorted(set(changed) | stripped):
         added = changed.get(rel, set())
@@ -1702,9 +1727,25 @@ def run_gate(app_dir: Path) -> int:
             check_php_file(rel, text, added, findings)
         elif _is_frontend_in_scope(rel):
             check_frontend_file(rel, text, added, findings)
+        else:
+            continue
+
+        # ADR-140 Decision 7: a reason names an identifier or is 40+ characters.
+        # A marker this change writes must meet it; one already in a touched
+        # file is reported as a warning until the fleet has rewritten them.
+        for no, reason in weak_excludes(text):
+            why = why_reason_rule_fails(reason)
+            if no in added:
+                findings.append(f"{rel}:{no} — added @spec exclude: {why}")
+            else:
+                weak_existing.append(f"{rel}:{no} — {why}")
 
     for line in sorted(set(findings)):
         print(line)
+    for line in sorted(set(weak_existing)):
+        print(f"# weak-exclude {line}")
+    if weak_existing:
+        print(f"# weak-excludes={len(set(weak_existing))}")
     # TERMINAL MARKER (.github#271) — see the note in
     # check_dashboard_antipattern.py. gate-16 decided its verdict with `wc -l`
     # over this helper's stdout after `2>/dev/null || true`, so a helper that

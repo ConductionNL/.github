@@ -84,7 +84,7 @@ SPEC_WITH_EXCLUSION = """\
 
 #### Scenario: Internal wiring
 
-@e2e exclude pure plumbing, verified by PHPUnit
+@e2e exclude pure plumbing, verified by PHPUnit (hydra#477)
 
 - WHEN the wiring is set up
 - THEN it connects
@@ -288,7 +288,7 @@ class ParseSpecTest(unittest.TestCase):
         visible = next(s for s in scenarios if s["slug"] == "another-covered")
         self.assertTrue(hidden["excluded"])
         self.assertFalse(hidden["bare_exclude"])
-        self.assertEqual(hidden["exclude_reason"], "pure plumbing, verified by PHPUnit")
+        self.assertEqual(hidden["exclude_reason"], "pure plumbing, verified by PHPUnit (hydra#477)")
         self.assertFalse(visible["excluded"])
 
     def test_bare_exclude_is_noncompliant(self):
@@ -816,7 +816,7 @@ class GateModeTest(unittest.TestCase):
         _write(self.root, "openspec/specs/my-spec/spec.md",
                SPEC_WITH_EXCLUSION
                + "\n#### Scenario: Added today\n\n"
-               + "@e2e exclude too hard to drive from a browser\n\n"
+               + "@e2e exclude too hard to drive from a browser, see hydra#477\n\n"
                + "- WHEN added\n- THEN excluded\n")
         _write(self.root, "tests/e2e/my.spec.ts",
                "// @e2e my-spec::another-covered\ntest('x', async ({ page }) => { await expect(page).toHaveTitle(/x/) })\n")
@@ -2456,7 +2456,7 @@ DELTA_ADDED_EXCLUDED = """\
 
 #### Scenario: The thing is plumbed
 
-@e2e exclude pure plumbing, verified by PHPUnit
+@e2e exclude pure plumbing, verified by PHPUnit (hydra#477)
 
 - WHEN the job runs
 - THEN the thing is plumbed
@@ -2552,11 +2552,11 @@ class OpenChangeScenarioTest(unittest.TestCase):
     def test_a_modified_copy_of_an_existing_scenario_is_not_new(self):
         _write(self.root, "README.md", "# app\n")
         _write(self.root, "openspec/specs/my-spec/spec.md", SPEC_WITH_EXCLUSION.replace(
-            "### Requirement: Plumbing", "### Requirement: Plumbing\n\n@e2e exclude plumbing, PHPUnit"))
+            "### Requirement: Plumbing", "### Requirement: Plumbing\n\n@e2e exclude plumbing, PHPUnit (hydra#477)"))
         base = self._commit("base with an excluded requirement")
         _write(self.root, "openspec/changes/tweak/specs/my-spec/spec.md",
                "## MODIFIED Requirements\n\n### Requirement: Plumbing\n\n"
-               "@e2e exclude plumbing, PHPUnit\n\n#### Scenario: Internal wiring\n\n"
+               "@e2e exclude plumbing, PHPUnit (hydra#477)\n\n#### Scenario: Internal wiring\n\n"
                "- WHEN the wiring is set up\n- THEN it connects faster\n")
         self._commit("modify it in a change")
         rc, out = self._gate(base)
