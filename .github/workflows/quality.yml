@@ -491,7 +491,7 @@ on:
         type: number
         default: 1
       e2e-server:
-        description: "What the Playwright suite runs against. `nextcloud` (default): the E2E job checks out a Nextcloud server, installs it, enables the app and serves it on :8080, exactly as before this input existed. `none`: the job starts NO server — no Nextcloud, no PHP, no database, no app install — and the suite is expected to start its own through the `webServer` in its Playwright config, such as the Vite harness of a component library that has no app to install. Every Nextcloud-only step is skipped, BASE_URL / NEXTCLOUD_URL / the admin credentials are exported empty, the app's frontend is not built (the config's webServer serves what it tests; anything else it needs goes in `e2e-setup-command`), and the test files are counted by Playwright's own `--list` instead of by `*.spec.*` file name. `e2e-shards` works the same in both."
+        description: "What the Playwright suite runs against. `nextcloud` (default): the E2E job checks out a Nextcloud server, installs it, enables the app and serves it on :8080, exactly as before this input existed. `none`: the job starts NO server — no Nextcloud, no PHP, no database, no app install — and the suite is expected to start its own through the `webServer` in its Playwright config, such as the Vite harness of a component library that has no app to install. `enable-axe` scans the Nextcloud server, so `none` with `enable-axe: true` fails the job by name. Every Nextcloud-only step is skipped, BASE_URL / NEXTCLOUD_URL / the admin credentials are exported empty, the app's frontend is not built (the config's webServer serves what it tests; anything else it needs goes in `e2e-setup-command`), and the test files are counted by Playwright's own `--list` instead of by `*.spec.*` file name. `e2e-shards` works the same in both."
         required: false
         type: string
         default: "nextcloud"
@@ -501,7 +501,7 @@ on:
         type: string
         default: ""
       e2e-blocking:
-        description: "Whether a failing Playwright suite fails the Quality Report. Default TRUE, which is how it always worked. Set false while an app's suite is being worked down: the E2E job still runs and still goes red, and its counts and failures still show in the report, but the report's failure gate names it as non-blocking instead of failing on it. Not the same as `e2e-skip-blocking`, which decides whether the skip-discipline CHECK inside the job is a hard failure."
+        description: "Whether failing Playwright TESTS fail the Quality Report. Default TRUE, which is how it always worked. Set false while an app's suite is being worked down: only the step that runs the tests stops being fatal. The report shows the suite as failed and not blocking (⚠️, with its counts when the app's config has the html reporter), and the job carries a warning. Everything else in the E2E job still fails it and still blocks: an invalid `e2e-server`, a missing test directory or zero listed tests, a shard that loses a test, the spec-coverage threshold, `e2e-skip-blocking`, and the installs. A suite that hangs until the job's time limit ends `cancelled` and blocks too; a hang is not a test result."
         required: false
         type: boolean
         default: true
@@ -6445,7 +6445,8 @@ jobs:
 
     services:
       postgres:
-        image: ${{ inputs.database == 'pgsql' && 'postgres:16' || '' }}
+        # No database for `e2e-server: none`, which installs no Nextcloud.
+        image: ${{ inputs.e2e-server != 'none' && inputs.database == 'pgsql' && 'postgres:16' || '' }}
         env:
           POSTGRES_USER: nextcloud
           POSTGRES_PASSWORD: nextcloud
@@ -6466,15 +6467,23 @@ jobs:
       # suite's own Playwright `webServer`, such as nextcloud-vue's Vite
       # harness. The app is still checked out at server/apps/<app-name>, so the
       # steps both modes share keep one set of paths. Any other value fails
-      # here by name: a typo must not quietly mean `nextcloud`.
+      # here by name: a typo must not quietly mean `nextcloud`. So does
+      # `enable-axe` with `none`: axe scans the app's routes on the Nextcloud
+      # server this mode does not start, and the gates job would otherwise
+      # fail later with a message about the wrong job.
       - name: Check the e2e-server mode
         env:
           E2E_SERVER: ${{ inputs.e2e-server }}
+          ENABLE_AXE: ${{ inputs.enable-axe }}
         run: |
           case "$E2E_SERVER" in
             nextcloud|none) echo "e2e-server: ${E2E_SERVER}" ;;
             *) echo "::error::e2e-server is '${E2E_SERVER}'. It must be 'nextcloud' or 'none'."; exit 1 ;;
           esac
+          if [ "$E2E_SERVER" = "none" ] && [ "$ENABLE_AXE" = "true" ]; then
+            echo "::error::enable-axe needs a Nextcloud server to scan, and e2e-server: none starts none. Set enable-axe: false with e2e-server: none."
+            exit 1
+          fi
 
       - name: Checkout Nextcloud server
         if: ${{ inputs.e2e-server != 'none' }}
@@ -7091,14 +7100,17 @@ jobs:
       # Also resolves the Playwright config ONCE, for the partition and test
       # steps below. The first two candidates are the lookup those steps always
       # made, so every config that resolved before resolves to the same file;
-      # the root `.js`/`.mjs` names only answer where that lookup found nothing.
+      # the `.js`/`.mjs` names, next to the tests first and then at the root,
+      # only answer where that lookup found nothing.
       - name: Validate Playwright tests exist
+        env:
+          E2E_SERVER: ${{ inputs.e2e-server }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           TEST_PATH="${{ inputs.playwright-test-path }}"
           CONFIG="${TEST_PATH}/playwright.config.ts"
           if [ ! -f "$CONFIG" ]; then
-            for candidate in playwright.config.ts playwright.config.js playwright.config.mjs; do
+            for candidate in playwright.config.ts "${TEST_PATH}/playwright.config.js" "${TEST_PATH}/playwright.config.mjs" playwright.config.js playwright.config.mjs; do
               if [ -f "$candidate" ]; then CONFIG="$candidate"; break; fi
             done
           fi
@@ -7107,7 +7119,7 @@ jobs:
             echo "::error::Playwright is enabled but test directory '$TEST_PATH' does not exist."
             exit 1
           fi
-          if [ "${{ inputs.e2e-server }}" = "none" ]; then
+          if [ "$E2E_SERVER" = "none" ]; then
             # A standalone suite names its own files through the config's
             # `testMatch`, so ask Playwright what it would run instead of
             # guessing at file names.
@@ -7560,7 +7572,17 @@ jobs:
           fi
           echo "Seed command completed (exit 0)."
 
+      # `e2e-blocking: false` makes THIS step, and only this step, non-fatal:
+      # failing tests leave the job green, so the report has to be told. The
+      # outcome goes into the shard's count file (`Record test counts`) and
+      # the report shows the suite as failed and not blocking. Every guard
+      # around it (the mode check, the test listing, the shard proof, the
+      # spec-coverage threshold, skip discipline, the installs) still fails
+      # the job and still blocks. A suite that hangs to `timeout-minutes` ends
+      # the job `cancelled`, and that blocks too: a hang is not a test result.
       - name: Run Playwright tests
+        id: suite
+        continue-on-error: ${{ !inputs.e2e-blocking }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           # Resolved by `Validate Playwright tests exist`.
@@ -7612,6 +7634,10 @@ jobs:
           # partition step before this one, so it never reaches here.
           E2E_SHARD_INDEX: ${{ matrix.shard }}
           E2E_SHARD_TOTAL: ${{ (inputs.e2e-shards >= 1 && inputs.e2e-shards <= 8) && inputs.e2e-shards || 1 }}
+
+      - name: Name a failed suite that does not block
+        if: ${{ steps.suite.outcome == 'failure' && !inputs.e2e-blocking }}
+        run: echo "::warning::The Playwright suite failed. It does not block the Quality Report (e2e-blocking is false), which shows it as failed and not blocking."
 
       # ── How full the server's OPcache got under the suite ──────────────────
       #
@@ -7689,7 +7715,7 @@ jobs:
       # capped, because the raw file is mostly cron noise and an artifact nobody
       # opens is the same as no artifact.
       - name: Capture the server log when the suite failed
-        if: ${{ inputs.e2e-server != 'none' && (failure()) }}
+        if: ${{ inputs.e2e-server != 'none' && (failure() || steps.suite.outcome == 'failure') }}
         continue-on-error: true
         run: |
           set -uo pipefail
@@ -7745,7 +7771,7 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the server log
-        if: ${{ inputs.e2e-server != 'none' && (failure()) }}
+        if: ${{ inputs.e2e-server != 'none' && (failure() || steps.suite.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -8356,6 +8382,11 @@ jobs:
       # as skipped; the second is `not_run`, and the report does not read a
       # shard with such tests as complete. Each shard records its own part of the suite and the
       # number of shards (`total`); the report job adds them up.
+      #
+      # `suite_failed` is the one fact the job's own result no longer carries
+      # under `e2e-blocking: false`: the test step failed and the job is green.
+      # It is written with or without a report, so a suite without the html
+      # reporter still reaches the report as failed.
       - name: Record test counts
         id: test-counts-playwright
         if: ${{ !cancelled() }}
@@ -8365,11 +8396,14 @@ jobs:
           SHARD: ${{ matrix.shard }}
           TOTAL: ${{ strategy.job-total }}
           APP_DIR: server/apps/${{ inputs.app-name }}
+          SUITE_OUTCOME: ${{ steps.suite.outcome }}
+          E2E_BLOCKING: ${{ inputs.e2e-blocking }}
         run: |
           mkdir -p test-counts
           python3 - <<'PYEOF'
           import base64, binascii, io, json, os, re, zipfile
           from pathlib import Path
+          nonblocking = os.environ.get("SUITE_OUTCOME") == "failure" and os.environ.get("E2E_BLOCKING") == "false"
           blob = re.compile(r'id="playwrightReportBase64"[^>]*>\s*data:application/zip;base64,([A-Za-z0-9+/=]+)')
           archive = None
           for candidate in ("playwright-report", "tests/e2e/playwright-report"):
@@ -8385,8 +8419,11 @@ jobs:
                   except (binascii.Error, zipfile.BadZipFile):
                       continue
           if archive is None:
+              counts = {"leg": f"shard {os.environ['SHARD']}", "run": None, "total": int(os.environ["TOTAL"])}
+              if nonblocking:
+                  counts["suite_failed"] = True
               with open(f"test-counts/playwright-shard-{os.environ['SHARD']}.json", "w", encoding="utf-8") as fh:
-                  json.dump({"leg": f"shard {os.environ['SHARD']}", "run": None, "total": int(os.environ["TOTAL"])}, fh)
+                  json.dump(counts, fh)
               print("No Playwright HTML report with a readable embedded result blob, so this shard is recorded without counts.")
               raise SystemExit(0)
           def deliberate(test):
@@ -8415,6 +8452,8 @@ jobs:
                           tally["failed"] += 1
           counts = {"leg": f"shard {os.environ['SHARD']}", "run": tally["passed"] + tally["failed"], **tally,
                     "total": int(os.environ["TOTAL"])}
+          if nonblocking:
+              counts["suite_failed"] = True
           with open(f"test-counts/playwright-shard-{os.environ['SHARD']}.json", "w", encoding="utf-8") as fh:
               json.dump(counts, fh)
           print(f"{counts['passed']}/{counts['run']} passed, {counts['skipped']} skipped, {counts['not_run']} did not run.")
@@ -8450,7 +8489,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload Playwright traces
-        if: failure()
+        if: ${{ failure() || steps.suite.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           name: playwright-traces${{ inputs.e2e-shards > 1 && format('-shard-{0}-of-{1}', matrix.shard, inputs.e2e-shards) || '' }}
@@ -8461,7 +8500,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Show Nextcloud log on failure
-        if: ${{ inputs.e2e-server != 'none' && (failure()) }}
+        if: ${{ inputs.e2e-server != 'none' && (failure() || steps.suite.outcome == 'failure') }}
         run: |
           echo "=== Last 50 lines of Nextcloud log ==="
           tail -50 server/data/nextcloud.log 2>/dev/null | python3 -m json.tool --no-ensure-ascii 2>/dev/null || tail -50 server/data/nextcloud.log 2>/dev/null || echo "No log found"
@@ -10801,9 +10840,22 @@ jobs:
                   notes.append("no test failed, the job failed for another reason — see its log")
               return text + (f" ({'; '.join(notes)})" if notes else "") + "".join(f"<br>{b}" for b in bullets)
 
+          def suite_failed():
+              """A shard whose test step failed under `e2e-blocking: false`: the job is green, the suite is not."""
+              for path in Path("test-counts").glob("playwright*.json"):
+                  try:
+                      if json.loads(path.read_text(encoding="utf-8")).get("suite_failed") is True:
+                          return True
+                  except (OSError, ValueError, AttributeError):
+                      continue
+              return False
+
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               for suite in ("phpunit", "newman", "playwright"):
                   value = cell(suite, os.environ.get(f"{suite.upper()}_RESULT", ""))
+                  if suite == "playwright" and suite_failed():
+                      value = "suite failed, not blocking (`e2e-blocking: false`)" + (f"; {value}" if value else "")
+                      env.write("PLAYWRIGHT_NONBLOCKING=true\n")
                   print(f"{suite}: {value or '(no counts)'}")
                   env.write(f"{suite.upper()}_COUNTS={' '.join(value.split())}\n")
           PYEOF
@@ -11016,7 +11068,13 @@ jobs:
             # are empty when the job left none.
             echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
             echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}')${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
-            echo "| Playwright | | | | | $(test_icon '${{ needs.playwright.result }}' '${{ inputs.enable-playwright }}' "$PLAYWRIGHT_SKIP_REASON")${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
+            # A green job whose suite failed under `e2e-blocking: false` is not
+            # a ✅: `Compute test counts` sets PLAYWRIGHT_NONBLOCKING for it.
+            if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
+              echo "| Playwright | | | | | ⚠️${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
+            else
+              echo "| Playwright | | | | | $(test_icon '${{ needs.playwright.result }}' '${{ inputs.enable-playwright }}' "$PLAYWRIGHT_SKIP_REASON")${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
+            fi
             if [ '${{ inputs.enable-journeydoc-capture }}' = 'true' ]; then
               echo "| Journeydoc capture | | | | | $(test_icon '${{ needs.journeydoc-capture.result }}' 'true') |"
             fi
@@ -11173,26 +11231,11 @@ jobs:
       # Makes "quality / Quality Report" a usable required check: without
       # this the job always succeeded (if: always() + report-only steps),
       # so requiring it in branch protection would gate nothing.
-      #
-      # `e2e-blocking: false` takes the Playwright job out of this gate and
-      # nothing else: the job still goes red and the report still shows its
-      # failures, and the gate says by name that it did not count them.
       - name: Gate — fail when any upstream job failed
         if: ${{ always() && contains(needs.*.result, 'failure') }}
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-          E2E_BLOCKING: ${{ inputs.e2e-blocking }}
         run: |
-          set -euo pipefail
-          FAILED=$(printf '%s' "$NEEDS_JSON" | jq -r 'to_entries[] | select(.value.result == "failure") | .key')
-          if [ "$E2E_BLOCKING" != "true" ] && printf '%s\n' "$FAILED" | grep -qx playwright; then
-            echo "::warning::The Playwright suite failed and does not block this report (e2e-blocking: false). Its failures are in the report above."
-            FAILED=$(printf '%s\n' "$FAILED" | grep -vx playwright || true)
-          fi
-          if [ -n "$FAILED" ]; then
-            echo "::error::One or more quality jobs failed — see the report above. Failed: $(printf '%s' "$FAILED" | tr '\n' ' ')"
-            exit 1
-          fi
+          echo "::error::One or more quality jobs failed — see the report above."
+          exit 1
 
       # ══ Gate 2 — an ENABLED test job that never ran (#194) ═════════════════
       #
@@ -11327,6 +11370,10 @@ jobs:
           E2E_REASON="$QUICK_LANE_REASON"
           if [ -z "$E2E_REASON" ] && [ "$E2E_TRIGGER" = "false" ]; then
             E2E_REASON="$E2E_TRIGGER_REASON"
+          fi
+          # Set by `Compute test counts`: the job is green, the suite is not.
+          if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
+            PLAYWRIGHT_RESULT="suite failed, not blocking (e2e-blocking: false)"
           fi
           classify "Playwright"         "$PLAYWRIGHT_ENABLED" "$PLAYWRIGHT_RESULT" true "$E2E_REASON"
           classify "Journeydoc capture" "$JOURNEYDOC_ENABLED" "$JOURNEYDOC_RESULT" false "$QUICK_LANE_REASON"
