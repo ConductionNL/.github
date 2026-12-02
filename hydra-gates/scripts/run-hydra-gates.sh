@@ -14067,6 +14067,77 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-132: unbounded-object-search
+#
+# ADR-128 Decision 8: object queries are bounded. A `findAll(`,
+# `searchObjects(` or `searchObjectsAsArrays(` call in lib/ passes a limit, or
+# says why it needs every row with a `// unbounded: <reason>` comment. An
+# explicit unlimited value (`'_limit' => false`, `findAll(null`, ...) needs the
+# comment too. OpenRegister's PHP methods apply no default page size today, so
+# a call without a limit reads the whole register.
+#
+# DIFF-SCOPED (ADR-020): only calls on lines the change added or edited are
+# judged. With no delta base the checker sweeps the tree for the size of the
+# backlog and the gate reports NOT APPLICABLE, as gate-61 does.
+#
+# Ships as a WARNING, as the ADR says. HYDRA_GATE_UNBOUNDED_OBJECT_SEARCH_BLOCKING=1
+# makes it block.
+#
+# Spec: hydra openspec/architecture/adr-128-data-layer-openregister.md
+# ---------------------------------------------------------------------------
+_uos_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-unbounded-object-search.log
+: > "${_uos_log}"
+_uos_helper="${SCRIPT_DIR}/lib/check_unbounded_object_search.py"
+if [ ! -f "${_uos_helper}" ]; then
+    _skip 132 "unbounded-object-search" wiring "check_unbounded_object_search.py not found at ${_uos_helper}, so no object query was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 132 "unbounded-object-search" wiring "python3 is not on PATH, so no object query was checked by this run."
+else
+    set +e
+    if [ "${HAVE_DELTA_BASE}" = "1" ]; then
+        _uos_mode=diff
+        python3 "${_uos_helper}" . --base "${BASE_REF}" > "${_uos_log}" 2>&1
+        _uos_rc=$?
+    else
+        _uos_mode=sweep
+        python3 "${_uos_helper}" . --all > "${_uos_log}" 2>&1
+        _uos_rc=$?
+    fi
+    set +e
+    _uos_census='^\[gate-132\] unbounded-object-search: checked [0-9]+ call'
+    _uos_why=$(tail -3 "${_uos_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    if [ "${_uos_rc}" -eq 4 ]; then
+        _skip 132 "unbounded-object-search" na "there is no PHP under lib/, so there is no object query to bound."
+    elif [ "${_uos_rc}" -le 1 ] || [ "${_uos_rc}" -eq 3 ]; then
+        if ! _helper_finished "${_uos_log}" "${_uos_census}"; then
+            # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+            _skip 132 "unbounded-object-search" wiring "check_unbounded_object_search.py exited ${_uos_rc} without its census line, so no object query was checked by this run. Checker output: ${_uos_why:-<empty>}. See ${_uos_log}."
+        else
+            grep -E "${_uos_census}" "${_uos_log}" | tail -1
+            if [ "${_uos_mode}" = "sweep" ]; then
+                _uos_all=$(grep -E "${_uos_census}" "${_uos_log}" | tail -1 | sed 's/^\[gate-132\] unbounded-object-search: //')
+                _skip 132 "unbounded-object-search" na "this run computed NO diff (no delta base), and gate-132 judges only the calls a change adds or edits (ADR-128, ADR-020), so no call was judged. ADVISORY, it decides nothing here: a whole-tree sweep ${_uos_all}. See ${_uos_log}."
+            elif [ "${_uos_rc}" -eq 3 ]; then
+                _skip 132 "unbounded-object-search" na "the diff against '${BASE_REF}' adds or edits no findAll(, searchObjects( or searchObjectsAsArrays( call, so none was judged. See ${_uos_log}."
+            elif [ "${_uos_rc}" -eq 0 ]; then
+                _pass 132 "unbounded-object-search"
+            else
+                grep -E '^  [^ ]' "${_uos_log}" 2>/dev/null | grep -v '^  unbounded on purpose:'
+                _uos_n=$(sed -n 's/^\[gate-132\] unbounded-object-search: FAIL: \([0-9]*\) finding.*/\1/p' "${_uos_log}" | tail -1)
+                _uos_msg="${_uos_n:-1} object quer(y/ies) this change adds or edits pass no limit and carry no '// unbounded: <reason>' comment (ADR-128 Decision 8). Pass a limit, or say why every row is needed. See ${_uos_log}"
+                if [ "${HYDRA_GATE_UNBOUNDED_OBJECT_SEARCH_BLOCKING:-0}" = "1" ]; then
+                    _fail 132 "unbounded-object-search" "${_uos_msg}"
+                else
+                    _warn 132 "unbounded-object-search" "${_uos_msg} (warning; HYDRA_GATE_UNBOUNDED_OBJECT_SEARCH_BLOCKING=1 makes it block)"
+                fi
+            fi
+        fi
+    else
+        _skip 132 "unbounded-object-search" wiring "check_unbounded_object_search.py exited ${_uos_rc} without a verdict, so no object query was checked by this run. Checker output: ${_uos_why:-<empty>}. See ${_uos_log}."
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
