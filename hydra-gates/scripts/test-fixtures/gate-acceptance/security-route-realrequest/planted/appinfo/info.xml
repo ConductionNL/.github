@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: EUPL-1.2 -->
+<info>
+    <id>routeplant</id>
+    <name>Route plant</name>
+    <namespace>RoutePlant</namespace>
+    <version>0.1.0</version>
+    <licence>EUPL-1.2</licence>
+</info>

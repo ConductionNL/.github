@@ -1,0 +1,10 @@
+{
+  "info": {"name": "routeplant", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+  "item": [
+    {
+      "name": "Approve a decision",
+      "request": {"method": "POST", "url": {"raw": "{{base_url}}/index.php/apps/routeplant/api/decisions/{{decisionId}}/approve"}},
+      "event": [{"listen": "test", "script": {"exec": ["pm.test('status 200', function () { pm.response.to.have.status(200); });"]}}]
+    }
+  ]
+}
