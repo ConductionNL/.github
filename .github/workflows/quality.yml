@@ -431,7 +431,7 @@ on:
         type: string
         default: "[]"
       e2e-skip-blocking:
-        description: "Make the E2E skip-discipline check a hard failure for this app. It reads the RUN's Playwright report — the only place a runtime `test.skip(cond, reason)` is visible — and reports three things: a spec file that executed ZERO tests, a skip deferring to a deploy state CI itself decides ('not deployed', 'deploy drift', 'predates'), and a skip carrying no reason. A skip naming a genuinely absent optional app or external service is allowed. Default false because eight apps carry findings today (measured 2026-08-24: 298/3210 tests skipped fleet-wide, 27 zero-test spec files) and a gate that turns them all red at once is a gate nobody can turn on — same reasoning as check-code-blocking. Flip it per app once that app is worked down; it can then only stay clean."
+        description: "Make the E2E skip-discipline check a hard failure for this app. It reads the RUN's Playwright report — the only place a runtime `test.skip(cond, reason)` is visible — and reports three things: a spec file that executed ZERO tests, a skip deferring to a deploy state CI itself decides ('not deployed', 'deploy drift', 'predates'), and a skip carrying no reason. A skip naming a genuinely absent optional app or external service is allowed. Default false because eight apps carry findings today (measured 2026-08-24: 298/3210 tests skipped fleet-wide, 27 zero-test spec files) and a gate that turns them all red at once is a gate nobody can turn on — same reasoning as check-code-blocking. Flip it per app once that app is worked down; it can then only stay clean. Whether the E2E suite's own failures fail the Quality Report is `e2e-blocking`, a different switch."
         required: false
         type: boolean
         default: false
@@ -486,10 +486,25 @@ on:
         type: boolean
         default: true
       e2e-shards:
-        description: "Split the Playwright suite across this many runners, 1 to 8. OPT-IN, default 1, and 1 runs exactly one job with exactly the command line it always ran. Above 1, the E2E job becomes a matrix of legs, each with its own Nextcloud and its own database, each running `npx playwright test --shard=<i>/<n>`. Every leg exports E2E_SHARD_INDEX and E2E_SHARD_TOTAL so the app's config can size its own globalTimeout (it is per process, so per shard). Before any test runs, each leg lists every shard and FAILS if one test the unsharded suite would run is on no shard. Read the note on the playwright job before opting in: Playwright never shards a project that another project depends on, so a config with project `dependencies` can end up running most of its suite on every leg."
+        description: "Split the Playwright suite across this many runners, 1 to 8. OPT-IN, default 1, and 1 runs exactly one job with exactly the command line it always ran. Above 1, the E2E job becomes a matrix of legs, each with its own Nextcloud and its own database (with `e2e-server: none`, its own config webServer instead), each running `npx playwright test --shard=<i>/<n>`. Every leg exports E2E_SHARD_INDEX and E2E_SHARD_TOTAL so the app's config can size its own globalTimeout (it is per process, so per shard). Before any test runs, each leg lists every shard and FAILS if one test the unsharded suite would run is on no shard. Read the note on the playwright job before opting in: Playwright never shards a project that another project depends on, so a config with project `dependencies` can end up running most of its suite on every leg."
         required: false
         type: number
         default: 1
+      e2e-server:
+        description: "What the Playwright suite runs against. `nextcloud` (default): the E2E job checks out a Nextcloud server, installs it, enables the app and serves it on :8080, exactly as before this input existed. `none`: the job starts NO server — no Nextcloud, no PHP, no database, no app install — and the suite is expected to start its own through the `webServer` in its Playwright config, such as the Vite harness of a component library that has no app to install. Every Nextcloud-only step is skipped, BASE_URL / NEXTCLOUD_URL / the admin credentials are exported empty, the app's frontend is not built (the config's webServer serves what it tests; anything else it needs goes in `e2e-setup-command`), and the test files are counted by Playwright's own `--list` instead of by `*.spec.*` file name. `e2e-shards` works the same in both."
+        required: false
+        type: string
+        default: "nextcloud"
+      e2e-setup-command:
+        description: "Shell command run in the app root after `npm ci` and before the Playwright suite is listed or run, e.g. `npm run build:validators` for a generated file the suite imports. Runs in both `e2e-server` modes. Not to be confused with `playwright-seed-command`, which runs in the Nextcloud server root AFTER the server started, to seed it."
+        required: false
+        type: string
+        default: ""
+      e2e-blocking:
+        description: "Whether a failing Playwright suite fails the Quality Report. Default TRUE, which is how it always worked. Set false while an app's suite is being worked down: the E2E job still runs and still goes red, and its counts and failures still show in the report, but the report's failure gate names it as non-blocking instead of failing on it. Not the same as `e2e-skip-blocking`, which decides whether the skip-discipline CHECK inside the job is a hard failure."
+        required: false
+        type: boolean
+        default: true
       phpunit-shards:
         description: "Split every PHPUnit leg across this many runners, 1 to 8. OPT-IN, default 1, and 1 runs exactly one job per leg with exactly the command line it always ran. Above 1, each leg (PHP x Nextcloud x database) becomes that many jobs named `PHPUnit (..., shard <i> of <n>)`, each running its part of the test files from the configured test suites. The files are dealt out by how long they took in earlier runs, so the shards finish close together, and every shard runs its fast files first and its known slow files last. The coverage leg's shards are merged, and the coverage guard runs on the merge, in the `PHPUnit shards` job. The Quality Report waits for every shard and names the shard that failed."
         required: false
@@ -6444,7 +6459,25 @@ jobs:
           --health-retries=5
 
     steps:
+      # ── `e2e-server`: WHAT THE SUITE RUNS AGAINST ───────────────────────────
+      #
+      # `nextcloud` (default) is this job as it always was. `none` skips every
+      # step that sets up or talks to Nextcloud and leaves the server to the
+      # suite's own Playwright `webServer`, such as nextcloud-vue's Vite
+      # harness. The app is still checked out at server/apps/<app-name>, so the
+      # steps both modes share keep one set of paths. Any other value fails
+      # here by name: a typo must not quietly mean `nextcloud`.
+      - name: Check the e2e-server mode
+        env:
+          E2E_SERVER: ${{ inputs.e2e-server }}
+        run: |
+          case "$E2E_SERVER" in
+            nextcloud|none) echo "e2e-server: ${E2E_SERVER}" ;;
+            *) echo "::error::e2e-server is '${E2E_SERVER}'. It must be 'nextcloud' or 'none'."; exit 1 ;;
+          esac
+
       - name: Checkout Nextcloud server
+        if: ${{ inputs.e2e-server != 'none' }}
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -6459,6 +6492,7 @@ jobs:
           path: server
 
       - name: Checkout server submodules
+        if: ${{ inputs.e2e-server != 'none' }}
         run: |
           cd server
           git submodule update --init 3rdparty
@@ -6470,6 +6504,7 @@ jobs:
           path: server/apps/${{ inputs.app-name }}
 
       - name: Setup PHP
+        if: ${{ inputs.e2e-server != 'none' }}
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ inputs.php-version }}
@@ -6514,7 +6549,7 @@ jobs:
           tools: composer:v2
 
       - name: Checkout additional apps
-        if: ${{ inputs.additional-apps != '[]' || inputs.e2e-additional-apps != '[]' }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.additional-apps != '[]' || inputs.e2e-additional-apps != '[]') }}
         run: |
           # Browser job: `additional-apps` PLUS `e2e-additional-apps`. The
           # second list exists because this job pins a single server ref, so
@@ -6535,6 +6570,7 @@ jobs:
           done
 
       - name: Install Nextcloud
+        if: ${{ inputs.e2e-server != 'none' }}
         run: |
           cd server
           if [ "${{ inputs.database }}" = "pgsql" ]; then
@@ -6617,6 +6653,7 @@ jobs:
       # Verified, not assumed — a cache that loads but stays inert looks
       # exactly like no cache at all, which is the failure being fixed.
       - name: Configure the Nextcloud cache backend
+        if: ${{ inputs.e2e-server != 'none' }}
         run: |
           cd server
           php -r 'exit(extension_loaded("apcu") && ini_get("apc.enabled") ? 0 : 1);' \
@@ -6644,6 +6681,7 @@ jobs:
       # all. `hashFiles` ignores patterns that match nothing, so those repos key
       # on composer.json and everyone else keys on both.
       - name: Cache Composer downloads
+        if: ${{ inputs.e2e-server != 'none' }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/composer
@@ -6651,6 +6689,7 @@ jobs:
           restore-keys: ${{ runner.os }}-composer-files-
 
       - name: Install and enable app
+        if: ${{ inputs.e2e-server != 'none' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           composer install --no-progress --prefer-dist --optimize-autoloader
@@ -6705,7 +6744,7 @@ jobs:
       # `gh cache list --key sibling-frontends-` and `gh cache delete <id>`.
       - name: Key the additional app frontends
         id: sibling-frontends
-        if: ${{ inputs.additional-apps != '[]' || inputs.e2e-additional-apps != '[]' }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.additional-apps != '[]' || inputs.e2e-additional-apps != '[]') }}
         env:
           ADDITIONAL_APPS: ${{ inputs.additional-apps }}
           E2E_ADDITIONAL_APPS: ${{ inputs.e2e-additional-apps }}
@@ -6773,7 +6812,7 @@ jobs:
         # Restricted to the browser jobs deliberately. The phpunit job also
         # checks out additional apps and has no page to render, so it pays
         # nothing for this.
-        if: ${{ inputs.additional-apps != '[]' || inputs.e2e-additional-apps != '[]' }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.additional-apps != '[]' || inputs.e2e-additional-apps != '[]') }}
         # Bounded for the same reason `Install Playwright` is: a stalled setup
         # step consumes the job's whole cap and produces no verdict at all.
         # A cold `npm ci` plus a production webpack build of the largest app in
@@ -6981,7 +7020,7 @@ jobs:
       # paths, so that case keeps building here.
       - name: Download prebuilt app frontend
         id: prebuilt
-        if: ${{ needs.frontend-build.outputs.built == 'true' && inputs.frontend-path == '.' }}
+        if: ${{ inputs.e2e-server != 'none' && (needs.frontend-build.outputs.built == 'true' && inputs.frontend-path == '.') }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -7027,7 +7066,7 @@ jobs:
         # the restore step verified it. Any other outcome falls through to here
         # and builds, which is byte-for-byte the behaviour that predates the
         # artifact hand-off.
-        if: ${{ steps.restore.outputs.restored != 'true' }}
+        if: ${{ inputs.e2e-server != 'none' && (steps.restore.outputs.restored != 'true') }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           if [ -f "package.json" ] && node -e "process.exit(require('./package.json').scripts && require('./package.json').scripts.build ? 0 : 1)" 2>/dev/null; then
@@ -7037,13 +7076,50 @@ jobs:
             echo "No 'build' script in package.json; skipping frontend build."
           fi
 
+      # `e2e-setup-command`: whatever the suite needs on disk that `npm ci` does
+      # not produce, in either `e2e-server` mode. Passed as data, not spliced
+      # into the script, for the reasons given on `Seed test data` below.
+      - name: Run the E2E setup command
+        if: ${{ inputs.e2e-setup-command != '' }}
+        env:
+          SETUP_COMMAND: ${{ inputs.e2e-setup-command }}
+        run: |
+          cd server/apps/${{ inputs.app-name }}
+          printf 'Running E2E setup command: %s\n' "$SETUP_COMMAND"
+          eval "$SETUP_COMMAND"
+
+      # Also resolves the Playwright config ONCE, for the partition and test
+      # steps below. The first two candidates are the lookup those steps always
+      # made, so every config that resolved before resolves to the same file;
+      # the root `.js`/`.mjs` names only answer where that lookup found nothing.
       - name: Validate Playwright tests exist
         run: |
           cd server/apps/${{ inputs.app-name }}
           TEST_PATH="${{ inputs.playwright-test-path }}"
+          CONFIG="${TEST_PATH}/playwright.config.ts"
+          if [ ! -f "$CONFIG" ]; then
+            for candidate in playwright.config.ts playwright.config.js playwright.config.mjs; do
+              if [ -f "$candidate" ]; then CONFIG="$candidate"; break; fi
+            done
+          fi
+          echo "E2E_PLAYWRIGHT_CONFIG=${CONFIG}" >> "$GITHUB_ENV"
           if [ ! -d "$TEST_PATH" ]; then
             echo "::error::Playwright is enabled but test directory '$TEST_PATH' does not exist."
             exit 1
+          fi
+          if [ "${{ inputs.e2e-server }}" = "none" ]; then
+            # A standalone suite names its own files through the config's
+            # `testMatch`, so ask Playwright what it would run instead of
+            # guessing at file names.
+            LISTING=$(npx playwright test --config="$CONFIG" --list)
+            TESTS=$(printf '%s\n' "$LISTING" | sed -n 's/^Total: \([0-9]*\) test.*/\1/p')
+            if [ -z "$TESTS" ] || [ "$TESTS" -eq 0 ]; then
+              printf '%s\n' "$LISTING" | tail -20
+              echo "::error::Playwright lists no tests for '$CONFIG'."
+              exit 1
+            fi
+            echo "Playwright lists $TESTS test(s) for $CONFIG."
+            exit 0
           fi
           TESTS=$(find "$TEST_PATH" -name "*.spec.ts" -o -name "*.spec.js" 2>/dev/null | wc -l)
           if [ "$TESTS" -eq 0 ]; then
@@ -7076,13 +7152,14 @@ jobs:
         env:
           SHARDS_INPUT: ${{ inputs.e2e-shards }}
           E2E_SHARD_INDEX: ${{ matrix.shard }}
-          BASE_URL: http://localhost:8080
-          NEXTCLOUD_URL: http://localhost:8080
-          NC_BASE_URL: http://localhost:8080
-          ADMIN_USER: admin
-          ADMIN_PASSWORD: admin
-          NC_ADMIN_USER: admin
-          NC_ADMIN_PASS: admin
+          # Empty with `e2e-server: none`, as on `Run Playwright tests` below.
+          BASE_URL: ${{ inputs.e2e-server != 'none' && 'http://localhost:8080' || '' }}
+          NEXTCLOUD_URL: ${{ inputs.e2e-server != 'none' && 'http://localhost:8080' || '' }}
+          NC_BASE_URL: ${{ inputs.e2e-server != 'none' && 'http://localhost:8080' || '' }}
+          ADMIN_USER: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
+          ADMIN_PASSWORD: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
+          NC_ADMIN_USER: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
+          NC_ADMIN_PASS: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
         run: |
           set -euo pipefail
           if ! printf '%s' "$SHARDS_INPUT" | grep -Eq '^[1-8]$'; then
@@ -7091,11 +7168,8 @@ jobs:
           fi
           export E2E_SHARD_TOTAL="$SHARDS_INPUT"
           cd server/apps/${{ inputs.app-name }}
-          CONFIG="${{ inputs.playwright-test-path }}/playwright.config.ts"
-          if [ ! -f "$CONFIG" ] && [ -f "playwright.config.ts" ]; then
-            CONFIG="playwright.config.ts"
-          fi
-          export CONFIG
+          # Resolved by `Validate Playwright tests exist`.
+          export CONFIG="$E2E_PLAYWRIGHT_CONFIG"
           python3 - <<'SHARD_PARTITION_PY'
           import collections, json, os, subprocess, sys, tempfile
 
@@ -7184,6 +7258,7 @@ jobs:
           SHARD_PARTITION_PY
 
       - name: Start PHP built-in server
+        if: ${{ inputs.e2e-server != 'none' }}
         # Started AFTER the slow setup phases (npm ci, playwright install,
         # frontend build) so the server is not idle for minutes — that's
         # what was causing the orphaned `php -S` process to disappear by
@@ -7423,7 +7498,7 @@ jobs:
           echo "PHP built-in server alive (pid=${PHP_PID})."
 
       - name: Seed test data
-        if: inputs.playwright-seed-command != ''
+        if: ${{ inputs.e2e-server != 'none' && (inputs.playwright-seed-command != '') }}
         # The seed command needs to know WHICH instance to seed and with what
         # credentials, exactly like the test step below — a seed script is
         # usually driving the app's own admin API. This step declared no `env:`
@@ -7488,10 +7563,8 @@ jobs:
       - name: Run Playwright tests
         run: |
           cd server/apps/${{ inputs.app-name }}
-          CONFIG="${{ inputs.playwright-test-path }}/playwright.config.ts"
-          if [ ! -f "$CONFIG" ] && [ -f "playwright.config.ts" ]; then
-            CONFIG="playwright.config.ts"
-          fi
+          # Resolved by `Validate Playwright tests exist`.
+          CONFIG="$E2E_PLAYWRIGHT_CONFIG"
           # Empty unless `e2e-shards` is above 1, so one leg runs the exact
           # command line this step always ran.
           SHARD_ARGS=()
@@ -7514,14 +7587,18 @@ jobs:
         # see tests/e2e/base-url.ts in openregister/doriath/shillinq for the
         # pattern that throws instead. This just stops CI from silently
         # depending on it.)
+        #
+        # With `e2e-server: none` there is nothing on :8080, so every one of
+        # them is exported EMPTY: a standalone suite that reads one by mistake
+        # gets its own fallback, not a URL that points at nothing.
         env:
-          BASE_URL: http://localhost:8080
-          NEXTCLOUD_URL: http://localhost:8080
-          NC_BASE_URL: http://localhost:8080
-          ADMIN_USER: admin
-          ADMIN_PASSWORD: admin
-          NC_ADMIN_USER: admin
-          NC_ADMIN_PASS: admin
+          BASE_URL: ${{ inputs.e2e-server != 'none' && 'http://localhost:8080' || '' }}
+          NEXTCLOUD_URL: ${{ inputs.e2e-server != 'none' && 'http://localhost:8080' || '' }}
+          NC_BASE_URL: ${{ inputs.e2e-server != 'none' && 'http://localhost:8080' || '' }}
+          ADMIN_USER: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
+          ADMIN_PASSWORD: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
+          NC_ADMIN_USER: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
+          NC_ADMIN_PASS: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
           COLLECT_COVERAGE: ${{ inputs.enable-playwright-coverage }}
           # The page budget (hydra ADR-124), read by
           # @conduction/nextcloud-vue/testing/performance: the real 300 ms on
@@ -7549,7 +7626,7 @@ jobs:
       # the expected JSON is "unexpected", never read as "off". No self-test in
       # this repository covers this step.
       - name: Report the server's OPcache
-        if: ${{ !cancelled() }}
+        if: ${{ inputs.e2e-server != 'none' && (!cancelled()) }}
         continue-on-error: true
         run: |
           set -uo pipefail
@@ -7612,7 +7689,7 @@ jobs:
       # capped, because the raw file is mostly cron noise and an artifact nobody
       # opens is the same as no artifact.
       - name: Capture the server log when the suite failed
-        if: ${{ failure() }}
+        if: ${{ inputs.e2e-server != 'none' && (failure()) }}
         continue-on-error: true
         run: |
           set -uo pipefail
@@ -7668,7 +7745,7 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the server log
-        if: ${{ failure() }}
+        if: ${{ inputs.e2e-server != 'none' && (failure()) }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -7707,7 +7784,7 @@ jobs:
       # so every shard would produce the same report, and two legs uploading
       # the one `axe-report` artifact the gates job reads would collide.
       - name: Checkout the axe runner
-        if: ${{ inputs.enable-axe && matrix.shard == 1 && !cancelled() }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.enable-axe && matrix.shard == 1 && !cancelled()) }}
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -7722,7 +7799,7 @@ jobs:
       # then as "the axe report never arrived", which points the reader at
       # Playwright — the one place the fault is not.
       - name: Assert the axe runner exists at the pinned ref
-        if: ${{ inputs.enable-axe && matrix.shard == 1 && !cancelled() }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.enable-axe && matrix.shard == 1 && !cancelled()) }}
         env:
           GATES_REF: ${{ inputs.hydra-gates-ref }}
         run: |
@@ -7735,7 +7812,7 @@ jobs:
           echo "axe runner present at ref ${GATES_REF}."
 
       - name: Install axe-core
-        if: ${{ inputs.enable-axe && matrix.shard == 1 && !cancelled() }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.enable-axe && matrix.shard == 1 && !cancelled()) }}
         run: |
           set -euo pipefail
           cd server/apps/${{ inputs.app-name }}
@@ -7784,7 +7861,7 @@ jobs:
 
       - name: Run axe-core against the app routes
         id: axe
-        if: ${{ inputs.enable-axe && matrix.shard == 1 && !cancelled() }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.enable-axe && matrix.shard == 1 && !cancelled()) }}
         env:
           AXE_BASE_URL: http://localhost:8080
           AXE_USER: admin
@@ -7848,7 +7925,7 @@ jobs:
         # Only when the runner succeeded. A failed runner has deliberately left
         # no file, and `if-no-files-found: error` keeps that honest rather than
         # publishing an empty artifact the gates job would then try to read.
-        if: ${{ inputs.enable-axe && matrix.shard == 1 && !cancelled() && steps.axe.outcome == 'success' }}
+        if: ${{ inputs.e2e-server != 'none' && (inputs.enable-axe && matrix.shard == 1 && !cancelled() && steps.axe.outcome == 'success') }}
         uses: actions/upload-artifact@v4
         with:
           name: axe-report
@@ -8384,7 +8461,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Show Nextcloud log on failure
-        if: failure()
+        if: ${{ inputs.e2e-server != 'none' && (failure()) }}
         run: |
           echo "=== Last 50 lines of Nextcloud log ==="
           tail -50 server/data/nextcloud.log 2>/dev/null | python3 -m json.tool --no-ensure-ascii 2>/dev/null || tail -50 server/data/nextcloud.log 2>/dev/null || echo "No log found"
@@ -11096,11 +11173,26 @@ jobs:
       # Makes "quality / Quality Report" a usable required check: without
       # this the job always succeeded (if: always() + report-only steps),
       # so requiring it in branch protection would gate nothing.
+      #
+      # `e2e-blocking: false` takes the Playwright job out of this gate and
+      # nothing else: the job still goes red and the report still shows its
+      # failures, and the gate says by name that it did not count them.
       - name: Gate — fail when any upstream job failed
         if: ${{ always() && contains(needs.*.result, 'failure') }}
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          E2E_BLOCKING: ${{ inputs.e2e-blocking }}
         run: |
-          echo "::error::One or more quality jobs failed — see the report above."
-          exit 1
+          set -euo pipefail
+          FAILED=$(printf '%s' "$NEEDS_JSON" | jq -r 'to_entries[] | select(.value.result == "failure") | .key')
+          if [ "$E2E_BLOCKING" != "true" ] && printf '%s\n' "$FAILED" | grep -qx playwright; then
+            echo "::warning::The Playwright suite failed and does not block this report (e2e-blocking: false). Its failures are in the report above."
+            FAILED=$(printf '%s\n' "$FAILED" | grep -vx playwright || true)
+          fi
+          if [ -n "$FAILED" ]; then
+            echo "::error::One or more quality jobs failed — see the report above. Failed: $(printf '%s' "$FAILED" | tr '\n' ' ')"
+            exit 1
+          fi
 
       # ══ Gate 2 — an ENABLED test job that never ran (#194) ═════════════════
       #
