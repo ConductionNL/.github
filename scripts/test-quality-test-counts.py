@@ -127,6 +127,18 @@ MUTATIONS = [
      "playwright-agrees-with-gate", "the copied parser drifts from check_e2e_skips.py on what executed"),
     ("compute", "if missing:", "if False:",
      "cell-null-leg", "a leg recorded without counts is dropped from the cell"),
+    ("playwright", 'os.environ.get("SUITE_OUTCOME") == "failure" and ', "",
+     "playwright-nonblocking-green", "a passing suite recorded as failed whenever e2e-blocking is false"),
+    ("playwright", ' and os.environ.get("E2E_BLOCKING") == "false"', "",
+     "playwright-blocking-failure", "a blocking failure also recorded as a non-blocking one"),
+    ("playwright", '    if nonblocking:\n        counts["suite_failed"] = True\n    with open(', "    with open(",
+     "playwright-nonblocking-no-report", "a failed suite without a report not recorded"),
+    ("compute", 'if suite == "playwright" and suite_failed():', "if False:",
+     "cell-playwright-nonblocking", "a failed non-blocking suite shown as a green one"),
+    ("compute", '.get("suite_failed") is True:', '.get("suite_failed") is not False:',
+     "cell-playwright-green", "a shard without a suite_failed mark read as failed"),
+    ("compute", 'if os.environ.get("PLAYWRIGHT_RESULT") == "success":', "if True:",
+     "cell-playwright-nonblocking-red-job", "a red job's row says its failed suite does not block"),
     ("phpunit", 'total -= len(json.loads(os.environ.get("EXTRA_LEGS") or "[]"))', "pass",
      "phpunit-extra-database-legs", "install-only database legs counted as legs that owe a count"),
     ("legs", 'os.environ.get("INSTALL_MATRIX", "")', 'os.environ.get("TEST_MATRIX", "")',
@@ -241,7 +253,8 @@ def report_html(mutate=None, blob_text: str | None = None) -> str:
     return BLOB.sub(lambda m: m.group(1) + base64.b64encode(buf.getvalue()).decode(), html)
 
 
-def playwright(r: Runner, name: str, html: str | None, shard: str = "1", total: str = "1") -> tuple[int, dict, str]:
+def playwright(r: Runner, name: str, html: str | None, shard: str = "1", total: str = "1",
+               env: dict[str, str] | None = None) -> tuple[int, dict, str]:
     d = r.case_dir(name)
     app = d / "app"
     if html is not None:
@@ -249,7 +262,7 @@ def playwright(r: Runner, name: str, html: str | None, shard: str = "1", total: 
         (app / "playwright-report" / "index.html").write_text(html, encoding="utf-8")
     else:
         app.mkdir()
-    proc = r.run("playwright", d, env={"SHARD": shard, "TOTAL": total, "APP_DIR": str(app)})
+    proc = r.run("playwright", d, env={"SHARD": shard, "TOTAL": total, "APP_DIR": str(app), **(env or {})})
     return proc.returncode, read_counts(d) if proc.returncode == 0 else {}, proc.stdout + proc.stderr
 
 
@@ -432,6 +445,29 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     code, got, log = playwright(r, "playwright-no-report", None)
     check("playwright-no-report", code == 0 and got.get("run", "x") is None, f"want run null, got exit {code} {got}\n{log}")
 
+    # `e2e-blocking: false` makes only the test step non-fatal, so the job is
+    # green and the count file is the one place the failed suite is recorded:
+    # with a report and without one, and only when the step was non-blocking.
+    nonblocking = {"SUITE_OUTCOME": "failure", "E2E_BLOCKING": "false"}
+    code, got, log = playwright(r, "playwright-nonblocking-no-report", None, env=nonblocking)
+    want = {"leg": "shard 1", "run": None, "total": 1, "suite_failed": True}
+    check("playwright-nonblocking-no-report", code == 0 and got == want, f"want {want}, got exit {code} {got}\n{log}")
+
+    code, got, log = playwright(r, "playwright-nonblocking-report", report_html(), env=nonblocking)
+    want = {**playwright_real, "suite_failed": True}
+    check("playwright-nonblocking-report", code == 0 and got == want, f"want {want}, got exit {code} {got}\n{log}")
+    playwright_nonblocking = got
+
+    code, got, log = playwright(r, "playwright-nonblocking-green", report_html(),
+                                env={"SUITE_OUTCOME": "success", "E2E_BLOCKING": "false"})
+    check("playwright-nonblocking-green", code == 0 and got == playwright_real,
+          f"want {playwright_real} (a passing suite is not marked), got exit {code} {got}\n{log}")
+
+    code, got, log = playwright(r, "playwright-blocking-failure", report_html(),
+                                env={"SUITE_OUTCOME": "failure", "E2E_BLOCKING": "true"})
+    check("playwright-blocking-failure", code == 0 and got == playwright_real,
+          f"want {playwright_real} (a blocking failure is the job's own red), got exit {code} {got}\n{log}")
+
     # ── Compute test counts: cell() ────────────────────────────────────────
     leg = lambda name, run, passed, failed=0, skipped=0, total=2, **kw: {  # noqa: E731
         "leg": name, "run": run, "passed": passed, "failed": failed, "skipped": skipped, "total": total, **kw}
@@ -444,6 +480,39 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
             "NEWMAN_COUNTS": "1/2 · 1 skipped",
             "PLAYWRIGHT_COUNTS": "1/2 · 2 skipped · 2 did not run"}
     check("cell-end-to-end", code == 0 and cells == want, f"want {want}, got exit {code} {cells}\n{log}")
+
+    # A green Playwright job whose suite failed under `e2e-blocking: false`
+    # reads as failed and not blocking, with or without counts, and sets the
+    # flag the report row and the census read. A green suite sets nothing.
+    code, cells, log = compute(r, "cell-playwright-nonblocking",
+                               {"playwright-shard-1.json": playwright_nonblocking}, {"playwright": "success"})
+    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    check("cell-playwright-nonblocking",
+          cells.get("PLAYWRIGHT_NONBLOCKING") == "true"
+          and cell.startswith("suite failed, not blocking (`e2e-blocking: false`); 1/2"),
+          f"want the flag and 'suite failed, not blocking …; 1/2 …', got exit {code} {cells}\n{log}")
+
+    code, cells, log = compute(r, "cell-playwright-nonblocking-no-counts",
+                               {"playwright-shard-1.json": {"leg": "shard 1", "run": None, "total": 1, "suite_failed": True}},
+                               {"playwright": "success"})
+    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    check("cell-playwright-nonblocking-no-counts",
+          cells.get("PLAYWRIGHT_NONBLOCKING") == "true" and cell.startswith("suite failed, not blocking"),
+          f"want the flag and 'suite failed, not blocking' without counts, got exit {code} {cells}\n{log}")
+
+    # A job red for another reason (the coverage threshold, skip discipline)
+    # blocks: the cell says the suite failed, but not that it does not block.
+    code, cells, log = compute(r, "cell-playwright-nonblocking-red-job",
+                               {"playwright-shard-1.json": playwright_nonblocking}, {"playwright": "failure"})
+    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    check("cell-playwright-nonblocking-red-job",
+          "PLAYWRIGHT_NONBLOCKING" not in cells and cell.startswith("suite failed; 1/2") and "not blocking" not in cell,
+          f"want 'suite failed; 1/2 …' and no flag, got exit {code} {cells}\n{log}")
+
+    code, cells, log = compute(r, "cell-playwright-green",
+                               {"playwright-shard-1.json": leg("shard 1", 10, 10, total=1)}, {"playwright": "success"})
+    check("cell-playwright-green", "PLAYWRIGHT_NONBLOCKING" not in cells and cells.get("PLAYWRIGHT_COUNTS") == "10/10",
+          f"want '10/10' and no flag, got exit {code} {cells}\n{log}")
 
     code, cells, log = compute(r, "cell-missing-leg", {"phpunit-a.json": leg("PHP 8.3", 412, 412)}, {"phpunit": "failure"})
     cell = cells.get("PHPUNIT_COUNTS", "")
