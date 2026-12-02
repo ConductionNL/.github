@@ -8387,6 +8387,14 @@ jobs:
       # under `e2e-blocking: false`: the test step failed and the job is green.
       # It is written with or without a report, so a suite without the html
       # reporter still reaches the report as failed.
+      #
+      # This record, its upload, its download and `Compute test counts` are
+      # all best-effort (`continue-on-error`), and under `e2e-blocking: false`
+      # they are the only way a failed suite reaches the report. If one link
+      # breaks, the row reads ✅ for a failed suite. Accepted, because the
+      # suite does not block by request either way, and `Name a failed suite
+      # that does not block` still warns on the job. A job output is not the
+      # alternative: with shards, the last leg to finish writes it.
       - name: Record test counts
         id: test-counts-playwright
         if: ${{ !cancelled() }}
@@ -10854,8 +10862,14 @@ jobs:
               for suite in ("phpunit", "newman", "playwright"):
                   value = cell(suite, os.environ.get(f"{suite.upper()}_RESULT", ""))
                   if suite == "playwright" and suite_failed():
-                      value = "suite failed, not blocking (`e2e-blocking: false`)" + (f"; {value}" if value else "")
-                      env.write("PLAYWRIGHT_NONBLOCKING=true\n")
+                      # "Not blocking" only while the job is green. A job red
+                      # for another reason (the coverage threshold, skip
+                      # discipline) does block, and keeps its ❌.
+                      if os.environ.get("PLAYWRIGHT_RESULT") == "success":
+                          value = "suite failed, not blocking (`e2e-blocking: false`)" + (f"; {value}" if value else "")
+                          env.write("PLAYWRIGHT_NONBLOCKING=true\n")
+                      else:
+                          value = "suite failed" + (f"; {value}" if value else "")
                   print(f"{suite}: {value or '(no counts)'}")
                   env.write(f"{suite.upper()}_COUNTS={' '.join(value.split())}\n")
           PYEOF

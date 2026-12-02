@@ -137,6 +137,8 @@ MUTATIONS = [
      "cell-playwright-nonblocking", "a failed non-blocking suite shown as a green one"),
     ("compute", '.get("suite_failed") is True:', '.get("suite_failed") is not False:',
      "cell-playwright-green", "a shard without a suite_failed mark read as failed"),
+    ("compute", 'if os.environ.get("PLAYWRIGHT_RESULT") == "success":', "if True:",
+     "cell-playwright-nonblocking-red-job", "a red job's row says its failed suite does not block"),
     ("phpunit", 'total -= len(json.loads(os.environ.get("EXTRA_LEGS") or "[]"))', "pass",
      "phpunit-extra-database-legs", "install-only database legs counted as legs that owe a count"),
     ("legs", 'os.environ.get("INSTALL_MATRIX", "")', 'os.environ.get("TEST_MATRIX", "")',
@@ -497,6 +499,15 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     check("cell-playwright-nonblocking-no-counts",
           cells.get("PLAYWRIGHT_NONBLOCKING") == "true" and cell.startswith("suite failed, not blocking"),
           f"want the flag and 'suite failed, not blocking' without counts, got exit {code} {cells}\n{log}")
+
+    # A job red for another reason (the coverage threshold, skip discipline)
+    # blocks: the cell says the suite failed, but not that it does not block.
+    code, cells, log = compute(r, "cell-playwright-nonblocking-red-job",
+                               {"playwright-shard-1.json": playwright_nonblocking}, {"playwright": "failure"})
+    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    check("cell-playwright-nonblocking-red-job",
+          "PLAYWRIGHT_NONBLOCKING" not in cells and cell.startswith("suite failed; 1/2") and "not blocking" not in cell,
+          f"want 'suite failed; 1/2 …' and no flag, got exit {code} {cells}\n{log}")
 
     code, cells, log = compute(r, "cell-playwright-green",
                                {"playwright-shard-1.json": leg("shard 1", 10, 10, total=1)}, {"playwright": "success"})
