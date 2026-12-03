@@ -899,6 +899,7 @@ jobs:
         id: bump
         if: inputs.branch-model != 'main' || inputs.release-type != 'unstable'
         env:
+          GH_TOKEN: ${{ github.token }}
           # Used only when GitHub's workflow check on the GITHUB_TOKEN push times out; see the push below.
           BUMP_PUSH_PAT: ${{ secrets.FLEET_DISPATCH_TOKEN }}
         run: |
@@ -999,10 +1000,24 @@ jobs:
             BUMP_SHA=$(git ls-remote origin "refs/heads/$BUMP_BRANCH" | cut -f1)
             echo "::notice::$BUMP_BRANCH already exists at ${BUMP_SHA} — reusing it."
           else
-            # A GITHUB_TOKEN push is vetted for workflow-file changes; in a repo
-            # with thousands of refs that vetting can time out and GitHub refuses
-            # the push. The bump touches only info.xml and openapi.json, so on
-            # exactly that refusal push once more with the org PAT.
+            # GitHub vets a push for workflow-file changes. A new branch is
+            # compared with the default branch, and in a repo whose default
+            # branch is far behind that check times out and the push is
+            # refused. Creating the branch first at the already-pushed parent
+            # leaves only the bump commit (info.xml, openapi.json) to vet.
+            CREATED_REF=false
+            if gh api -X POST "repos/${{ github.repository }}/git/refs" \
+                -f ref="refs/heads/$BUMP_BRANCH" -f sha="$(git rev-parse HEAD^)" >/dev/null; then
+              CREATED_REF=true
+            else
+              echo "::warning::Could not create $BUMP_BRANCH through the API; pushing it as a new branch."
+            fi
+            # A branch left at the parent would be reused by a rerun as if it held the bump.
+            drop_created_ref() {
+              if [ "$CREATED_REF" = true ]; then
+                gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$BUMP_BRANCH" >/dev/null || true
+              fi
+            }
             if ! PUSH_ERR=$(git push origin "HEAD:refs/heads/$BUMP_BRANCH" 2>&1); then
               echo "$PUSH_ERR"
               if grep -q 'workflows` scope may be required' <<<"$PUSH_ERR" && [ -n "${BUMP_PUSH_PAT}" ]; then
@@ -1010,8 +1025,10 @@ jobs:
                 # An empty extraheader drops actions/checkout's GITHUB_TOKEN header,
                 # so the PAT in the URL is the credential actually sent.
                 git -c http.https://github.com/.extraheader= \
-                  push "https://x-access-token:${BUMP_PUSH_PAT}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/$BUMP_BRANCH"
+                  push "https://x-access-token:${BUMP_PUSH_PAT}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/$BUMP_BRANCH" \
+                  || { drop_created_ref; exit 1; }
               else
+                drop_created_ref
                 exit 1
               fi
             fi
