@@ -790,46 +790,31 @@ jobs:
       # median. Waiting your turn does not make your checkout current. The run
       # that goes first is precisely the stale one.
       #
-      # So read the remote tip and stop if the branch has moved. This sits
+      # So read the remote tip before anything leaves the runner. This sits
       # immediately before `Commit the version bump`, the first step with any
-      # effect outside the runner, so stopping here leaves no release branch,
-      # no pull request, no tag, no package and no App Store entry behind.
+      # effect outside the runner.
       #
       # Three outcomes, deliberately different:
       #
       #   unchanged  proceed.
-      #   advanced   the tip is a descendant of our sha. Fail, naming the run
-      #              that supersedes this one. It is a real failure to publish
-      #              here, and skipping quietly would be a release that nobody
-      #              can tell from one that never needed to happen.
-      #   diverged   the branch was rewritten under us. Fail, harder.
+      #   advanced   the tip is a descendant of our sha. Proceed and publish
+      #              the commit that was built, but leave the pull requests
+      #              merged after it out of the release notes; the next run
+      #              releases them. Standing down here meant that on a busy
+      #              branch no release ever published (dossiq, 3 Dec 2026:
+      #              four runs in a row).
+      #   diverged   the branch was rewritten under us. Fail.
       #
       # This step only READS. `git ls-remote` and a fetch into FETCH_HEAD: no
       # push, no force-push, no local or remote branch moved. The version bump
       # keeps going to its own `release/v<version>` branch and reaching the
       # integration branch through a pull request, exactly as before.
-      - name: Refuse to release from a superseded checkout
+      - name: Refuse to release from a rewritten checkout
+        id: freshness
         env:
-          GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-
-          # Never silence the call a conclusion is drawn from: a rate-limited
-          # `gh` that is read as "no successor run" would turn this guard into
-          # a random release failure. One retry, then an explicit error.
-          api_get() {
-            local path="$1" jq_expr="$2" out=""
-            for attempt in 1 2; do
-              if out="$(gh api "${path}" --jq "${jq_expr}")"; then
-                printf '%s' "${out}"
-                return 0
-              fi
-              echo "GitHub API call failed (attempt ${attempt}): ${path}" >&2
-              if [ "${attempt}" = "1" ]; then sleep 5; fi
-            done
-            return 1
-          }
 
           TRIGGER_SHA="${GITHUB_SHA}"
           REMOTE_TIP="$(git ls-remote origin "refs/heads/${REF_NAME}" | cut -f1)"
@@ -844,6 +829,7 @@ jobs:
 
           if [ "${REMOTE_TIP}" = "${TRIGGER_SHA}" ]; then
             echo "The checkout is current: ${REF_NAME} is still at ${TRIGGER_SHA}."
+            echo "later_prs=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -857,43 +843,22 @@ jobs:
           fi
 
           BEHIND="$(git rev-list --count "${TRIGGER_SHA}..${NEW_TIP}")"
+          # Pull requests merged after the built commit, read from the
+          # "(#123)" in squash titles and "Merge pull request #123" subjects.
+          LATER_PRS="$(git log --format=%s "${TRIGGER_SHA}..${NEW_TIP}" \
+            | grep -oE '\(#[0-9]+\)( \[skip ci\])?$|^Merge pull request #[0-9]+' | grep -oE '#[0-9]+' | tr -d '#' | sort -un | tr '\n' ' ' || true)"
+          echo "later_prs=${LATER_PRS}" >> "$GITHUB_OUTPUT"
 
-          # Is a run of THIS workflow already covering the new tip? Ask by
-          # workflow id, not by name: inside a called workflow GITHUB_RUN_ID is
-          # the CALLER's run, so its workflow_id is this repository's own
-          # release workflow whatever that file is called here.
-          if ! WORKFLOW_ID="$(api_get "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" '.workflow_id')"; then
-            echo "::error::${REF_NAME} advanced to ${NEW_TIP} while this run was building, and the API would not say whether a newer release run exists. Refusing to publish a release that is already ${BEHIND} commit(s) behind the branch."
-            exit 1
-          fi
-
-          if ! SUCCESSORS="$(api_get "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?head_sha=${NEW_TIP}&per_page=1" '.total_count')"; then
-            SUCCESSORS="unknown"
-          fi
-
-          echo "::error::This release run is superseded and will not publish."
-          echo "::error::${REF_NAME} was at ${TRIGGER_SHA} when this run was triggered and is now at ${NEW_TIP}, ${BEHIND} commit(s) ahead."
-          echo "::error::Tagging here would publish a package that does not contain those commits, while the release notes list them."
-
-          if [[ "${SUCCESSORS}" =~ ^[0-9]+$ ]] && [ "${SUCCESSORS}" -gt 0 ]; then
-            echo "::error::${SUCCESSORS} run(s) of this workflow already exist for ${NEW_TIP} and will publish a superset of this one. NO ACTION IS NEEDED: this failure is the guard working, not a defect in the change that triggered it."
-          else
-            echo "::error::NO run of this workflow exists for ${NEW_TIP}, so nothing else is going to publish it. Re-run this workflow against ${REF_NAME} once the branch settles, or the fleet stays on the previous version."
-          fi
-
+          echo "::warning::${REF_NAME} moved ${BEHIND} commit(s) past ${TRIGGER_SHA} while this run was building. Publishing ${TRIGGER_SHA} as built; the release notes leave out pull request(s) ${LATER_PRS:-none found} and the next run releases them."
           {
-            echo "### Release stood down: superseded checkout"
+            echo "### Released what was built"
             echo
             echo "| | commit |"
             echo "|---|---|"
-            echo "| triggered at | \`${TRIGGER_SHA}\` |"
+            echo "| built | \`${TRIGGER_SHA}\` |"
             echo "| \`${REF_NAME}\` now | \`${NEW_TIP}\` (${BEHIND} ahead) |"
-            echo "| successor runs | ${SUCCESSORS:-unknown} |"
-            echo
-            echo "Nothing was tagged, pushed or published."
+            echo "| left out of the notes | ${LATER_PRS:-none found} |"
           } >> "${GITHUB_STEP_SUMMARY}"
-
-          exit 1
 
       - name: Commit the version bump
         id: bump
@@ -1787,10 +1752,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TYPE: ${{ inputs.release-type }}
           TARGET_SHA: ${{ steps.bump.outputs.bump_sha || github.sha }}
+          LATER_PRS: ${{ steps.freshness.outputs.later_prs }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess
+          import json, os, re, subprocess
 
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = "v" + os.environ["NEW_VERSION"]
@@ -1835,6 +1801,12 @@ jobs:
           if previous:
               args += ["-f", "previous_tag_name=" + previous]
           body = json.loads(gh(*args))["body"]
+          # Pull requests merged after the built commit are not in this package.
+          later = set(os.environ.get("LATER_PRS", "").split())
+          if later:
+              pr_ref = re.compile(r"/pull/(\d+)\b")
+              body = "\n".join(l for l in body.split("\n")
+                               if not any(n in later for n in pr_ref.findall(l)))
           print("Release notes for %s: base %s, %d characters" % (tag, previous or "(GitHub's choice)", len(body)))
 
           if len(body) > limit:
