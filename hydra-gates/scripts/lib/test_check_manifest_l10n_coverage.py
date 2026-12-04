@@ -211,6 +211,28 @@ for text in ("275px", "Open cases", "Case title", "Next step", "Phone number", "
     check(f"'{text}' is still reported", f"FAIL no nl.json key: {text}\n" in out + "\n", out)
 check("real copy under those keys fails the gate", rc == 1, f"rc={rc}")
 
+# An app that splits its catalogue keeps the full one in l10n/source/nl.json and
+# generates l10n/nl.json as the server's slice; the gate reads the source.
+SPLIT = {"menu": [{"id": "cases", "label": "Cases"}], "pages": []}
+with tempfile.TemporaryDirectory() as root:
+    os.makedirs(os.path.join(root, "src"))
+    os.makedirs(os.path.join(root, "l10n", "source"))
+    with open(os.path.join(root, "src", "manifest.json"), "w") as fh:
+        json.dump(SPLIT, fh)
+    with open(os.path.join(root, "l10n", "nl.json"), "w") as fh:
+        json.dump({"translations": {}}, fh)
+    with open(os.path.join(root, "l10n", "source", "nl.json"), "w") as fh:
+        json.dump({"translations": {"Cases": "Zaken"}}, fh)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = main(["check", root])
+    check("a split catalogue is read from l10n/source/nl.json", rc == 0, out.getvalue())
+    os.remove(os.path.join(root, "l10n", "source", "nl.json"))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = main(["check", root])
+    check("without the source, l10n/nl.json is read", rc == 1 and "FAIL no nl.json key: Cases" in out.getvalue(), out.getvalue())
+
 if _FAILED:
     print(f"\n{len(_FAILED)} assertion(s) failed")
     sys.exit(1)
