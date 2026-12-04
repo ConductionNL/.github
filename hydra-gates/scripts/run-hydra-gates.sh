@@ -12141,7 +12141,7 @@ _mlc_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) manifest string.*/\1/p' "${_ml
 case "${_mlc_checked}" in ''|*[!0-9]*) _mlc_checked=0 ;; esac
 
 if [ "${_mlc_rc}" -eq 4 ] || { [ "${_mlc_rc}" -eq 0 ] && [ "${_mlc_checked}" -eq 0 ]; }; then
-    _skip_empty_scope 102 "manifest-l10n-coverage" "user-visible manifest string checkable against a Dutch catalogue (src/manifest.json or src/manifest.d/*.json plus l10n/nl.json)"
+    _skip_empty_scope 102 "manifest-l10n-coverage" "user-visible manifest string checkable against a Dutch catalogue (src/manifest.json or src/manifest.d/*.json plus l10n/source/nl.json or l10n/nl.json)"
 elif [ "${_mlc_rc}" -eq 0 ]; then
     _pass 102 "manifest-l10n-coverage"
 elif ! _helper_finished "${_mlc_log}" '^checked [0-9]+ manifest string'; then
@@ -12151,7 +12151,7 @@ elif ! _helper_finished "${_mlc_log}" '^checked [0-9]+ manifest string'; then
 else
     _mlc_n=$(grep -cE '^FAIL ' "${_mlc_log}" 2>/dev/null || true)
     case "${_mlc_n}" in ''|*[!0-9]*) _mlc_n=1 ;; esac
-    _fail 102 "manifest-l10n-coverage" "${_mlc_n} manifest string(s) have no l10n/nl.json key and will render English to a Dutch user - see ${_mlc_log}"
+    _fail 102 "manifest-l10n-coverage" "${_mlc_n} manifest string(s) have no Dutch catalogue key (l10n/source/nl.json, else l10n/nl.json) and will render English to a Dutch user - see ${_mlc_log}"
 fi
 
 # ---------------------------------------------------------------------------
