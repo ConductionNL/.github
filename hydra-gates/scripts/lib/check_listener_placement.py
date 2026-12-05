@@ -283,11 +283,27 @@ def _short(class_name: str) -> str:
 
 
 def appinfo_files(repo: Path) -> list[Path]:
-    """Every file that can carry an event-listener registration."""
+    """Every file that can carry an event-listener registration.
+
+    lib/AppInfo, plus any other file under lib/ that is handed the
+    IRegistrationContext and registers on it: apps split their register() into
+    registrar classes, and a gate that read only lib/AppInfo checked nothing
+    there and still printed a clean summary.
+    """
     base = repo / 'lib' / 'AppInfo'
     if not base.is_dir():
         return []
-    return sorted(p for p in base.rglob('*.php'))
+    files = set(base.rglob('*.php'))
+    for path in (repo / 'lib').rglob('*.php'):
+        if path in files:
+            continue
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        if 'IRegistrationContext' in text and 'registerEventListener' in text:
+            files.add(path)
+    return sorted(files)
 
 
 def parse_registrations(path: Path) -> list[dict]:

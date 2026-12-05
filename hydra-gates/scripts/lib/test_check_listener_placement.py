@@ -347,6 +347,56 @@ class AnalyseListenerTest(unittest.TestCase):
         self.assertEqual([h['status'] for h in info['handlers']], ['ok'])
 
 
+class RegistrarFilesTest(unittest.TestCase):
+    """Registrations outside lib/AppInfo are read too.
+
+    openregister split its register() into registrar classes under
+    lib/Listener that are handed the IRegistrationContext. Reading only
+    lib/AppInfo, the gate checked 0 of its 58 post-event registrations and
+    still printed a clean summary.
+    """
+
+    REGISTRAR = (
+        '<?php\n'
+        'use OCP\\AppFramework\\Bootstrap\\IRegistrationContext;\n'
+        'final class CoreListenerRegistrar {\n'
+        '    public static function core(IRegistrationContext $context): void {\n'
+        '        $context->registerEventListener(ObjectCreatedEvent::class, FooListener::class);\n'
+        '    }\n'
+        '}\n'
+    )
+
+    def test_a_registrar_handed_the_context_is_a_registration_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, 'lib/AppInfo/Application.php', '<?php\n')
+            registrar = _write(root, 'lib/Listener/CoreListenerRegistrar.php', self.REGISTRAR)
+            # Names the call in prose but is never handed the context.
+            _write(root, 'lib/Service/Docs.php', '<?php\n// see registerEventListener\n')
+            files = clp.appinfo_files(root)
+            self.assertIn(registrar, files)
+            self.assertNotIn(root / 'lib/Service/Docs.php', files)
+
+    def test_an_unjustified_listener_registered_in_a_registrar_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, 'lib/AppInfo/Application.php', '<?php\n')
+            _write(root, 'lib/Listener/CoreListenerRegistrar.php', self.REGISTRAR)
+            _write(root, 'lib/Listener/FooListener.php',
+                   '<?php\n'
+                   'class FooListener {\n'
+                   '    public function handle(Event $event): void {\n'
+                   '        $this->clientService->newClient()->get($url);\n'
+                   '    }\n'
+                   '}\n')
+            argv = sys.argv
+            sys.argv = ['check_listener_placement.py', str(root), '--all']
+            try:
+                self.assertEqual(clp.main(), 1)
+            finally:
+                sys.argv = argv
+
+
 class EndToEndTest(unittest.TestCase):
     """The gate's own verdict, exercised through main()."""
 
