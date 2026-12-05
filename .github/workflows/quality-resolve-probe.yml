@@ -229,6 +229,16 @@ jobs:
       - name: "Assert the partition step refuses a lost test"
         run: python3 scripts/test-e2e-shard-partition.py .github/workflows/quality.yml
 
+      # `wcag-audit-command` runs an app's own WCAG audit on release builds and
+      # uploads its report even when the audit fails. The guards are read from
+      # quality.yml and evaluated per case. Positive control first: without
+      # `!cancelled()` on the upload, the red-audit case must fail.
+      - name: "Positive control, the WCAG report upload must survive a red audit"
+        run: python3 scripts/test-wcag-audit-step.py --positive-control .github/workflows/quality.yml
+
+      - name: "Assert the WCAG audit runs on release builds only"
+        run: python3 scripts/test-wcag-audit-step.py .github/workflows/quality.yml
+
   phpunit-shard-plan:
     name: "A sharded PHPUnit run cannot lose a test file"
     runs-on: ubuntu-latest
