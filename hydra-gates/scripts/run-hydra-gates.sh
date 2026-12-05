@@ -5579,6 +5579,38 @@ fi
 if [ -d src ] && _parity_probe src/ '\b(registerIntegration|integrations\.register)[[:space:]]*\('; then
     _parity_has_js=1
 fi
+# PRESENCE PRECONDITION (hydra ADR-139, Decision 12). A leaf whose descriptor
+# declares a render surface needs its providing app to build a `leaves` webpack
+# entry (js/<app>-leaves.js): that bundle is what OpenRegister's
+# LeafScriptListener loads on consuming pages, and an app without one is skipped
+# without a word. Both halves of the leaf can be present and agree, so the
+# parity wrapper stays green while the surface renders nothing. The findings
+# print on every run; they turn a parity PASS into a WARNING, never a FAIL,
+# until a repo sets HYDRA_GATE_LEAF_BUNDLE_ENTRY_BLOCKING=1. A parity FAIL or
+# SKIPPED stays what it is, with these lines printed above it. They are
+# indented so that no reader takes them for the gate's verdict line.
+_leafb_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-leaf-bundle-entry.log
+: > "${_leafb_log}"
+_leafb_n=0
+if [ -f "${SCRIPT_DIR}/lib/check_leaf_bundle_entry.py" ] && command -v python3 > /dev/null 2>&1; then
+    set +e
+    python3 "${SCRIPT_DIR}/lib/check_leaf_bundle_entry.py" . > "${_leafb_log}" 2>&1
+    _leafb_rc=$?
+    set +e
+    case "${_leafb_rc}" in
+        0) grep -E '^\[gate-24\] leaf-bundle-entry: checked' "${_leafb_log}" | sed 's/^/  /' ;;
+        1)
+            grep -E '^  [^ ]' "${_leafb_log}" 2>/dev/null
+            grep -E '^\[gate-24\] leaf-bundle-entry: checked' "${_leafb_log}" | sed 's/^/  /'
+            _leafb_n=$(sed -n 's/^\[gate-24\] leaf-bundle-entry: checked [0-9]* render-surface leaf file(s); \([0-9]*\) finding.*/\1/p' "${_leafb_log}" | tail -1)
+            _leafb_n="${_leafb_n:-0}"
+            ;;
+        4) ;;
+        *) echo "  [gate-24] leaf-bundle-entry: check_leaf_bundle_entry.py exited ${_leafb_rc} without a count, so the leaves-bundle precondition is UNVERIFIED by this run. See ${_leafb_log}." ;;
+    esac
+else
+    echo "  [gate-24] leaf-bundle-entry: check_leaf_bundle_entry.py or python3 is missing, so the leaves-bundle precondition is UNVERIFIED by this run."
+fi
 if [ ! -f scripts/check-integration-parity.sh ]; then
     if [ "${_parity_has_php}" = "0" ] && [ "${_parity_has_js}" = "0" ]; then
         _skip 24 "integration-parity" na "no scripts/check-integration-parity.sh, and this repo registers no integration leaves at all — no \`new LeafDescriptor(\` in lib/ and neither \`registerIntegration(\` nor \`integrations.register(\` in src/. There is no server↔JS pair for parity to correlate."
@@ -5622,7 +5654,13 @@ if [ -f scripts/check-integration-parity.sh ]; then
             echo "  [gate-24] ADR-066 server↔JS leaf parity — advisory warnings (WARN-only):"
             grep -E '^(⚠|  - )' "${_parity_log}" 2>/dev/null | sed 's/^/    /'
         fi
-        _pass 24 "integration-parity"
+        if [ "${_leafb_n:-0}" -gt 0 ] && [ "${HYDRA_GATE_LEAF_BUNDLE_ENTRY_BLOCKING:-0}" = "1" ]; then
+            _fail 24 "integration-parity" "${_leafb_n} render-surface leaf file(s) whose app builds no \`leaves\` webpack entry, so the leaf never loads on a consuming page (ADR-139). Each is named above. See ${_leafb_log}"
+        elif [ "${_leafb_n:-0}" -gt 0 ]; then
+            _warn 24 "integration-parity" "${_leafb_n} render-surface leaf file(s) whose app builds no \`leaves\` webpack entry, so the leaf never loads on a consuming page (ADR-139). Each is named above. Report-only: set HYDRA_GATE_LEAF_BUNDLE_ENTRY_BLOCKING=1 for this repo once its leaves bundle exists. See ${_leafb_log}"
+        else
+            _pass 24 "integration-parity"
+        fi
         fi
     else
         # WARN-only advisory lines carry "phantom"/"orphan"/"NO matching" and a
