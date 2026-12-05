@@ -25,8 +25,22 @@ Legacy tokens (see ADR-031 — canonical dialect uses plural ``channels`` /
   - singular ``channel``      (rule-level; canonical is ``channels``)
   - singular ``recipient``    (rule-level; canonical is ``recipients``)
 
+Check (c), a filter the engine cannot execute (openregister
+notification-scheduled-filter-grammar, design Decision 5): every ``scheduled``
+trigger filter is classified against the grammar OpenRegister's
+``ScheduledFilterParser`` accepts (scalar, non-empty bare list, operator object
+``{operator, value|values}``, ``all``/``any`` combinators of
+``{field, operator, value|values}`` clauses), and every ``created`` trigger
+filter against the one shape ``createdFilterMatches()`` reads
+(``{field, operator?, value|values}`` with equals, in or notIn). A filter the
+engine cannot run matches nothing, silently, so it fails the gate like the
+legacy tokens do. The operator list is read from
+``fixtures/scheduled_filter_grammar.json``, generated from OpenRegister's
+``ScheduledFilterGrammar``.
+
 Output: one ``<file>: rule=<ruleKey> token=<token>`` line per finding on
-stdout. Exit code is always 0; the bash gate counts the printed lines (this
+stdout; a filter finding reads ``token=unexecutable-filter field=<field>
+reason=<why>``. Exit code is always 0; the bash gate counts the printed lines (this
 mirrors the diff-scope-friendly contract of the other lib/ helpers). A file
 that is not valid JSON, or has no notification blocks, contributes nothing.
 """
@@ -34,6 +48,8 @@ that is not valid JSON, or has no notification blocks, contributes nothing.
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 
 # WHERE EACH TOKEN CAN ACTUALLY LIVE (#424).
@@ -93,6 +109,120 @@ def _keys_and_values(node, in_prose=False, keys=None, values=None):
     return keys, values
 
 
+_GRAMMAR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "scheduled_filter_grammar.json")
+with open(_GRAMMAR_FILE, "r", encoding="utf-8") as _fh:
+    GRAMMAR = json.load(_fh)
+
+# PHP's DateInterval spec, which the parser hands every duration to. A leading
+# minus is the parser's own sign (a past duration for before/after).
+_DURATION = re.compile(r"^-?P(?=\d|T\d)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+S)?)?$")
+
+
+def _operator_problem(spec):
+    """Why an operator object cannot run, or None. Mirrors ScheduledFilterParser::parseOperatorObject."""
+    if "operator" not in spec:
+        if "op" in spec:
+            return 'operator named under "op"; the key is "operator"'
+        return 'a map without an "operator" key'
+    operator = spec["operator"]
+    if not isinstance(operator, str) or operator not in GRAMMAR["operators"]:
+        return f'unknown operator {operator!r}; one of {", ".join(GRAMMAR["operators"])}'
+    if operator in GRAMMAR["membershipOperators"]:
+        values = spec.get("values")
+        if not isinstance(values, list) or not values:
+            return f'operator "{operator}" needs "values", a non-empty list'
+        return None
+    if "value" not in spec:
+        return f'operator "{operator}" needs a "value"'
+    value = spec["value"]
+    if operator in GRAMMAR["durationOperators"]:
+        if not isinstance(value, str) or not _DURATION.match(value):
+            return f'operator "{operator}" needs an ISO-8601 duration such as "P7D"; got {value!r}'
+        return None
+    if operator in GRAMMAR["instantOperators"]:
+        # strtotime() accepts far more than a regex can say, so only a non-string or an empty string is certain to fail.
+        if not isinstance(value, str) or value.strip() == "":
+            return f'operator "{operator}" needs "now", a date or a signed duration; got {value!r}'
+        return None
+    if isinstance(value, (list, dict)):
+        return f'operator "{operator}" needs a scalar "value"'
+    return None
+
+
+def _clause_problems(clauses, path, depth):
+    """(field, reason) for each clause of an all/any list that cannot run."""
+    if depth > GRAMMAR["maxDepth"]:
+        return [(path, f'combinators nested deeper than {GRAMMAR["maxDepth"]} levels')]
+    if not isinstance(clauses, list):
+        return [(path, "a combinator must be a list of clauses")]
+    problems = []
+    for index, clause in enumerate(clauses):
+        where = f"{path}[{index}]"
+        if not isinstance(clause, dict):
+            problems.append((where, "a clause must be an object"))
+            continue
+        nested = [key for key in GRAMMAR["combinators"] if key in clause]
+        if nested:
+            for key in nested:
+                problems.extend(_clause_problems(clause[key], f"{where}.{key}", depth + 1))
+            continue
+        if not isinstance(clause.get("field"), str):
+            problems.append((where, 'a clause needs a string "field"'))
+            continue
+        why = _operator_problem(clause)
+        if why:
+            problems.append((f"{where}:{clause['field']}", why))
+    return problems
+
+
+def scheduled_filter_problems(filter_):
+    """(field, reason) for every entry of a scheduled filter the engine cannot run."""
+    if not isinstance(filter_, dict):
+        return [("filter", "a scheduled filter must be a map of field to condition")]
+    problems = []
+    for field, spec in filter_.items():
+        if field in GRAMMAR["combinators"]:
+            problems.extend(_clause_problems(spec, field, 1))
+        elif isinstance(spec, list):
+            if not spec:
+                problems.append((field, "an empty list can never match"))
+        elif isinstance(spec, dict):
+            why = _operator_problem(spec)
+            if why:
+                problems.append((field, why))
+    return problems
+
+
+def created_filter_problems(filter_):
+    """(field, reason) when a created filter is not the {field, operator, value|values} object createdFilterMatches() reads."""
+    if not isinstance(filter_, dict):
+        return [("filter", "a created filter must be one {field, operator, value|values} object")]
+    field = filter_.get("field")
+    if not isinstance(field, str) or field == "":
+        keys = ", ".join(sorted(str(key) for key in filter_)) or "nothing"
+        return [("filter", f'a created filter is one {{field, operator, value|values}} object; this one names {keys}')]
+    operator = filter_.get("operator", "equals")
+    if operator not in GRAMMAR["createdOperators"]:
+        return [(field, f'a created filter knows {", ".join(GRAMMAR["createdOperators"])}; {operator!r} is read as equals')]
+    if operator in ("in", "notIn") and not isinstance(filter_.get("values"), list):
+        return [(field, f'operator "{operator}" needs "values", a list')]
+    return []
+
+
+def _filter_findings(rule):
+    """Finding tokens for a rule's trigger filter the engine cannot execute."""
+    trig = rule.get("trigger")
+    if not isinstance(trig, dict) or "filter" not in trig:
+        return []
+    if trig.get("type") == "scheduled":
+        problems = scheduled_filter_problems(trig["filter"])
+    elif trig.get("type") == "created":
+        problems = created_filter_problems(trig["filter"])
+    else:
+        return []
+    return [f"unexecutable-filter field={field} reason={why}" for field, why in problems]
+
+
 def _iter_notification_blocks(data):
     """Yield (schema_name, notifications_dict) for every schema that declares
     an x-openregister-notifications block. Tolerant of shapes: the block lives
@@ -142,6 +272,7 @@ def _scan_rule(rule_key, rule):
     for tok in _VALUE_TOKENS:
         if any(tok in val for val in values) or any(tok in key for key in keys):
             findings.append(tok)
+    findings.extend(_filter_findings(rule))
     return findings
 
 
