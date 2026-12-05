@@ -193,6 +193,7 @@ can typehint it under PHPUnit without the OpenRegister app installed:
 | `RegisterSlugResolution.php` | **final class** | the value `resolve()` returns |
 | `EmailLinkReaderInterface.php` | interface | reads the Nextcloud Mail messages linked to an object |
 | `ObjectFileReaderInterface.php` | interface | reads the files attached to an object |
+| `FileTextReaderInterface.php` | interface | reads the text of one Nextcloud file, storing nothing |
 | `ObjectSaveOptions.php` | class | where and how `saveObject()` stores an object |
 | `BulkSaveOptions.php` | class | where and how `saveObjects()` stores a batch |
 | `ObjectFindOptions.php` | class | register, schema, extend, files, render and audit of a read |
@@ -254,7 +255,7 @@ A consumer that needs these contracts requires them from its own test
 bootstrap, behind a guard:
 
 ```php
-foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict'] as $contract) {
+foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'FileTextReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict'] as $contract) {
 	$fqcn = '\\OCA\\OpenRegister\\Contract\\' . $contract;
 	if (interface_exists($fqcn) === false && class_exists($fqcn) === false) {
 		$shipped = __DIR__ . '/../vendor/conduction/hydra-gates/hydra-gates/contracts/' . $contract . '.php';
@@ -306,6 +307,7 @@ the autoloader is precisely the defect this change removed.
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/RegisterSlugResolution.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/EmailLinkReaderInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectFileReaderInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/FileTextReaderInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectFindTarget.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/SaveActor.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/SavePolicy.php" />
