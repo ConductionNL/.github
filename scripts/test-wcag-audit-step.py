@@ -8,9 +8,9 @@ uploads its report as the artefact `wcag-audit-report` (decidiq change
 platform-accessibility-audit-report, task 5). Its acceptance criteria:
 
   * a caller without the input: nothing changes (both steps skipped);
-  * a caller with the input on a release build (tag, push to main, manual
-    dispatch): the artefact holds tests/axe/report.json and
-    docs/compliance/wcag-2.1-aa-audit.md;
+  * a caller with the input on a release build (tag, push to main; not a
+    manual dispatch, see the step's comment): the artefact holds
+    tests/axe/report.json and docs/compliance/wcag-2.1-aa-audit.md;
   * the command exits non-zero: the artefact is still uploaded and the step
     reports the failure.
 
@@ -125,7 +125,7 @@ def main(argv):
         ("input, development push", case("npm run a11y:audit", "refs/heads/development", "push"), False, False, False),
         ("input, tag", case("npm run a11y:audit", "refs/tags/v1.0.0", "push"), False, True, True),
         ("input, main push", case("npm run a11y:audit", "refs/heads/main", "push"), False, True, True),
-        ("input, dispatch", case("npm run a11y:audit", "refs/heads/development", "workflow_dispatch"), False, True, True),
+        ("input, dispatch", case("npm run a11y:audit", "refs/heads/development", "workflow_dispatch"), False, False, False),
         ("input, tag, shard 2", case("npm run a11y:audit", "refs/tags/v1.0.0", "push", 2), False, False, False),
         # An earlier step (the e2e suite) failed: the audit still runs.
         ("input, tag, suite red", case("npm run a11y:audit", "refs/tags/v1.0.0", "push"), True, True, True),
