@@ -701,5 +701,67 @@ class ACommentDoesNotManufactureAFinding(unittest.TestCase):
         ))
 
 
+class RegistrarFilesTest(unittest.TestCase):
+    """Registrations moved out of lib/AppInfo must still be inspected.
+
+    OpenRegister registers its listeners from lib/Listener/ListenerRegistrar.php
+    and other registrar classes. Reading only lib/AppInfo made `--all` check
+    ZERO registrations there and print PASS.
+    """
+
+    _VIOLATING = (
+        '<?php\n'
+        'class FooListener {\n'
+        '    public function handle(Event $event): void {\n'
+        '        $this->clients->newClient()->post($url, []);\n'
+        '    }\n'
+        '}\n'
+    )
+
+    def _run_all(self, root: Path) -> int:
+        argv = sys.argv
+        sys.argv = ['check_listener_placement.py', str(root), '--all']
+        try:
+            return clp.main()
+        finally:
+            sys.argv = argv
+
+    def test_a_registration_in_a_registrar_class_is_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, 'lib/AppInfo/Application.php', '<?php\nclass Application {}\n')
+            _write(root, 'lib/Listener/ListenerRegistrar.php',
+                   '<?php\n'
+                   '$context->registerEventListener(ObjectCreatedEvent::class, FooListener::class);\n')
+            _write(root, 'lib/Listener/FooListener.php', self._VIOLATING)
+            files = [p.relative_to(root).as_posix() for p in clp.appinfo_files(root)]
+            self.assertIn('lib/Listener/ListenerRegistrar.php', files)
+            self.assertEqual(self._run_all(root), 1)
+
+    def test_a_file_that_only_mentions_registration_in_a_comment_is_not_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, 'lib/Service/Notes.php',
+                   '<?php\n'
+                   '// $context->registerEventListener(ObjectCreatedEvent::class, FooListener::class);\n')
+            _write(root, 'lib/Listener/FooListener.php', self._VIOLATING)
+            self.assertEqual(clp.appinfo_files(root), [])
+
+    def test_routing_through_the_deferral_interface_passes(self):
+        """`ListenerDeferralInterface` carries the actor exactly like the service."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp), 'lib/Listener/FooListener.php',
+                          '<?php\n'
+                          'use OCA\\OpenRegister\\Service\\Deferral\\ListenerDeferralInterface;\n'
+                          'class FooListener {\n'
+                          '    public function __construct(private ListenerDeferralInterface $deferral) {}\n'
+                          '    public function handle(Event $event): void {\n'
+                          '        $this->deferral->defer(ObjectCleanupJob::class, $event);\n'
+                          '        $this->clients->newClient()->post($url, []);\n'
+                          '    }\n'
+                          '}\n')
+            self.assertTrue(clp.analyse_listener(path)['defers'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
