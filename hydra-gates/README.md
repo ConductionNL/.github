@@ -193,6 +193,15 @@ can typehint it under PHPUnit without the OpenRegister app installed:
 | `RegisterSlugResolution.php` | **final class** | the value `resolve()` returns |
 | `EmailLinkReaderInterface.php` | interface | reads the Nextcloud Mail messages linked to an object |
 | `ObjectFileReaderInterface.php` | interface | reads the files attached to an object |
+| `FileTextReaderInterface.php` | interface | reads the text of one Nextcloud file, storing nothing |
+| `IdentifierMatchInterface.php` | interface | finds the rows of a semantic kind that carry an identifying number (BSN, KvK, phone) |
+| `ReplyThreadResolutionInterface.php` | interface | resolves which object a mail reply belongs to, under a granted run identity |
+| `ObjectTaskReaderInterface.php` | interface | reads the tasks on one object |
+| `ObjectTaskRecord.php` | class | one task on an object, as `ObjectTaskReaderInterface` returns it |
+| `ToolInvocationRecorderInterface.php` | interface | records an invocation of an app's own MCP tool beside OpenRegister's own |
+| `SearchOptions.php` | class | the object selection and views of a search, as `searchObjects()` takes them |
+| `ObjectSelection.php` | class | the id set and the objects one object uses that a search is restricted to |
+| `RegisterSchemaSlugs.php` | class | the register slug and schema slug a slug search names |
 | `ObjectSaveOptions.php` | class | where and how `saveObject()` stores an object |
 | `BulkSaveOptions.php` | class | where and how `saveObjects()` stores a batch |
 | `ObjectFindOptions.php` | class | register, schema, extend, files, render and audit of a read |
@@ -236,6 +245,17 @@ matches a union member by name without loading the other class.
 `ObjectFileReaderInterface.php` was in openregister's `lib/Contract/` but not
 here, which kept gate 67 red until it shipped.
 
+`ObjectServiceInterface::searchObjects()` and `countSearchObjects()` now take
+one `SearchOptions $options` (ids, uses and views) in place of the three
+trailing `?array $ids`, `?string $uses` and `?array $views` parameters. A test
+double that implements the interface must take the new signature once its lock
+moves to the release that carries it. `FileTextReaderInterface`,
+`IdentifierMatchInterface`, `ReplyThreadResolutionInterface`,
+`ObjectTaskReaderInterface`, `ObjectTaskRecord`,
+`ToolInvocationRecorderInterface`, `SearchOptions`, `ObjectSelection` and
+`RegisterSchemaSlugs` were in openregister's `lib/Contract/` and not here, and
+three files had drifted, which kept gate 67 red until this copy caught up.
+
 They are **not** autoloaded. This package used to declare
 
 ```json
@@ -254,7 +274,7 @@ A consumer that needs these contracts requires them from its own test
 bootstrap, behind a guard:
 
 ```php
-foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict'] as $contract) {
+foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'FileTextReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict', 'IdentifierMatchInterface', 'ReplyThreadResolutionInterface', 'ObjectTaskReaderInterface', 'ObjectTaskRecord', 'ToolInvocationRecorderInterface', 'SearchOptions', 'ObjectSelection', 'RegisterSchemaSlugs'] as $contract) {
 	$fqcn = '\\OCA\\OpenRegister\\Contract\\' . $contract;
 	if (interface_exists($fqcn) === false && class_exists($fqcn) === false) {
 		$shipped = __DIR__ . '/../vendor/conduction/hydra-gates/hydra-gates/contracts/' . $contract . '.php';
@@ -306,6 +326,7 @@ the autoloader is precisely the defect this change removed.
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/RegisterSlugResolution.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/EmailLinkReaderInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectFileReaderInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/FileTextReaderInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectFindTarget.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/SaveActor.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/SavePolicy.php" />
@@ -319,6 +340,14 @@ the autoloader is precisely the defect this change removed.
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectDeletion.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectPatch.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectValidationVerdict.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/IdentifierMatchInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ReplyThreadResolutionInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectTaskReaderInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectTaskRecord.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ToolInvocationRecorderInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/SearchOptions.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectSelection.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/RegisterSchemaSlugs.php" />
 </stubs>
 ```
 
