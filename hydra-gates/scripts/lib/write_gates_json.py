@@ -34,7 +34,7 @@ import sys
 # maintainability gates are "other": the matrix shows them as measures of their own.
 CATEGORY = {}
 for _cat, _gates in {
-    "security": (5, 6, 7, 8, 9, 11, 30, 48, 50, 82, 97, 121),
+    "security": (5, 6, 7, 8, 9, 11, 30, 48, 50, 82, 97, 121, 141),
     "accessibility": (12, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45),
     "architecture": (10, 14, 17, 18, 20, 23, 24, 27, 49, 54, 56, 59, 61, 64, 66, 83, 98, 106, 108, 110,
                      111, 115, 116, 119, 120),
