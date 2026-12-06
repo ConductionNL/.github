@@ -1,0 +1,265 @@
+{
+ "app": "clean",
+ "head": "39d249793f95ff1da459f7038d5b79c97e2a5832",
+ "tools": {
+  "lizard": "1.24.3",
+  "jscpd": "4.0.5"
+ },
+ "profile": "four-star",
+ "stars": "4-star",
+ "limits": "SIG/TUV NORD CERT Guidance for Producers v18.1, 4 stars",
+ "files": 2,
+ "skipped_files": [],
+ "assumptions": [],
+ "languages": {
+  "php": {
+   "files": 2,
+   "units": 3,
+   "unit_loc": 16,
+   "unit_size": [
+    {
+     "above": 15,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.48,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 30,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.242,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 60,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.091,
+     "ok": true,
+     "stars": 5
+    }
+   ],
+   "unit_complexity": [
+    {
+     "above": 5,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.207,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 10,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.075,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 25,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.011,
+     "ok": true,
+     "stars": 5
+    }
+   ],
+   "unit_interfacing": [
+    {
+     "above": 2,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.154,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 4,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.034,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 6,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.009,
+     "ok": true,
+     "stars": 5
+    }
+   ],
+   "duplication": {
+    "code_lines": 36,
+    "redundant_lines": 0,
+    "share": 0.0,
+    "limit": 0.058,
+    "ok": true,
+    "stars": 5
+   },
+   "duplication_jscpd": {
+    "code_lines": 36,
+    "redundant_lines": 0,
+    "share": 0.0,
+    "limit": 0.058,
+    "ok": true,
+    "stars": 5
+   },
+   "largest_units": [
+    "lib/Controller/HookController.php:40 HookController::receive (8)",
+    "lib/Controller/HookController.php:28 HookController::save (4)",
+    "lib/Controller/HookController.php:56 HookController::show (4)"
+   ],
+   "most_complex_units": [
+    "lib/Controller/HookController.php:40 HookController::receive (2)",
+    "lib/Controller/HookController.php:28 HookController::save (1)",
+    "lib/Controller/HookController.php:56 HookController::show (1)"
+   ],
+   "widest_units": [
+    "lib/Controller/HookController.php:28 HookController::save (0)",
+    "lib/Controller/HookController.php:40 HookController::receive (0)",
+    "lib/Controller/HookController.php:56 HookController::show (0)"
+   ]
+  }
+ },
+ "structure": {
+  "php": {
+   "modules": 1,
+   "module_loc": 31,
+   "module_coupling": [
+    {
+     "above": 10,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.097,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 20,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.053,
+     "ok": true,
+     "stars": 5
+    },
+    {
+     "above": 50,
+     "share": 0.0,
+     "loc": 0,
+     "limit": 0.018,
+     "ok": true,
+     "stars": 5
+    }
+   ],
+   "highest_fan_in": [
+    "lib/Controller/HookController.php (fan-in 0, 31 loc)"
+   ],
+   "component_root": "lib/Controller",
+   "component_source": "directory rule",
+   "components": {
+    "(root)": 31
+   },
+   "component_independence": {
+    "hidden_share": 1.0,
+    "hidden_loc": 31,
+    "limit_min": 0.945,
+    "ok": null,
+    "stars": null
+   },
+   "component_entanglement": {
+    "communication_lines": 0,
+    "connected_pairs": 0,
+    "connected_components": 0,
+    "communication_density": 0.0,
+    "violation_degree": 0.0,
+    "violations": {},
+    "violation_examples": [],
+    "limit": 0.075,
+    "ok": null,
+    "stars": null,
+    "note": "SIG normalises density and violation degree by benchmark maxima it does not publish, so this is the two inputs, not the rated value. Lower is better on both. `stars` rates the violation degree against the entanglement bands as an estimate; it is not a floored check."
+   },
+   "warning": "all 1 modules fall into one component ((root), directory rule), so component independence and entanglement are trivial; neither is rated."
+  }
+ },
+ "rating": {
+  "note": "Estimate of SIG's maintainability rating, 0.5 to 5.5. SIG publishes 4-star limits only and no power-mean exponent, so the overall rating is a range over p = 1 and p = -1.",
+  "overall": {
+   "p1": 5.5,
+   "p-1": 5.5,
+   "range": [
+    5.5,
+    5.5
+   ]
+  },
+  "subcharacteristics": {
+   "analysability": 5.5,
+   "modifiability": 5.5,
+   "testability": 5.5,
+   "modularity": 5.5,
+   "reusability": 5.5
+  },
+  "properties": {
+   "duplication": {
+    "rating": 5.5,
+    "languages": {
+     "php": {
+      "rating": 5.5,
+      "loc": 36
+     }
+    }
+   },
+   "unit_size": {
+    "rating": 5.5,
+    "languages": {
+     "php": {
+      "rating": 5.5,
+      "loc": 16
+     }
+    }
+   },
+   "unit_complexity": {
+    "rating": 5.5,
+    "languages": {
+     "php": {
+      "rating": 5.5,
+      "loc": 16
+     }
+    }
+   },
+   "unit_interfacing": {
+    "rating": 5.5,
+    "languages": {
+     "php": {
+      "rating": 5.5,
+      "loc": 16
+     }
+    }
+   },
+   "module_coupling": {
+    "rating": 5.5,
+    "languages": {
+     "php": {
+      "rating": 5.5,
+      "loc": 31
+     }
+    }
+   },
+   "component_independence": {
+    "rating": null,
+    "languages": {}
+   },
+   "component_entanglement": {
+    "rating": null,
+    "languages": {}
+   }
+  },
+  "levers": []
+ }
+}

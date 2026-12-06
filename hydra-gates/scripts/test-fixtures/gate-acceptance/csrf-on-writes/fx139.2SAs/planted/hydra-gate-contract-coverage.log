@@ -1,0 +1,4 @@
+hook#receive — new public endpoint (url=/hook) missing Newman/PHPUnit contract test or @contract exclude
+hook#save — new public endpoint (url=/save) missing Newman/PHPUnit contract test or @contract exclude
+hook#show — new public endpoint (url=/hook) missing Newman/PHPUnit contract test or @contract exclude
+[gate-25] contract-coverage: FAIL — 3 new public endpoint(s) without a contract test

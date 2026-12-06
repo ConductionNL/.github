@@ -1,0 +1,2 @@
+lib/Controller/HookController.php:29 method=save rule=session-write-without-csrf — POST reaches this method, it carries #[NoCSRFRequired], and nothing in it verifies a signature or token of its own. A write authenticated by the Nextcloud session keeps the CSRF check (ADR-132 Decision 5): remove #[NoCSRFRequired] and make its frontend callers send requesttoken (@nextcloud/axios) or OCS-APIRequest: true in the same change (gate-48).
+# checked 2 write(s) carrying #[NoCSRFRequired] in 1 file(s): 1 finding(s)
