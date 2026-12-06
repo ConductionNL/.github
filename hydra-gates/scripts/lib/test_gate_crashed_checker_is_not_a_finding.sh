@@ -698,7 +698,9 @@ done
 _ml_app="${_tmp}/manifest-contract-licence"
 mkdir -p "${_ml_app}/src" "${_ml_app}/lib/Controller" "${_ml_app}/lib/Service" \
          "${_ml_app}/appinfo"
-printf '<?xml version="1.0"?>\n<info>\n <id>mcl</id>\n</info>\n' \
+# <licence> agrees with composer.json, so gate-28's info.xml half (ADR-140)
+# is clean and the arm below judges only the per-file half.
+printf '<?xml version="1.0"?>\n<info>\n <id>mcl</id>\n <licence>EUPL-1.2</licence>\n</info>\n' \
     > "${_ml_app}/appinfo/info.xml"
 echo "fixture" > "${_ml_app}/README.md"
 (
