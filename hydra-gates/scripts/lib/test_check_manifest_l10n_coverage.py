@@ -8,6 +8,11 @@ are still reported. The toggle-table shape is taken from shillinq's
 required-fields admin tab, where `source.label: "title"` names the row field.
 A string made only of `{field}` tokens is a row template, not copy.
 
+The second half pins ADR-137 Decision 10 as Ruben settled it on 2026-12-01: a
+key the change adds to l10n/en.json fails when en.json or nl.json leaves it
+missing or empty; missing in another shipped locale it is reported, as are
+older gaps. English variants and dotfiles are not locales.
+
 Run: python3 scripts/lib/test_check_manifest_l10n_coverage.py   (exit 0 = green)
 """
 from __future__ import annotations
@@ -210,6 +215,110 @@ for text in ("275px", "Open cases", "Case title", "Next step", "Phone number", "
              "@ mention someone", "12 px wide", "help"):
     check(f"'{text}' is still reported", f"FAIL no nl.json key: {text}\n" in out + "\n", out)
 check("real copy under those keys fails the gate", rc == 1, f"rc={rc}")
+
+# ---------------------------------------------------------------------------
+# Every key in every shipped locale (ADR-137 Decision 10). A key the change
+# adds to l10n/en.json and leaves missing or empty in a locale fails; older
+# gaps are reported and do not fail; without a base nothing fails.
+# ---------------------------------------------------------------------------
+import subprocess  # noqa: E402
+
+
+def _bundle(path: str, values: dict) -> None:
+    with open(path, "w") as fh:
+        json.dump({"translations": values, "pluralForm": "nplurals=2; plural=(n != 1);"}, fh)
+
+
+def locale_run(base_en: dict, head: dict, base: str | None = "base") -> tuple[int, str]:
+    """Commit l10n/en.json as base_en, then write `head` ({file: values}) on top."""
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "l10n"))
+        git = ["git", "-C", root]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["config", "user.email", "t@example.invalid"], check=True)
+        subprocess.run(git + ["config", "user.name", "T"], check=True)
+        _bundle(os.path.join(root, "l10n", "en.json"), base_en)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "base"], check=True)
+        subprocess.run(git + ["branch", "base"], check=True)
+        for name, values in head.items():
+            _bundle(os.path.join(root, "l10n", name), values)
+        out = io.StringIO()
+        argv = ["check", root] + (["--base", base] if base else [])
+        with contextlib.redirect_stdout(out):
+            rc = main(argv)
+        return rc, out.getvalue()
+
+
+EN = {"Cases": "Cases", "Save": "Save", "%n file": ["%n file", "%n files"]}
+OLD_EN = {"Cases": "Cases", "%n file": ["%n file", "%n files"]}
+
+rc, out = locale_run(OLD_EN, {
+    "en.json": EN,
+    "nl.json": {"Cases": "Zaken", "%n file": ["%n bestand", "%n bestanden"]},
+    "de.json": {"Cases": "Vorgänge", "%n file": ["%n Datei", "%n Dateien"]},
+})
+check("a key added in the change and missing in nl fails", rc == 1, f"rc={rc}\n{out}")
+check("the finding names nl.json and the key",
+      "FAIL l10n/nl.json: key added in this change is missing or empty: Save" in out, out)
+check("the census counts keys times locales and the other-locale gap",
+      "checked 6 locale key(s) in 2 locale(s), 0 older gap(s) reported, 1 new-key gap(s) outside en and nl reported" in out, out)
+
+rc, out = locale_run(OLD_EN, {
+    "en.json": EN,
+    "nl.json": {"Cases": "Zaken", "Save": "Opslaan", "%n file": ["%n bestand", "%n bestanden"]},
+    "de.json": {"Cases": "Vorgänge", "%n file": ["%n Datei", "%n Dateien"]},
+})
+check("a new key in en and nl but missing in de passes", rc == 0, f"rc={rc}\n{out}")
+check("the de gap for the new key is reported, not failed",
+      "REPORT l10n/de.json: 1 key(s) added in this change missing or empty (reported, not failed), e.g. 'Save'" in out
+      and "FAIL l10n/de.json" not in out, out)
+
+rc, out = locale_run(OLD_EN, {
+    "en.json": {**EN, "Save": ""},
+    "nl.json": {"Cases": "Zaken", "Save": "Opslaan", "%n file": ["%n bestand", "%n bestanden"]},
+})
+check("a new key with an empty English value fails",
+      rc == 1 and "FAIL l10n/en.json: key added in this change is missing or empty: Save" in out, f"rc={rc}\n{out}")
+
+rc, out = locale_run(OLD_EN, {"en.json": EN, "de.json": {"Cases": "Vorgänge", "Save": "Speichern", "%n file": ["%n Datei", "%n Dateien"]}})
+check("a new key fails when the app ships no nl.json at all",
+      rc == 1 and "FAIL l10n/nl.json: key added in this change is missing or empty: Save" in out, f"rc={rc}\n{out}")
+
+rc, out = locale_run(OLD_EN, {
+    "en.json": EN,
+    "nl.json": {"Cases": "Zaken", "Save": "", "%n file": ["", ""]},
+    "de.json": {"Cases": "Vorgänge", "Save": "Speichern", "%n file": ["%n Datei", "%n Dateien"]},
+})
+check("an empty value counts as missing for a new key", "FAIL l10n/nl.json: key added in this change is missing or empty: Save" in out, out)
+check("an empty plural counts as missing, reported as an older gap",
+      "REPORT l10n/nl.json: 1 older key(s) missing or empty, e.g. '%n file'" in out, out)
+
+rc, out = locale_run(EN, {
+    "en.json": EN,
+    "nl.json": {"Cases": "Zaken", "Save": "Opslaan", "%n file": ["%n bestand", "%n bestanden"]},
+    "de.json": {"Cases": "Vorgänge"},
+})
+check("older gaps alone do not fail", rc == 0, f"rc={rc}\n{out}")
+check("older gaps are reported per locale", "REPORT l10n/de.json: 2 older key(s) missing or empty" in out, out)
+
+rc, out = locale_run(OLD_EN, {"en.json": EN, "de.json": {"Cases": "Vorgänge"}}, base=None)
+check("without a base nothing is new, so nothing fails", rc == 0, f"rc={rc}\n{out}")
+check("without a base every gap is reported", "REPORT l10n/de.json: 2 older key(s)" in out, out)
+
+rc, out = locale_run(OLD_EN, {
+    "en.json": EN,
+    "en_US.json": {"Cases": "Cases"},
+    ".schema-l10n-baseline.json": {},
+    "nl.json": {"Cases": "Zaken", "Save": "Opslaan", "%n file": ["%n bestand", "%n bestanden"]},
+})
+check("English variants and dotfiles are not judged as locales", rc == 0 and "en_US" not in out and ".schema" not in out, out)
+
+rc, out = locale_run(OLD_EN, {"en.json": EN, "de.json": {}}, base="no-such-ref")
+check("an unresolvable base exits 2 without a verdict", rc == 2 and "checked" not in out, f"rc={rc}\n{out}")
+
+rc, out = locale_run(OLD_EN, {"en.json": EN})
+check("en.json with no other locale is nothing to check", rc == 4 and "checked 0 manifest string(s)" in out, f"rc={rc}\n{out}")
 
 if _FAILED:
     print(f"\n{len(_FAILED)} assertion(s) failed")
