@@ -54,6 +54,7 @@ test_check_register_auth_dialect.py	0
 test_check_register_handler_resolution.py	0
 test_check_register_version_bump.py	0
 test_check_relation_dialect.py	1
+test_check_req_format.py	0
 test_check_schema_property_meta.py	1
 test_check_security_cochange.py	1
 test_check_seed_required_slugs.py	1
@@ -92,6 +93,7 @@ test_gate121_register_auth_dialect_scope.sh	15
 test_gate122_sig_maintainability_scope.sh	16
 test_gate123_sig_floor_scope.sh	15
 test_gate124_perf_budget.sh	105
+test_gate151_req_format_scope.sh	30
 test_gate16_spec_coverage_scope.sh	38
 test_gate19_coverage_credibility.sh	4
 test_gate67_contract_parity_scope.sh	80

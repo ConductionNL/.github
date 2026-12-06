@@ -14067,6 +14067,86 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Gate 151: req-format — requirement headings in openspec/specs/**/spec.md use
+# the one form ADR-140 Decision 5 allows (formerly ADR-038's Form A):
+#
+#     ### Requirement: <title> (REQ-ID)        id optional, as a suffix
+#     #### Scenario: <behaviour>               at least one per requirement;
+#                                              `#### Scenario 3: <behaviour>` is allowed
+#
+# The rules and their names are in scripts/lib/check_req_format.py. In short:
+# a legacy `### REQ-XX-NNN:` heading, `### Requirement` without the colon, an
+# id in the title instead of the suffix, an id that does not end in
+# `[A-Z]{2,5}-[0-9]+[a-z]*`, a requirement with no scenario, `#### Scenario`
+# without the colon, and plain bullets directly under `## Requirements`.
+#
+# WARNING, not blocking (ADR-140: "req-format starts as a warning, so the
+# existing backlog does not block unrelated work"). Measured on the day it was
+# written: dossiq 1,305 findings in 94 of 385 spec files, pipelinq 370 in 34 of
+# 221. HYDRA_GATE_REQ_FORMAT_BLOCKING=1 makes it blocking for one repo.
+#
+# SCOPE: "one regex per spec file, on the files a change touches" (ADR-140
+# Decision 11). With a delta base, the spec files the change touches; a change
+# touching none is NOT APPLICABLE. With no delta base (a push, a local full
+# run) every spec file is judged, so the run is a census of the backlog. Keyed
+# on HAVE_DELTA_BASE, not SCOPE_TO_DIFF, for the reason gate-108 gives.
+#
+# A checker that does not print its census line is SKIPPED (wiring), never a
+# PASS: a crash must not read as a clean spec tree.
+# ---------------------------------------------------------------------------
+_rf_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-req-format.log
+: > "${_rf_log}"
+_rf_helper="${SCRIPT_DIR}/lib/check_req_format.py"
+_rf_files=()
+while IFS= read -r _rf_f; do
+    [ -z "${_rf_f}" ] && continue
+    # `*` in a case pattern crosses `/`, so this is openspec/specs/**/spec.md.
+    case "${_rf_f}" in openspec/specs/*/spec.md) ;; *) continue ;; esac
+    [ -f "${_rf_f}" ] || continue
+    if [ "${HAVE_DELTA_BASE}" = "1" ]; then
+        case "${_NL}${CHANGED_FILES}${_NL}" in *"${_NL}${_rf_f}${_NL}"*) ;; *) continue ;; esac
+    fi
+    _rf_files+=("${_rf_f}")
+done < <(_enum_tracked '(^|/)spec\.md$' openspec/specs)
+
+if [ ! -d openspec/specs ]; then
+    _skip 151 "req-format" na "this repo has no openspec/specs/ directory, so there is no requirement heading to judge. Nothing was inspected."
+elif [ "${#_rf_files[@]}" -eq 0 ]; then
+    if [ "${HAVE_DELTA_BASE}" = "1" ]; then
+        _skip 151 "req-format" na "this change touches no openspec/specs/**/spec.md, so no requirement heading was judged. The gate reads the spec files a change touches (ADR-140 Decision 11); the existing backlog is not this change's."
+    else
+        _skip 151 "req-format" na "openspec/specs/ holds no tracked spec.md, so no requirement heading was judged. Nothing was inspected."
+    fi
+elif [ ! -f "${_rf_helper}" ]; then
+    _skip 151 "req-format" wiring "check_req_format.py not found at ${_rf_helper}; ${#_rf_files[@]} spec file(s) were in scope and NONE were read, so requirement headings are UNVERIFIED by this run."
+elif ! command -v python3 >/dev/null 2>&1; then
+    _skip 151 "req-format" wiring "python3 is not on PATH, so ${#_rf_files[@]} spec file(s) were not read. This is the runner environment, not a finding about the specs."
+else
+    set +e
+    python3 "${_rf_helper}" "${_rf_files[@]}" > "${_rf_log}" 2>&1
+    _rf_rc=$?
+    set +e
+    _rf_census=$(grep -E '^checked [0-9]+ spec file\(s\), [0-9]+ requirement\(s\): [0-9]+ finding\(s\)$' "${_rf_log}" | tail -1)
+    if [ "${_rf_rc}" -ne 0 ] || [ -z "${_rf_census}" ]; then
+        _rf_why=$(tail -3 "${_rf_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 151 "req-format" wiring "check_req_format.py exited ${_rf_rc} without its census line, so ${#_rf_files[@]} spec file(s) are UNVERIFIED by this run. Checker output: ${_rf_why:-<empty>}. See ${_rf_log}."
+    else
+        echo "[gate-151] req-format: ${_rf_census}"
+        _rf_n=$(printf '%s' "${_rf_census}" | sed -E 's/.*: ([0-9]+) finding.*/\1/')
+        if [ "${_rf_n}" -eq 0 ]; then
+            _pass 151 "req-format"
+        else
+            grep -vE '^checked [0-9]+ spec file' "${_rf_log}" | head -50 | sed 's/^/  /'
+            if [ "${HYDRA_GATE_REQ_FORMAT_BLOCKING:-0}" = "1" ]; then
+                _fail 151 "req-format" "${_rf_n} requirement-heading finding(s) in ${#_rf_files[@]} spec file(s): use '### Requirement: <title> (REQ-ID)' with a '#### Scenario:' (ADR-140 Decision 5; blocking because HYDRA_GATE_REQ_FORMAT_BLOCKING=1) — see ${_rf_log}"
+            else
+                _warn 151 "req-format" "${_rf_n} requirement-heading finding(s) in ${#_rf_files[@]} spec file(s): use '### Requirement: <title> (REQ-ID)' with a '#### Scenario:' (ADR-140 Decision 5). NOT BLOCKING: legacy specs migrate when touched; HYDRA_GATE_REQ_FORMAT_BLOCKING=1 blocks. See ${_rf_log}"
+            fi
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
