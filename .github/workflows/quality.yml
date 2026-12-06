@@ -361,6 +361,16 @@ on:
         required: false
         type: boolean
         default: false
+      wcag-audit-command:
+        # decidiq platform-accessibility-audit-report task 5 (Ruben, 30 Sep:
+        # the release-time scan belongs in this shared workflow, because only
+        # its Playwright job has a running Nextcloud). Not `enable-axe`: that
+        # scans routes for gate-33, this runs the app's own structured sample
+        # and writes its readable WCAG 2.1 AA report.
+        description: "An app's own WCAG 2.1 AA audit command (e.g. `npm run a11y:audit`), run in the app directory inside the Playwright job against its Nextcloud instance, on release builds only: a tag, a push to main, or a manual dispatch. Afterwards tests/axe/report.json and docs/compliance/wcag-2.1-aa-audit.md are uploaded as the artefact `wcag-audit-report`, also when the command fails (the step then reports the failure). Empty (the default) runs nothing."
+        required: false
+        type: string
+        default: ""
       axe-routes:
         description: "Newline- or comma-separated paths to run axe against, relative to the instance root (e.g. '/index.php/apps/openregister/,/index.php/apps/openregister/#/schemas'). Empty means the app's own root route. A path that answers HTTP >= 400 is a hard failure, not an empty result: axe would otherwise analyse Nextcloud's error page and report it as clean. Settings-only apps have no root route and MUST set this."
         required: false
@@ -7958,6 +7968,42 @@ jobs:
           path: server/apps/${{ inputs.app-name }}/tests/axe/report.json
           retention-days: 14
           if-no-files-found: error
+
+      # ── The app's own WCAG 2.1 AA audit (input wcag-audit-command) ─────────
+      #
+      # Release builds only (a tag or a push to main): the report is evidence
+      # for a release, not a per-PR gate. Not on a manual dispatch: there the
+      # hydra-gates-ref input is dispatcher-controlled and checked out earlier
+      # in this job, and CodeQL counts running code after it as cache poisoning.
+      # Shard 1 only, for the same reason as axe: it scans a sample, not the
+      # suite, and two legs would upload the one artefact twice. A failing command fails this step;
+      # the upload below still runs, so the report of a red run is readable.
+      - name: Run the app's WCAG audit
+        id: wcag-audit
+        if: ${{ inputs.wcag-audit-command != '' && matrix.shard == 1 && !cancelled() && (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main') }}
+        env:
+          WCAG_AUDIT_COMMAND: ${{ inputs.wcag-audit-command }}
+          BASE_URL: http://localhost:8080
+          NEXTCLOUD_URL: http://localhost:8080
+          NC_BASE_URL: http://localhost:8080
+          ADMIN_USER: admin
+          ADMIN_PASSWORD: admin
+          NC_ADMIN_USER: admin
+          NC_ADMIN_PASS: admin
+        run: |
+          cd "server/apps/${{ inputs.app-name }}"
+          bash -c "${WCAG_AUDIT_COMMAND}"
+
+      - name: Upload the WCAG audit report
+        if: ${{ inputs.wcag-audit-command != '' && matrix.shard == 1 && !cancelled() && (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wcag-audit-report
+          path: |
+            server/apps/${{ inputs.app-name }}/tests/axe/report.json
+            server/apps/${{ inputs.app-name }}/docs/compliance/wcag-2.1-aa-audit.md
+          retention-days: 90
+          if-no-files-found: warn
 
       # ══ Spec-to-test coverage (#189) ═══════════════════════════════════════
       #
