@@ -4603,6 +4603,12 @@ fi
 #       in aggregation filters and a `channel` property on unrelated schemas;
 #       a whole-file grep false-positives on decidesk + scholiq (verified
 #       2026-05-26) and a gate that false-positives gets disabled.
+#       The same helper also runs check (c), counted with (a): a `scheduled`
+#       or `created` trigger filter the engine cannot execute (it matches
+#       nothing, silently), judged against the grammar of OpenRegister's
+#       ScheduledFilterParser and createdFilterMatches(); the operator list is
+#       lib/fixtures/scheduled_filter_grammar.json, generated from
+#       ScheduledFilterGrammar (openregister notification-scheduled-filter-grammar).
 #
 #   (b) WARNING (non-failing) — imperative object-notification dispatch in a
 #       LEAF app: a class whose name ends `NotificationService`, a

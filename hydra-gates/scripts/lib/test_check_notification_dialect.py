@@ -188,5 +188,81 @@ class MutationTest(unittest.TestCase):
             self.assertTrue(old and old.issubset(new), (old, new))
 
 
+class UnexecutableFilterTest(unittest.TestCase):
+    """Check (c): a trigger filter the engine cannot run (openregister
+    notification-scheduled-filter-grammar 5.3). EVIDENCE arms carry shapes that
+    shipped in the fleet and matched nothing for months; CONTROL arms are the
+    shapes the parser accepts, so the check cannot fail on working rules."""
+
+    def _scheduled(self, filter_):
+        return _scan({"trigger": {"type": "scheduled", "filter": filter_}, "channels": ["nc-notification"], "recipients": [{"kind": "owner"}]})
+
+    def _created(self, filter_):
+        return _scan({"trigger": {"type": "created", "filter": filter_}, "channels": ["nc-notification"], "recipients": [{"kind": "owner"}]})
+
+    # EVIDENCE
+    def test_the_op_lt_dialect_openconnector_shipped_is_reported(self):
+        out = self._scheduled({"isEnabled": True, "nextRun": {"op": "lt", "value": "now"}})
+        self.assertEqual(1, len(out), out)
+        self.assertTrue(out[0].startswith("unexecutable-filter field=nextRun "), out)
+        self.assertIn('"op"', out[0])
+
+    def test_an_unknown_operator_is_reported(self):
+        out = self._scheduled({"dueDate": {"operator": "lt", "value": "now"}})
+        self.assertEqual(1, len(out), out)
+        self.assertIn("unknown operator 'lt'", out[0])
+
+    def test_an_empty_list_is_reported(self):
+        self.assertEqual(1, len(self._scheduled({"status": []})))
+
+    def test_a_duration_that_is_no_duration_is_reported(self):
+        self.assertEqual(1, len(self._scheduled({"deadline": {"operator": "withinNext", "value": "7 days"}})))
+
+    def test_membership_without_values_is_reported(self):
+        self.assertEqual(1, len(self._scheduled({"state": {"operator": "in", "value": ["a"]}})))
+
+    def test_a_combinator_clause_without_a_field_is_reported(self):
+        out = self._scheduled({"all": [{"operator": "equals", "value": 1}, {"field": "x", "operator": "equals", "value": 1}]})
+        self.assertEqual(1, len(out), out)
+        self.assertIn("field=all[0]", out[0])
+
+    def test_a_map_shaped_created_filter_is_reported(self):
+        # openconnector call_log.call-failed: a field map handed to createdFilterMatches(), which reads $filter['field'].
+        out = self._created({"status": "failed"})
+        self.assertEqual(1, len(out), out)
+        self.assertIn("names status", out[0])
+
+    def test_a_created_operator_the_matcher_reads_as_equals_is_reported(self):
+        self.assertEqual(1, len(self._created({"field": "retries", "operator": "gte", "value": 3})))
+
+    # CONTROL
+    def test_every_shape_the_parser_accepts_is_clean(self):
+        for filter_ in (
+            {"lifecycleState": "overdue"},
+            {"lifecycle": ["open", "in-uitvoering"]},
+            {"deadline": {"operator": "withinNext", "value": "P7D"}},
+            {"updated": {"operator": "olderThan", "value": "PT24H"}},
+            {"dueDate": {"operator": "before", "value": "now"}},
+            {"dueDate": {"operator": "after", "value": "-P30D"}},
+            {"state": {"operator": "notIn", "values": ["paid", "voided"]}},
+            {"all": [{"field": "state", "operator": "notIn", "values": ["paid"]}, {"field": "dueDate", "operator": "before", "value": "now"}]},
+            {"any": [{"all": [{"field": "a", "operator": "equals", "value": 1}]}, {"field": "b", "operator": "notEquals", "value": None}]},
+        ):
+            self.assertEqual([], self._scheduled(filter_), filter_)
+
+    def test_the_created_shape_the_matcher_reads_is_clean(self):
+        self.assertEqual([], self._created({"field": "status", "value": "failed"}))
+        self.assertEqual([], self._created({"field": "status", "operator": "in", "values": ["failed", "error"]}))
+
+    def test_a_rule_without_a_filter_is_not_judged(self):
+        self.assertEqual([], _scan({"trigger": {"type": "scheduled"}, "channels": ["nc-notification"], "recipients": [{"kind": "owner"}]}))
+
+    def test_the_operator_list_is_the_generated_fixture(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "scheduled_filter_grammar.json"), encoding="utf-8") as fh:
+            fixture = json.load(fh)
+        self.assertEqual(fixture["operators"], gate.GRAMMAR["operators"])
+        self.assertEqual(set(fixture["membershipOperators"] + fixture["durationOperators"] + fixture["instantOperators"] + fixture["scalarOperators"]), set(fixture["operators"]))
+
+
 if __name__ == "__main__":
     unittest.main()
