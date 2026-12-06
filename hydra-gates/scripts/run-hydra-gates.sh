@@ -9763,10 +9763,20 @@ fi
 # full-repo runs leave the env unset and ratchet every property. The helper
 # recurses into nested object `properties` and array `items.properties`.
 #
+# Secrets (ADR-132 Decision 8): a property named like a secret (apikey,
+# password, secret, jwt, token, signingSecret, clientSecret, a private key)
+# without `writeOnly: true` is readable by everyone who may read the object,
+# because OpenRegister strips only `writeOnly` on its render paths. A
+# `register.d/` fragment that marks the base property writeOnly counts. These
+# findings are a WARNING while ADR-132 is Proposed; they turn HARD by changing
+# the default of _SPT_SECRET_BLOCKING below from 0 to 1. Missing titles stay
+# HARD as before.
+#
 # Skill: .claude/skills/hydra-gate-schema-property-titles/SKILL.md
 # ---------------------------------------------------------------------------
 _spt_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-schema-property-titles.log
 : > "${_spt_log}"
+_SPT_SECRET_BLOCKING="${HYDRA_GATE_SECRET_WRITEONLY_BLOCKING:-0}"
 _spt_files=()
 while IFS= read -r f; do
     [ -f "$f" ] || continue
@@ -9809,10 +9819,18 @@ if [ "${#_spt_files[@]}" -eq 0 ]; then
     # AN UNOPENED SCOPE IS NEVER A PASS (#242/#240/#258/#268).
     _skip 51 "schema-property-titles" na "scope was empty — 0 lib/Settings/*register*.json (or register.d/*.json) file(s) in this repo or this diff, so NO schema property was inspected; missing human-friendly titles are UNVERIFIED by this run."
 elif [ "${_spt_ran}" -eq 1 ]; then
-    if [ "${_spt_fail}" -eq 0 ]; then
-        _pass 51 "schema-property-titles"
+    _spt_secret=$(grep -c 'secret-named property without writeOnly: true$' "${_spt_log}" 2>/dev/null)
+    _spt_secret=${_spt_secret:-0}
+    _spt_titles=$((_spt_fail - _spt_secret))
+    echo "[gate-51] schema-property-titles: checked ${#_spt_files[@]} register file(s): ${_spt_titles} property(ies) missing a title/description, ${_spt_secret} secret-named property(ies) without writeOnly: true"
+    if [ "${_spt_titles}" -gt 0 ]; then
+        _fail 51 "schema-property-titles" "${_spt_titles} schema property(ies) missing a human-friendly title/description, ${_spt_secret} secret-named property(ies) without writeOnly: true — see ${_spt_log}"
+    elif [ "${_spt_secret}" -gt 0 ] && [ "${_SPT_SECRET_BLOCKING}" = "1" ]; then
+        _fail 51 "schema-property-titles" "${_spt_secret} secret-named schema property(ies) without writeOnly: true, readable by everyone who may read the object (ADR-132 Decision 8) — see ${_spt_log}"
+    elif [ "${_spt_secret}" -gt 0 ]; then
+        _warn 51 "schema-property-titles" "${_spt_secret} secret-named schema property(ies) without writeOnly: true, readable by everyone who may read the object (ADR-132 Decision 8). WARNING, not blocking (HYDRA_GATE_SECRET_WRITEONLY_BLOCKING=1 blocks) — see ${_spt_log}"
     else
-        _fail 51 "schema-property-titles" "${_spt_fail} schema property(ies) missing a human-friendly title/description — see ${_spt_log}"
+        _pass 51 "schema-property-titles"
     fi
 fi
 
