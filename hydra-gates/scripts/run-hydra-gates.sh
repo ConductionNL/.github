@@ -14067,6 +14067,67 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-147: vue-hex-colour
+#
+# ADR-137 Decisions 1 and 3: components use Nextcloud CSS variables and the
+# semantic tokens, so dark mode and every NL Design theme flow through. A hex
+# literal in a .vue <style> declaration or <script> string pins one colour for
+# every theme. Allowed: the brand cobalt and Brand components, a rule or block
+# annotated `fixed-theme: <reason>`, syntax highlighting, and the fallback of
+# `var(--token, #fallback)`.
+#
+# WARN, THEN HARD, as the ADR sets it. HYDRA_GATE_VUE_HEX_BLOCKING=1 promotes
+# the findings to a failure; any other value keeps them advisory. FULL-TREE.
+# NOT APPLICABLE when src/ holds no .vue file.
+# ---------------------------------------------------------------------------
+_vhc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-vue-hex-colour.log
+: > "${_vhc_log}"
+_vhc_helper="${SCRIPT_DIR}/lib/check_vue_hex_colour.py"
+if [ ! -f "${_vhc_helper}" ]; then
+    _skip 147 "vue-hex-colour" wiring "check_vue_hex_colour.py not found at ${_vhc_helper}, so .vue colours were NOT checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 147 "vue-hex-colour" wiring "python3 is not on PATH, so .vue colours were NOT checked by this run."
+else
+    set +e
+    python3 "${_vhc_helper}" . > "${_vhc_log}" 2>&1
+    _vhc_rc=$?
+    set +e
+    _vhc_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) \.vue file(s)$/\1/p' "${_vhc_log}" 2>/dev/null | tail -1)
+    _vhc_why=$(tail -3 "${_vhc_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+    case "${_vhc_rc}" in
+        0)
+            if _helper_finished "${_vhc_log}" '^checked [0-9]+ \.vue file\(s\)$'; then
+                echo "[gate-147] vue-hex-colour: checked ${_vhc_checked} .vue file(s), 0 hex colour(s)"
+                _pass 147 "vue-hex-colour"
+            else
+                _skip 147 "vue-hex-colour" wiring "check_vue_hex_colour.py exited 0 without its 'checked N .vue file(s)' line, so .vue colours are UNVERIFIED by this run. See ${_vhc_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_vhc_log}" '^checked [0-9]+ \.vue file\(s\)$'; then
+                grep -E '^FINDING ' "${_vhc_log}" 2>/dev/null | head -50
+                _vhc_n=$(_count '^FINDING ' "${_vhc_log}")
+                [ "${_vhc_n}" -eq 0 ] && _vhc_n=1
+                if [ "${HYDRA_GATE_VUE_HEX_BLOCKING:-0}" = "1" ]; then
+                    _fail 147 "vue-hex-colour" "${_vhc_n} hex colour(s) in ${_vhc_checked:-?} .vue file(s) outside the places ADR-137 Decision 3 allows. Use a Nextcloud CSS variable or a semantic token. See ${_vhc_log}"
+                else
+                    _warn 147 "vue-hex-colour" "${_vhc_n} hex colour(s) in ${_vhc_checked:-?} .vue file(s) outside the places ADR-137 Decision 3 allows. Use a Nextcloud CSS variable or a semantic token. Advisory until HYDRA_GATE_VUE_HEX_BLOCKING=1 (ADR-137: WARN, then HARD). See ${_vhc_log}"
+                fi
+            else
+                # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                _skip 147 "vue-hex-colour" wiring "check_vue_hex_colour.py exited 1 without its 'checked N .vue file(s)' line, so it did not finish and .vue colours are UNVERIFIED by this run. Checker output: ${_vhc_why:-<empty>}. See ${_vhc_log}."
+            fi
+            ;;
+        4)
+            _skip_empty_scope 147 "vue-hex-colour" ".vue file under src/"
+            ;;
+        *)
+            _skip 147 "vue-hex-colour" wiring "check_vue_hex_colour.py exited ${_vhc_rc} without a verdict, so .vue colours are UNVERIFIED by this run. Checker output: ${_vhc_why:-<empty>}. See ${_vhc_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
