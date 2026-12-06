@@ -1,0 +1,8 @@
+/vendor/
+/node_modules/
+/coverage/
+/playwright-report/
+/test-results/
+/.e2e-state/
+/.phpunit.cache
+.phpunit.result.cache

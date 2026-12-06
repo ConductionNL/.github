@@ -14067,6 +14067,82 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-136: repository-root
+#
+# Hydra ADR-130 Decision 11: a well-formed repository.
+#   forbidden   (BLOCKING) at any tracked path: *.phar, composer-setup.php,
+#               *.log, *.result.cache, and one-off check_*, debug_*, find_*
+#               and cleanup_* scripts;
+#   gitignore   (BLOCKING) .gitignore covers vendor/, node_modules/,
+#               coverage/, playwright-report/, test-results/, .e2e-state/,
+#               .phpunit.cache, .phpunit.result.cache and .stale/;
+#   undeclared  (ADVISORY) a root entry outside nextcloud-app-template's root
+#               and outside the app's allowlist, a ```repository-root fenced
+#               block in openspec/architecture/*.md. It stays a warning until
+#               each app declares its allowlist, as ADR-130 starts it;
+#               HYDRA_GATE_REPOSITORY_ROOT_UNDECLARED_BLOCKING=1 makes it block.
+# Repo-wide, not diff-scoped: the root and .gitignore are one shape.
+# ---------------------------------------------------------------------------
+if [ -f appinfo/info.xml ]; then
+    _rr_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-repository-root.log
+    _rr_files=${HYDRA_GATE_LOG_DIR}/hydra-gate-repository-root.files
+    : > "${_rr_log}"
+    _enum_tracked '.' . > "${_rr_files}" || true
+    _rr_helper="${SCRIPT_DIR}/lib/check_repository_root.py"
+    if [ ! -f "${_rr_helper}" ]; then
+        _skip 136 "repository-root" wiring "check_repository_root.py not found at ${_rr_helper}, so the repository root was NOT checked by this run."
+    elif ! command -v python3 > /dev/null 2>&1; then
+        _skip 136 "repository-root" wiring "python3 is not on PATH, so the repository root was NOT checked by this run."
+    elif [ ! -s "${_rr_files}" ]; then
+        _skip 136 "repository-root" wiring "no tracked file was enumerated although appinfo/info.xml exists, so the repository root is UNVERIFIED by this run."
+    else
+        set +e
+        python3 "${_rr_helper}" . --files-from "${_rr_files}" > "${_rr_log}" 2>&1
+        _rr_rc=$?
+        set +e
+        grep -E '^\[gate-136\] repository-root: checked ' "${_rr_log}" 2>/dev/null
+        _rr_why=$(tail -3 "${_rr_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _rr_census='^\[gate-136\] repository-root: checked [0-9]+ tracked file.*: [0-9]+ blocking finding.*, [0-9]+ undeclared root'
+        case "${_rr_rc}" in
+            0)
+                if _helper_finished "${_rr_log}" "${_rr_census}"; then
+                    _pass 136 "repository-root"
+                else
+                    _skip 136 "repository-root" wiring "check_repository_root.py exited 0 without its census line, so the repository root is UNVERIFIED by this run. Checker output: ${_rr_why:-<empty>}. See ${_rr_log}."
+                fi
+                ;;
+            1)
+                if _helper_finished "${_rr_log}" "${_rr_census}"; then
+                    grep -E '^  [^ ]' "${_rr_log}" 2>/dev/null
+                    _rr_hard=$(sed -n 's/^\[gate-136\] repository-root: checked .*: \([0-9]*\) blocking finding.*/\1/p' "${_rr_log}" | tail -1)
+                    _rr_und=$(sed -n 's/^\[gate-136\] repository-root: checked .*, \([0-9]*\) undeclared root.*/\1/p' "${_rr_log}" | tail -1)
+                    _rr_hard=${_rr_hard:-0}
+                    _rr_und=${_rr_und:-0}
+                    if [ "${_rr_hard}" -gt 0 ]; then
+                        _fail 136 "repository-root" "${_rr_hard} blocking finding(s): a forbidden file (*.phar, composer-setup.php, *.log, *.result.cache, a one-off check_/debug_/find_/cleanup_ script) or a .gitignore line ADR-130 Decision 11 requires is missing; plus ${_rr_und} undeclared root entr(y/ies). Each is named above. See ${_rr_log}"
+                    elif [ "${HYDRA_GATE_REPOSITORY_ROOT_UNDECLARED_BLOCKING:-0}" = "1" ]; then
+                        _fail 136 "repository-root" "${_rr_und} root entr(y/ies) outside the template root and outside this app's repository-root allowlist. Each is named above. See ${_rr_log}"
+                    else
+                        _warn 136 "repository-root" "${_rr_und} root entr(y/ies) outside the template root and outside this app's repository-root allowlist (a \`\`\`repository-root block in openspec/architecture/*.md). Report-only until each app declares its allowlist (ADR-130); set HYDRA_GATE_REPOSITORY_ROOT_UNDECLARED_BLOCKING=1 once it has. See ${_rr_log}"
+                    fi
+                else
+                    # A CRASH IS NOT A FINDING. A Python traceback also exits 1.
+                    _skip 136 "repository-root" wiring "check_repository_root.py exited 1 without its census line, so it did not finish and the repository root is UNVERIFIED by this run. Checker output: ${_rr_why:-<empty>}. See ${_rr_log}."
+                fi
+                ;;
+            4)
+                _skip 136 "repository-root" na "$(tail -1 "${_rr_log}" 2>/dev/null | sed 's/^\[gate-136\] repository-root: //' | cut -c1-240)"
+                ;;
+            *)
+                _skip 136 "repository-root" wiring "check_repository_root.py exited ${_rr_rc} without a verdict, so the repository root is UNVERIFIED by this run. Checker output: ${_rr_why:-<empty>}. See ${_rr_log}."
+                ;;
+        esac
+    fi
+else
+    _skip 136 "repository-root" na "this repo has no appinfo/info.xml, so it is not a Nextcloud app repository whose root ADR-130 Decision 11 governs."
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was

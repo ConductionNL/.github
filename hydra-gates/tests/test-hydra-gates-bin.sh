@@ -83,6 +83,8 @@ XML
 mkdir -p "${FIX}/tests/performance"
 printf '{"app":"fixture","pages":[{"name":"home","path":"/apps/fixture/"}]}\n' > "${FIX}/tests/performance/budget.json"
 printf "import { definePerformanceSpec } from '@conduction/nextcloud-vue/testing/performance'\\ndefinePerformanceSpec()\\n" > "${FIX}/tests/performance/budget.spec.ts"
+# gate-136 (repository-root) fails an app whose .gitignore misses a path ADR-130 requires.
+printf '%s\n' vendor/ node_modules/ coverage/ playwright-report/ test-results/ .e2e-state/ .phpunit.cache .phpunit.result.cache .stale/ > "${FIX}/.gitignore"
 
 # A compliant file: SPDX tags present, no debug helpers.
 cat > lib/Clean.php <<'PHP'
@@ -637,6 +639,8 @@ XML
 mkdir -p "${SECFIX}/tests/performance"
 printf '{"app":"fixture","pages":[{"name":"home","path":"/apps/fixture/"}]}\n' > "${SECFIX}/tests/performance/budget.json"
 printf "import { definePerformanceSpec } from '@conduction/nextcloud-vue/testing/performance'\\ndefinePerformanceSpec()\\n" > "${SECFIX}/tests/performance/budget.spec.ts"
+# gate-136 (repository-root) fails an app whose .gitignore misses a path ADR-130 requires.
+printf '%s\n' vendor/ node_modules/ coverage/ playwright-report/ test-results/ .e2e-state/ .phpunit.cache .phpunit.result.cache .stale/ > "${SECFIX}/.gitignore"
 git add -A
 git commit -qm "base"
 SEC_BASE="$(git rev-parse HEAD)"
@@ -814,6 +818,8 @@ XML
 mkdir -p "${PUSHFIX}/tests/performance"
 printf '{"app":"pushfix","pages":[{"name":"home","path":"/apps/pushfix/"}]}\n' > "${PUSHFIX}/tests/performance/budget.json"
 printf "import { definePerformanceSpec } from '@conduction/nextcloud-vue/testing/performance'\\ndefinePerformanceSpec()\\n" > "${PUSHFIX}/tests/performance/budget.spec.ts"
+# gate-136 (repository-root) fails an app whose .gitignore misses a path ADR-130 requires.
+printf '%s\n' vendor/ node_modules/ coverage/ playwright-report/ test-results/ .e2e-state/ .phpunit.cache .phpunit.result.cache .stale/ > "${PUSHFIX}/.gitignore"
 cat > lib/Clean.php <<'PHP'
 <?php
 /**
