@@ -502,6 +502,12 @@ change's scenarios. A delta scenario's ref is `<cap>::<slug>`, the ref it keeps
 after archive. A scenario a `MODIFIED` block restates from the main spec is not
 new, `REMOVED` and `RENAMED` blocks owe no test, and `openspec/changes/archive/`
 is skipped. Before this, both kinds of PR came back `EMPTY SCOPE`.
+Since 2026-12-06 the gate also names every **anchorless citation**, an
+`@e2e openspec/specs/<x>/spec.md` directive with no `#<scenario>`, as a
+`[gate-19] WARN <file>:<line>` line. Such a citation names a file, credits no
+scenario, and used to be skipped in silence. The warning is advisory and never
+counts towards the verdict: dossiq carried 14 of them when it landed, 13 on
+purpose.
 
 A delta gate also has to decide what *counts* as a change, and a plain `git diff`
 answers "a line moved". gate-16 therefore compares each changed file against its
