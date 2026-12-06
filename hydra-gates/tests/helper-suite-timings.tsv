@@ -66,6 +66,7 @@ test_check_spec_coverage.py	0
 test_check_stale_fleet_app_id.py	1
 test_check_store_and_settings_surface.py	0
 test_check_stub_run_body.py	0
+test_check_surface_coverage.py	1
 test_check_system_elevation.py	0
 test_check_table_headers.py	0
 test_check_unclosable_gate.py	0
@@ -92,6 +93,7 @@ test_gate121_register_auth_dialect_scope.sh	15
 test_gate122_sig_maintainability_scope.sh	16
 test_gate123_sig_floor_scope.sh	15
 test_gate124_perf_budget.sh	105
+test_gate150_surface_coverage_scope.sh	40
 test_gate16_spec_coverage_scope.sh	38
 test_gate19_coverage_credibility.sh	4
 test_gate67_contract_parity_scope.sh	80

@@ -883,10 +883,17 @@ fi
 #   gate-123 sig-floor - only its Vue, JS and TS file findings warn, because
 #                          lizard misparses those languages until the fixed
 #                          release (terryyin/lizard#549). PHP findings block.
+#   150  surface-coverage hydra ADR-139 Decision 8. A NEW ratchet,
+#                          advisory under the fleet rule that a new gate ships
+#                          as a warning, then ratcheting. Stock 2026-12-01:
+#                          pipelinq 95 of 131 surfaces reached, decidiq 77 of
+#                          122, opencatalogi 33 of 44, openregister 36 of 46.
+#                          Per-repo opt-in:
+#                          HYDRA_GATE_SURFACE_COVERAGE_BLOCKING=1.
 #
 # All of them are worked down per app and flipped back individually; the
 # findings print on every run either way, so none is hidden.
-_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124"
+_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124 150"
 
 _runner_src="${GF_PKG_ROOT}/scripts/run-hydra-gates.sh"
 _warn_gates="$(grep -oE '^[[:space:]]*_warn[[:space:]]+[0-9]+' "${_runner_src}" \
