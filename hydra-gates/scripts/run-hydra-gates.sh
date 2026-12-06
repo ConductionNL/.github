@@ -14067,6 +14067,60 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-142: rbac-bypass-inventory (ADR-132 Decision 4)
+#
+# `_rbac: false` / `_multitenancy: false` (and the `'_rbac' => false`,
+# `rbac: false` spellings) switch OpenRegister's access checks off for one
+# call. Outside lib/Migration/, lib/Repair/, lib/BackgroundJob/ and admin-gated
+# controller methods the call carries `// rbac-bypass: <reason>` on its line or
+# the line above its statement. Annotated bypasses are printed as NOTE lines:
+# that is the inventory. Pairs with gate-97 (system-elevation-reachability).
+#
+# Starts as WARNING (ADR-132 Decision 12). It turns HARD by changing the
+# default of HYDRA_GATE_RBAC_BYPASS_BLOCKING below from 0 to 1.
+# ---------------------------------------------------------------------------
+_rbi_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-rbac-bypass-inventory.log
+: > "${_rbi_log}"
+_rbi_files=()
+while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    _in_scope "$f" || continue
+    _rbi_files+=("$f")
+done < <(_enum_tracked '\.php$' lib)
+_rbi_helper="${SCRIPT_DIR}/lib/check_rbac_bypass.py"
+if [ "${#_rbi_files[@]}" -eq 0 ]; then
+    _skip_empty_scope 142 "rbac-bypass-inventory" "PHP file under lib/"
+elif [ ! -f "${_rbi_helper}" ]; then
+    _skip 142 "rbac-bypass-inventory" wiring "check_rbac_bypass.py not found at ${_rbi_helper}, so ${#_rbi_files[@]} file(s) were in scope and NONE were inspected; the RBAC bypass inventory is UNVERIFIED by this run."
+else
+    set +e
+    python3 "${_rbi_helper}" "${_rbi_files[@]}" > "${_rbi_log}.all" 2>"${_rbi_log}.err"
+    _rbi_rc=$?
+    set +e
+    # A CRASH IS NOT A FINDING: the summary line is the evidence it finished.
+    _rbi_sum=$(grep -E '^# checked [0-9]+ ' "${_rbi_log}.all" 2>/dev/null | tail -1)
+    grep -vE '^(# |REPORT )' "${_rbi_log}.all" > "${_rbi_log}" 2>/dev/null
+    if [ "${_rbi_rc}" -ne 0 ] || [ -z "${_rbi_sum}" ]; then
+        _rbi_why=$(tail -3 "${_rbi_log}.err" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 142 "rbac-bypass-inventory" wiring "check_rbac_bypass.py exited ${_rbi_rc} without its summary line, so the RBAC bypass inventory is UNVERIFIED by this run. Checker output: ${_rbi_why:-<empty>}. See ${_rbi_log}.err."
+    else
+        echo "[gate-142] rbac-bypass-inventory: ${_rbi_sum#\# }"
+        grep -E '^REPORT ' "${_rbi_log}.all" 2>/dev/null | sed 's/^REPORT /[gate-142] NOTE: /'
+        _rbi_checked=$(printf '%s' "${_rbi_sum}" | sed -E 's/^# checked ([0-9]+) .*/\1/')
+        _rbi_n=$(printf '%s' "${_rbi_sum}" | sed -E 's/.* ([0-9]+) finding\(s\)$/\1/')
+        if [ "${_rbi_checked}" -eq 0 ]; then
+            _skip 142 "rbac-bypass-inventory" na "${#_rbi_files[@]} file(s) were read and none holds a PHP file, so nothing was judged. This is NOT a pass."
+        elif [ "${_rbi_n}" -eq 0 ]; then
+            _pass 142 "rbac-bypass-inventory"
+        elif [ "${HYDRA_GATE_RBAC_BYPASS_BLOCKING:-0}" = "1" ]; then
+            _fail 142 "rbac-bypass-inventory" "${_rbi_n} finding(s): _rbac/_multitenancy: false outside migrations, repair steps, background jobs and admin-gated methods without // rbac-bypass: <reason> (ADR-132 Decision 4). — see ${_rbi_log}"
+        else
+            _warn 142 "rbac-bypass-inventory" "${_rbi_n} finding(s): _rbac/_multitenancy: false outside migrations, repair steps, background jobs and admin-gated methods without // rbac-bypass: <reason> (ADR-132 Decision 4). WARNING, not blocking (HYDRA_GATE_RBAC_BYPASS_BLOCKING=1 blocks) — see ${_rbi_log}"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
