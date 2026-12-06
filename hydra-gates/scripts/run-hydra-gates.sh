@@ -2299,6 +2299,29 @@ _GATE_T_PREV="$(_gate_now)"
 # Gate 1: SPDX / license headers on every lib/**/*.php
 # ---------------------------------------------------------------------------
 #
+# TWO CHECKS, TWO LEVELS (ADR-140 Decision 2, which supersedes ADR-014's "no
+# SPDX line comments" rule). Every PHP file carries both forms:
+#
+#     <?php
+#     // SPDX-License-Identifier: EUPL-1.2
+#
+#     /**
+#      * @copyright 2026 Conduction B.V.
+#      * @license   EUPL-1.2 https://joinup.ec.europa.eu/...
+#      */
+#
+#   * the `@license` / `@copyright` PHPDoc tags: HARD, as before.
+#   * the `// SPDX-License-Identifier: <id>` line directly after `<?php` (blank
+#     lines allowed between them): WARNING, because on the day ADR-140 landed
+#     almost no fleet file carried it (procest 0 of 3,015, pipelinq 0 of 1,607).
+#     HYDRA_GATE_SPDX_LINE_BLOCKING=1 makes it blocking for one repo; the
+#     default flips to blocking once the fleet carries the line.
+#
+# A `* SPDX-License-Identifier:` line INSIDE the docblock does not count: that
+# is the form ADR-014 forbade, and it is not the line ADR-140 asks for. Whether
+# the identifier AGREES with `@license` and composer.json is gate-28's job; this
+# gate only checks that the line is there.
+#
 # ⚠️ AN EMPTY SCOPE IS NOT A CLEAN TREE (2026-08-08). This gate reported PASS
 # whenever it had nothing to look at — no lib/ at all, or lib/ present but no
 # PHP file in the diff. Measured on larpingapp: a README-only commit run with
@@ -2326,16 +2349,51 @@ else
         | xargs -r -d '\n' grep -LE '^[[:space:]]*\*[[:space:]]*@license[[:space:]]' 2>/dev/null)
     _missing_copyright=$(printf '%s\n' "${_spdx_files}" | grep . \
         | xargs -r -d '\n' grep -LE '^[[:space:]]*\*[[:space:]]*@copyright[[:space:]]' 2>/dev/null)
+    # The SPDX line: the first non-blank line after `<?php` (or the rest of the
+    # `<?php` line itself) must be `// SPDX-License-Identifier: <id>`. One awk
+    # pass per xargs batch; each file's verdict is flushed when the next file
+    # starts and at END, so every in-scope file is judged exactly once.
+    _missing_spdx_line=$(printf '%s\n' "${_spdx_files}" | grep . \
+        | xargs -r -d '\n' awk '
+            function flush() { if (cur != "" && !ok) print cur }
+            FNR == 1 { flush(); cur = FILENAME; ok = 0; php = 0; done = 0 }
+            done { next }
+            {
+                line = $0
+                sub(/\r$/, "", line)
+                if (!php) {
+                    if (line ~ /^<\?php/) {
+                        php = 1
+                        rest = line
+                        sub(/^<\?php[ \t]*/, "", rest)
+                        if (rest ~ /^\/\/[ \t]*SPDX-License-Identifier:[ \t]*[^ \t]/) { ok = 1; done = 1 }
+                        else if (rest != "") { done = 1 }
+                    }
+                    next
+                }
+                if (line ~ /^[ \t]*$/) next
+                if (line ~ /^[ \t]*\/\/[ \t]*SPDX-License-Identifier:[ \t]*[^ \t]/) ok = 1
+                done = 1
+            }
+            END { flush() }' 2>/dev/null)
     _ml=$(echo -n "${_missing_license}" | grep -c . || true)
     _mc=$(echo -n "${_missing_copyright}" | grep -c . || true)
-    if [ "$((_ml + _mc))" -eq 0 ]; then
-        _pass 1 "spdx-headers"
+    _ms=$(echo -n "${_missing_spdx_line}" | grep -c . || true)
+    _spdx_n=$(printf '%s\n' "${_spdx_files}" | grep -c . || true)
+    echo "[gate-1] spdx-headers: inspected ${_spdx_n} PHP file(s): ${_ml} missing @license, ${_mc} missing @copyright, ${_ms} missing the SPDX line"
+    {
+        [ "${_ml}" -gt 0 ] && { echo "Missing @license:"; echo "${_missing_license}" | sed 's/^/  /'; }
+        [ "${_mc}" -gt 0 ] && { echo "Missing @copyright:"; echo "${_missing_copyright}" | sed 's/^/  /'; }
+        [ "${_ms}" -gt 0 ] && { echo "Missing '// SPDX-License-Identifier:' line directly after <?php (ADR-140):"; echo "${_missing_spdx_line}" | sed 's/^/  /'; }
+    } > ${HYDRA_GATE_LOG_DIR}/hydra-gate-spdx-headers.log
+    if [ "$((_ml + _mc))" -gt 0 ]; then
+        _fail 1 "spdx-headers" "${_ml} missing @license, ${_mc} missing @copyright (and ${_ms} missing the SPDX line) — see ${HYDRA_GATE_LOG_DIR}/hydra-gate-spdx-headers.log"
+    elif [ "${_ms}" -gt 0 ] && [ "${HYDRA_GATE_SPDX_LINE_BLOCKING:-0}" = "1" ]; then
+        _fail 1 "spdx-headers" "${_ms} PHP file(s) missing the '// SPDX-License-Identifier:' line directly after <?php (ADR-140 Decision 2; blocking because HYDRA_GATE_SPDX_LINE_BLOCKING=1) — see ${HYDRA_GATE_LOG_DIR}/hydra-gate-spdx-headers.log"
+    elif [ "${_ms}" -gt 0 ]; then
+        _warn 1 "spdx-headers" "${_ms} PHP file(s) missing the '// SPDX-License-Identifier:' line directly after <?php (ADR-140 Decision 2). The @license/@copyright tags are present in all ${_spdx_n}. NOT BLOCKING yet: the fleet adds the line first; HYDRA_GATE_SPDX_LINE_BLOCKING=1 blocks on it. See ${HYDRA_GATE_LOG_DIR}/hydra-gate-spdx-headers.log"
     else
-        {
-            [ "${_ml}" -gt 0 ] && { echo "Missing @license:"; echo "${_missing_license}" | sed 's/^/  /'; }
-            [ "${_mc}" -gt 0 ] && { echo "Missing @copyright:"; echo "${_missing_copyright}" | sed 's/^/  /'; }
-        } > ${HYDRA_GATE_LOG_DIR}/hydra-gate-spdx-headers.log
-        _fail 1 "spdx-headers" "${_ml} missing @license, ${_mc} missing @copyright"
+        _pass 1 "spdx-headers"
     fi
     fi
 fi
