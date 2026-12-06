@@ -17,6 +17,7 @@ test_check_dashboard_antipattern.py	0
 test_check_detail_page_cross_app.py	1
 test_check_detail_page_icon_registry.py	1
 test_check_detail_page_placement.py	0
+test_check_dialog_shell.py	0
 test_check_duplicate_index_pages.js	0
 test_check_duplicate_page_refresh.sh	0
 test_check_e2e_coverage.py	1
@@ -92,6 +93,7 @@ test_gate121_register_auth_dialect_scope.sh	15
 test_gate122_sig_maintainability_scope.sh	16
 test_gate123_sig_floor_scope.sh	15
 test_gate124_perf_budget.sh	105
+test_gate125_dialog_shell.sh	22
 test_gate16_spec_coverage_scope.sh	38
 test_gate19_coverage_credibility.sh	4
 test_gate67_contract_parity_scope.sh	80

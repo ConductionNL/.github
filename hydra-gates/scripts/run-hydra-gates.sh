@@ -14067,6 +14067,60 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-125: dialog-shell
+#
+# Every app dialog renders through the library's shell (nextcloud-vue change
+# dialog-shell, REQ-DG-027, design D6): a .vue file under src/dialogs/ or
+# src/modals/ that mounts <NcDialog> or <NcModal> directly, or styles
+# .modal-header__name to hide the Nextcloud title and draw its own, is a
+# finding. A file that must keep one carries `@dialog-shell exclude {reason}`;
+# a marker without a reason is a finding of its own. The sibling of gate 13
+# (modal-isolation), which keeps the dialogs in those two folders.
+# ---------------------------------------------------------------------------
+_ds_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-dialog-shell.log
+: > "${_ds_log}"
+_ds_helper="${SCRIPT_DIR}/lib/check_dialog_shell.py"
+_ds_files=()
+while IFS= read -r _ds_f; do
+    [ -n "${_ds_f}" ] && _ds_files+=("${_ds_f}")
+done < <(find src/dialogs src/modals -name '*.vue' 2>/dev/null | sort | _filter_files_by_scope)
+if [ "${#_ds_files[@]}" -eq 0 ]; then
+    _skip_empty_scope 125 "dialog-shell" ".vue file under src/dialogs/ or src/modals/"
+elif [ ! -f "${_ds_helper}" ]; then
+    _skip 125 "dialog-shell" wiring "check_dialog_shell.py not found at ${_ds_helper}; ${#_ds_files[@]} dialog file(s) were in scope and NONE were inspected."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 125 "dialog-shell" wiring "python3 is not on PATH; ${#_ds_files[@]} dialog file(s) were in scope and NONE were inspected."
+else
+    set +e
+    python3 "${_ds_helper}" "${_ds_files[@]}" > "${_ds_log}" 2>&1
+    _ds_rc=$?
+    set +e
+    _ds_why=$(tail -3 "${_ds_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_ds_rc}" in
+        0)
+            if _helper_finished "${_ds_log}" '^\[gate-125\] dialog-shell: checked [0-9]+ dialog file'; then
+                grep -E '^\[gate-125\] dialog-shell: checked' "${_ds_log}"
+                _pass 125 "dialog-shell"
+            else
+                _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_ds_log}" '^\[gate-125\] dialog-shell: FAIL: [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_ds_log}" 2>/dev/null
+                _ds_n=$(sed -n 's/^\[gate-125\] dialog-shell: FAIL: \([0-9]*\) finding.*/\1/p' "${_ds_log}" | tail -1)
+                _fail 125 "dialog-shell" "${_ds_n:-1} finding(s): a dialog mounts NcDialog/NcModal or hides its title instead of rendering through CnDialog. Each is named above. See ${_ds_log}"
+            else
+                _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
+            fi
+            ;;
+        *)
+            _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited ${_ds_rc} without a verdict, so nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
