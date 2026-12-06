@@ -8532,6 +8532,15 @@ _sae_e2e=$(grep -cE ': @e2e (target file not found|anchor not found)' "${_sae_lo
 set +e
 [ -z "${_sae_spec}" ] && _sae_spec=0
 [ -z "${_sae_e2e}" ] && _sae_e2e=0
+# A `@spec` tag that RESOLVES, but only through an archived change (ADR-140
+# Decision 6). Change-task links are allowed while the change is active and
+# `/opsx-archive` rewrites them to the living requirement; one left behind is
+# reported, apart from the unresolved findings and as a warning first.
+# HYDRA_GATE_SPEC_ANCHOR_ARCHIVED_BLOCKING=1 makes it block for a repo.
+set +e
+_sae_arch=$(grep -cE ': @spec points into archived change ' "${_sae_log}" 2>/dev/null | tr -d ' ')
+set +e
+[ -z "${_sae_arch}" ] && _sae_arch=0
 if [ "${_sae_ran}" -eq 1 ]; then
     # A FINDING COUNT IS NOT A DEFECT COUNT.
     #
@@ -8542,13 +8551,18 @@ if [ "${_sae_ran}" -eq 1 ]; then
     # one repoint per TARGET. Both numbers are printed so the size of the job
     # is legible from the summary line.
     set +e
-    _sae_targets=$(sed 's/^[^:]*: //' "${_sae_log}" 2>/dev/null | sort -u | wc -l | tr -d ' ')
+    _sae_targets=$(grep -vE ': @spec points into archived change ' "${_sae_log}" 2>/dev/null | sed 's/^[^:]*: //' | sort -u | wc -l | tr -d ' ')
     set +e
     [ -z "${_sae_targets}" ] && _sae_targets="?"
     if [ "${_sae_fail}" -eq 0 ]; then
         _pass 46 "spec-anchor-existence"
-    elif [ "${_sae_spec}" -gt 0 ] || [ "${HYDRA_GATE_SPEC_ANCHOR_E2E_BLOCKING:-0}" = "1" ]; then
-        _fail 46 "spec-anchor-existence" "${_sae_fail} unresolved finding(s) (${_sae_spec} @spec, ${_sae_e2e} @e2e) from ${_sae_targets} distinct target(s) — fix the TARGET, not each tag; see ${_sae_log}"
+    elif [ "${_sae_spec}" -gt 0 ] \
+        || { [ "${_sae_e2e}" -gt 0 ] && [ "${HYDRA_GATE_SPEC_ANCHOR_E2E_BLOCKING:-0}" = "1" ]; } \
+        || { [ "${_sae_arch}" -gt 0 ] && [ "${HYDRA_GATE_SPEC_ANCHOR_ARCHIVED_BLOCKING:-0}" = "1" ]; }; then
+        _fail 46 "spec-anchor-existence" "$((_sae_spec + _sae_e2e)) unresolved finding(s) (${_sae_spec} @spec, ${_sae_e2e} @e2e) from ${_sae_targets} distinct target(s), and ${_sae_arch} @spec tag(s) pointing into an archived change — fix the TARGET, not each tag; see ${_sae_log}"
+    elif [ "${_sae_e2e}" -eq 0 ]; then
+        # Only archived-change tags are left: they resolve, so they warn.
+        _warn 46 "spec-anchor-existence" "${_sae_arch} @spec tag(s) point into an archived change — repoint each at the living requirement, openspec/specs/<capability>/spec.md#requirement-<slug> (ADR-140). Report-only: set HYDRA_GATE_SPEC_ANCHOR_ARCHIVED_BLOCKING=1 for this repo once they are worked down. See ${_sae_log}"
     else
         # WARNING, NOT A FAILURE, UNTIL AN APP OPTS IN.
         #
@@ -8562,7 +8576,7 @@ if [ "${_sae_ran}" -eq 1 ]; then
         # The count prints on every run either way, so nothing is hidden, and
         # a `@spec` finding still blocks in the same run — the advisory half
         # never masks the blocking half.
-        _warn 46 "spec-anchor-existence" "${_sae_e2e} unresolved @e2e finding(s) from ${_sae_targets} distinct target(s) — fix the TARGET, not each tag. Report-only: set HYDRA_GATE_SPEC_ANCHOR_E2E_BLOCKING=1 for this repo once they are worked down. See ${_sae_log}"
+        _warn 46 "spec-anchor-existence" "${_sae_e2e} unresolved @e2e finding(s) from ${_sae_targets} distinct target(s), and ${_sae_arch} @spec tag(s) pointing into an archived change — fix the TARGET, not each tag. Report-only: set HYDRA_GATE_SPEC_ANCHOR_E2E_BLOCKING=1 (and HYDRA_GATE_SPEC_ANCHOR_ARCHIVED_BLOCKING=1) for this repo once they are worked down. See ${_sae_log}"
     fi
 fi
 
