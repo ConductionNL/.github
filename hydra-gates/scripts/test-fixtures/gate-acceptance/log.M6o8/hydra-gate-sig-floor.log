@@ -1,0 +1,1 @@
+[gate-123] sig-floor: this repository has no .github/sig-floor.json; generate it with `check_sig_floor.py write .` to adopt the floor, or list five-star files in .sig/five-star-files.txt

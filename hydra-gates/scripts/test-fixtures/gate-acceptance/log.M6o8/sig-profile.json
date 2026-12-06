@@ -1,0 +1,62 @@
+{
+ "app": "clean",
+ "head": "39d249793f95ff1da459f7038d5b79c97e2a5832",
+ "tools": {
+  "lizard": "1.24.3",
+  "jscpd": "4.0.5"
+ },
+ "profile": "four-star",
+ "stars": "4-star",
+ "limits": "SIG/TUV NORD CERT Guidance for Producers v18.1, 4 stars",
+ "files": 0,
+ "skipped_files": [],
+ "assumptions": [],
+ "languages": {},
+ "structure": {},
+ "rating": {
+  "note": "Estimate of SIG's maintainability rating, 0.5 to 5.5. SIG publishes 4-star limits only and no power-mean exponent, so the overall rating is a range over p = 1 and p = -1.",
+  "overall": {
+   "p1": null,
+   "p-1": null,
+   "range": null
+  },
+  "subcharacteristics": {
+   "analysability": null,
+   "modifiability": null,
+   "testability": null,
+   "modularity": null,
+   "reusability": null
+  },
+  "properties": {
+   "duplication": {
+    "rating": null,
+    "languages": {}
+   },
+   "unit_size": {
+    "rating": null,
+    "languages": {}
+   },
+   "unit_complexity": {
+    "rating": null,
+    "languages": {}
+   },
+   "unit_interfacing": {
+    "rating": null,
+    "languages": {}
+   },
+   "module_coupling": {
+    "rating": null,
+    "languages": {}
+   },
+   "component_independence": {
+    "rating": null,
+    "languages": {}
+   },
+   "component_entanglement": {
+    "rating": null,
+    "languages": {}
+   }
+  },
+  "levers": []
+ }
+}
