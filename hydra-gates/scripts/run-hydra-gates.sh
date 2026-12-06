@@ -14067,6 +14067,69 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-152: spec-change-references
+#
+# ADR-140 Decision 8: every `changes/<slug>` reference in openspec/specs/**
+# and openspec/ROADMAP.md resolves to an active change (openspec/changes/<slug>/)
+# or an archived one (openspec/changes/archive/<date>-<slug>/, or the legacy
+# openspec/archive/). A spec that cites a change nobody can find is a status
+# claim without an anchor. gate-46 stays out of openspec/; this is the
+# separate check the ADR asks for.
+#
+# Not read as a reference: another repository's change (a longer path, a URL,
+# or a Conduction repo name just before it) and template placeholders such as
+# `changes/<change>/tasks.md`.
+#
+# WARNING first. HYDRA_GATE_SPEC_CHANGE_REFERENCES_BLOCKING=1 makes it block
+# for a repo. Repo-wide, not diff-scoped: the defect usually arrives with the
+# change that deletes or renames a change directory, which touches no spec.
+# NOT APPLICABLE when the repo has no spec file and no ROADMAP.
+# ---------------------------------------------------------------------------
+_scr_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-spec-change-references.log
+: > "${_scr_log}"
+_scr_helper="${SCRIPT_DIR}/lib/check_spec_change_references.py"
+if [ ! -f "${_scr_helper}" ]; then
+    _skip 152 "spec-change-references" wiring "check_spec_change_references.py not found at ${_scr_helper}, so no change reference was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 152 "spec-change-references" wiring "python3 is not on PATH, so no change reference was checked by this run."
+else
+    set +e
+    python3 "${_scr_helper}" . > "${_scr_log}" 2>&1
+    _scr_rc=$?
+    set +e
+    _scr_why=$(tail -3 "${_scr_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_scr_rc}" in
+        0)
+            if _helper_finished "${_scr_log}" '^\[gate-152\] spec-change-references: checked [0-9]+ reference'; then
+                grep -E '^\[gate-152\] spec-change-references: checked' "${_scr_log}"
+                _pass 152 "spec-change-references"
+            else
+                _skip 152 "spec-change-references" wiring "check_spec_change_references.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_scr_why:-<empty>}. See ${_scr_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_scr_log}" '^\[gate-152\] spec-change-references: FAIL: [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_scr_log}" 2>/dev/null
+                _scr_n=$(sed -n 's/^\[gate-152\] spec-change-references: FAIL: \([0-9]*\) finding.*/\1/p' "${_scr_log}" | tail -1)
+                if [ "${HYDRA_GATE_SPEC_CHANGE_REFERENCES_BLOCKING:-0}" = "1" ]; then
+                    _fail 152 "spec-change-references" "${_scr_n:-1} change reference(s) in openspec/specs or ROADMAP.md resolve to no active or archived change (ADR-140). Each is named above. See ${_scr_log}"
+                else
+                    _warn 152 "spec-change-references" "${_scr_n:-1} change reference(s) in openspec/specs or ROADMAP.md resolve to no active or archived change (ADR-140). Each is named above. Report-only: set HYDRA_GATE_SPEC_CHANGE_REFERENCES_BLOCKING=1 for this repo once they are worked down. See ${_scr_log}"
+                fi
+            else
+                _skip 152 "spec-change-references" wiring "check_spec_change_references.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_scr_why:-<empty>}. See ${_scr_log}."
+            fi
+            ;;
+        4)
+            _skip 152 "spec-change-references" na "this repo has no openspec/specs/**/*.md and no openspec/ROADMAP.md, so NO change reference was read. Saying so is not the same as passing."
+            ;;
+        *)
+            _skip 152 "spec-change-references" wiring "check_spec_change_references.py exited ${_scr_rc} without a verdict, so nothing is verified by this run. Checker output: ${_scr_why:-<empty>}. See ${_scr_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
