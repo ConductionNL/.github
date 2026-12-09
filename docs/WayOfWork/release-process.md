@@ -36,7 +36,92 @@ flowchart LR
 - **Betas come from `main`** until the line is cut, as `X.Y.Z-beta.N`.
 - **Each minor line gets a `stableX.Y` branch** when it reaches release candidate. Release candidates, finals and patches come from that branch only.
 - **Fixes land on `main` first.** Comment `/backport to stableX.Y` on the merged pull request. The backport workflow cherry-picks the commits and opens a pull request into the stable branch. Nothing is merged upward.
-- **The version is committed.** A release ships exactly the version in the branch's `info.xml`, and the tag must match it. To release, raise the version with a `release/vX.Y.Z` pull request on the stable branch first. PR labels play no part.
+- **The version is committed.** A release ships exactly the version in the branch's `info.xml`, and the tag must match it. PR labels play no part.
+- **People cut releases, the workflow publishes them.** You raise the version and you create the tag. The workflow builds, signs and uploads. See [Cutting a release](#cutting-a-release).
+
+### Cutting a release
+
+A beta, release candidate or final release takes two steps.
+
+**1. Raise the version.** Open a pull request that sets `<version>` in `appinfo/info.xml` to the version you want to ship. Update `info.version` in `openapi.json` too, when the app has one. Target the branch you release from:
+
+| Release | Version in `info.xml` | Target branch |
+| --- | --- | --- |
+| Beta | `X.Y.Z-beta.N` | `main` or `stableX.Y` |
+| Release candidate | `X.Y.Z-rc.N` | `stableX.Y` |
+| Final | `X.Y.Z` | `stableX.Y` |
+
+Merge it once its checks pass.
+
+**2. Publish a GitHub release.** Open *Releases → Draft a new release* in the app's repository.
+
+- Create the tag `vX.Y.Z[-beta.N|-rc.N]`, exactly the version from step 1.
+- Pick the branch you merged into as the target.
+- Tick *Set as a pre-release* for a beta or release candidate.
+- Write the notes, or click *Generate release notes*.
+- Click *Publish release*.
+
+Publishing starts the release workflow. It checks the tag before it builds anything:
+
+- The tag has the form `vX.Y.Z`, `vX.Y.Z-beta.N` or `vX.Y.Z-rc.N`.
+- The tagged commit's `info.xml` carries that same version.
+- A release candidate or final is on `stableX.Y`. A beta is on `main` or `stableX.Y`.
+- The version ranks above what the App Store already serves.
+
+Then it builds and signs the package and attaches it to your release. It also uploads the package to the App Store. Your notes stay as you wrote them.
+
+When a check fails, the run names the problem. Delete the release and its tag, fix the cause, and publish again.
+
+:::tip Tag after the merge
+
+Create the tag only after the bump is merged, on the target branch. A tag on the pull request's own branch is not on `main` or `stableX.Y`, and the workflow refuses it.
+
+:::
+
+#### Why people do this, not the workflow
+
+The workflow used to raise the version, push a `release/v*` branch and tag it itself. On a `stableX.Y` branch GitHub refuses that. A new branch or tag there counts as a workflow change, because its `.github/workflows` differ from `main`. That needs a token with the `workflow` scope, which `GITHUB_TOKEN` never gets. We chose not to give that right to a bot.
+
+Now the release workflow needs only `GITHUB_TOKEN`, plus the App Store token and the signing key. You decide what ships and when.
+
+#### Prereleases from `main`
+
+A push to `main` still makes a GitHub prerelease `X.Y.0-dev.<timestamp>` on its own. It tags `main`'s head, raises nothing and skips the App Store.
+
+#### The release caller
+
+An app on this model ships this `.github/workflows/release.yml`:
+
+```yaml
+name: Release
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ConductionNL/.github/.github/workflows/release.yml@main
+    with:
+      release-type: >-
+        ${{ github.event_name == 'push' && 'unstable'
+        || contains(github.event.release.tag_name, '-beta.') && 'beta'
+        || contains(github.event.release.tag_name, '-rc.') && 'rc'
+        || 'stable' }}
+      branch-model: main
+      app-name: your-app-id
+    secrets: inherit
+```
+
+A release that a workflow creates with `GITHUB_TOKEN` does not start another run. So the `-dev` prereleases never trigger the `release` event.
 
 ### Branch rules
 

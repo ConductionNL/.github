@@ -64,7 +64,9 @@ on:
         # prerelease X.Y.0-dev.<ts> with no bump commit and no App Store upload.
         # `beta` X.Y.Z-beta.N comes from main or stableX.Y; `rc` and `stable`
         # come from stableX.Y only. A stable release ships exactly the version
-        # committed in that branch's info.xml.
+        # committed in that branch's info.xml. beta, rc and stable start from
+        # a GitHub release a person published (`release: published`); the
+        # caller derives release-type from its tag.
         description: "Branch model: development (dev/beta/main promotion) or main (main + stableX.Y, ADR-122)"
         required: false
         type: string
@@ -167,6 +169,18 @@ jobs:
             :
           elif [[ "${{ inputs.release-type }}" != "unstable" && "${{ inputs.release-type }}" != "beta" && "${{ inputs.release-type }}" != "stable" ]]; then
             echo "::error::Invalid release-type '${{ inputs.release-type }}'. Must be: unstable, beta, or stable (rc with branch-model main)"
+            exit 1
+          fi
+          # Branch model `main`: people cut beta, rc and stable releases by
+          # publishing a GitHub release on a tag they chose. This workflow only
+          # builds, signs and uploads it, so it never creates a branch or a tag
+          # (on a stableX.Y tree GitHub demands the `workflow` scope for that).
+          if [[ "${{ inputs.branch-model }}" == "main" && "${{ inputs.release-type }}" != "unstable" && "${{ github.event_name }}" != "release" ]]; then
+            echo "::error::With branch-model main, a ${{ inputs.release-type }} release starts from a published GitHub release, not from ${{ github.event_name }}. Merge the version bump, then publish a release for its tag. See docs/WayOfWork/release-process.md in ConductionNL/.github."
+            exit 1
+          fi
+          if [[ "${{ github.event_name }}" == "release" && "${{ inputs.branch-model }}" != "main" ]]; then
+            echo "::error::Publishing a GitHub release only drives the workflow with branch-model main."
             exit 1
           fi
           echo "Release type: ${{ inputs.release-type }}"
@@ -487,11 +501,57 @@ jobs:
         env:
           RELEASE_TYPE: ${{ inputs.release-type }}
           REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           INFO=$(grep -oP '(?<=<version>)[^<]+' appinfo/info.xml | head -1)
           CORE="${INFO%%-*}"
           [[ "$CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::appinfo/info.xml version '$INFO' is not X.Y.Z[-suffix]."; exit 1; }
+
+          # A published release: the tag is the version, and the tagged
+          # commit must already carry it and sit on the right branch.
+          if [ "$EVENT" = "release" ]; then
+            TAG="$REF_NAME"
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$ ]]; then
+              echo "::error::Release tag '$TAG' is not vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-rc.N."
+              exit 1
+            fi
+            NEW_VERSION="${TAG#v}"
+            case "$NEW_VERSION" in
+              *-beta.*) TAG_TYPE=beta ;;
+              *-rc.*) TAG_TYPE=rc ;;
+              *) TAG_TYPE=stable ;;
+            esac
+            if [ "$TAG_TYPE" != "$RELEASE_TYPE" ]; then
+              echo "::error::$TAG is a $TAG_TYPE tag, but the caller passed release-type $RELEASE_TYPE."
+              exit 1
+            fi
+            if [ "$INFO" != "$NEW_VERSION" ]; then
+              echo "::error::$TAG names a commit whose appinfo/info.xml says $INFO. Merge a pull request that sets <version>$NEW_VERSION</version>, then tag that merge commit."
+              exit 1
+            fi
+            STABLE="stable${CORE%.*}"
+            ON=""
+            for B in "$STABLE" main; do
+              if git rev-parse -q --verify "refs/remotes/origin/$B" >/dev/null \
+                 && git merge-base --is-ancestor HEAD "origin/$B"; then
+                ON="$B"
+                break
+              fi
+            done
+            if [ "$RELEASE_TYPE" != "beta" ] && [ "$ON" != "$STABLE" ]; then
+              echo "::error::$TAG is a $RELEASE_TYPE release, so its commit must be on $STABLE. It is not."
+              exit 1
+            fi
+            if [ -z "$ON" ]; then
+              echo "::error::$TAG must be on main or $STABLE. Its commit is on neither."
+              exit 1
+            fi
+            echo "NEW_VERSION=$NEW_VERSION" >> "$GITHUB_ENV"
+            echo "APP_NAME=${{ inputs.app-name }}" >> "$GITHUB_ENV"
+            echo "Release $RELEASE_TYPE $NEW_VERSION from the published release $TAG (on $ON)"
+            exit 0
+          fi
 
           LINE=""
           if [[ "$REF_NAME" =~ ^stable([0-9]+\.[0-9]+)$ ]]; then
@@ -811,6 +871,7 @@ jobs:
       # integration branch through a pull request, exactly as before.
       - name: Refuse to release from a rewritten checkout
         id: freshness
+        if: github.event_name != 'release'
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -862,7 +923,7 @@ jobs:
 
       - name: Commit the version bump
         id: bump
-        if: inputs.branch-model != 'main' || inputs.release-type != 'unstable'
+        if: github.event_name != 'release' && (inputs.branch-model != 'main' || inputs.release-type != 'unstable')
         env:
           # Creates the bump branch; GITHUB_TOKEN is refused there when the
           # parent differs from the default branch in workflow files.
@@ -1747,7 +1808,10 @@ jobs:
       # stays. Any body still over 120,000 characters is cut at a line
       # boundary, with a link to the full compare, so a long channel can
       # never block a release again.
+      # A published release already has its notes; the person who wrote them
+      # owns them.
       - name: Write release notes
+        if: github.event_name != 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TYPE: ${{ inputs.release-type }}
@@ -1823,6 +1887,7 @@ jobs:
           PY
 
       - name: Create GitHub release
+        if: github.event_name != 'release'
         uses: ncipollo/release-action@v1
         with:
           tag: v${{ env.NEW_VERSION }}
