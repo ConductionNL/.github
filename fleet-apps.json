@@ -45,7 +45,9 @@
     "versioniq"
   ],
   "main-branch": [
-    "openregister"
+    "openregister",
+    "thematiq",
+    "launchpad"
   ],
   "deprecated": [
     "zaakafhandelapp"
