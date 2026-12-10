@@ -41,7 +41,30 @@ flowchart LR
 
 ### Cutting a release
 
-A beta, release candidate or final release takes two steps.
+A beta, release candidate or final release takes two steps. A script does both for you, with your own GitHub login.
+
+#### With the script
+
+From a checkout of ConductionNL/.github, with `gh` logged in:
+
+```bash
+# 1. Open the pull request that raises the version
+scripts/release.py prepare beta --repo ConductionNL/openregister --branch stable2.1
+
+# 2. After that pull request is merged, publish the release
+scripts/release.py publish --repo ConductionNL/openregister --branch stable2.1
+```
+
+Pass `beta`, `rc` or `stable` to `prepare`. Add `--dry-run` to see the version without writing anything.
+
+The script works out the version from the branch:
+
+- `stableX.Y` only moves the patch. After `v2.1.47` comes `2.1.48`.
+- `main` carries the next minor, so a beta from `main` is `X.Y.0-beta.N`.
+- The `-beta.N` or `-rc.N` number is the last tag plus one.
+- A major is never computed. Raise `main`'s `info.xml` by hand for that.
+
+#### By hand
 
 **1. Raise the version.** Open a pull request that sets `<version>` in `appinfo/info.xml` to the version you want to ship. Update `info.version` in `openapi.json` too, when the app has one. Target the branch you release from:
 
