@@ -6,7 +6,7 @@ This walkthrough follows a realistic example: adding a publication search endpoi
 
 ## The Feature
 
-"Users of the tilburg-woo-ui frontend need to search for WOO publications by keyword. We need a search API endpoint in OpenCatalogi that returns matching publications with pagination."
+"Visitors of a Portaliq site need to search for WOO publications by keyword. We need a search API endpoint in OpenCatalogi that returns matching publications with pagination."
 
 ## Phase 1: Spec Building
 
@@ -35,8 +35,8 @@ Claude generates four files. Let's look at each:
 
 ## Summary
 
-Add a search API endpoint to OpenCatalogi that allows the tilburg-woo-ui
-frontend to search for WOO publications by keyword.
+Add a search API endpoint to OpenCatalogi that allows Portaliq sites
+to search for WOO publications by keyword.
 
 ## Motivation
 
@@ -46,7 +46,7 @@ to find specific publications by searching for keywords in titles and content.
 ## Affected Projects
 
 - [x] Project: `opencatalogi` — New search controller and service
-- [ ] Project: `tilburg-woo-ui` — Will consume the new endpoint (separate change)
+- [ ] Project: `portaliq` — Will consume the new endpoint (separate change)
 
 ## Scope
 
@@ -61,7 +61,7 @@ to find specific publications by searching for keywords in titles and content.
 
 - Advanced filtering (by date, category, etc.) — future change
 - Search suggestions / autocomplete — future change
-- Frontend UI changes — separate change in tilburg-woo-ui
+- Frontend UI changes — separate change in portaliq
 
 ## Approach
 
@@ -72,7 +72,7 @@ a public GET endpoint.
 ## Cross-Project Dependencies
 
 - Depends on OpenRegister's ObjectService for data access
-- tilburg-woo-ui will consume this endpoint (no changes needed there yet)
+- portaliq will consume this endpoint (no changes needed there yet)
 
 ## Rollback Strategy
 
@@ -147,9 +147,9 @@ The search endpoint MUST support pagination via `page` and `limit` parameters.
 
 The search endpoint MUST be accessible from cross-origin frontends.
 
-#### Scenario: Cross-origin request from tilburg-woo-ui
+#### Scenario: Cross-origin request from a Portaliq site
 
-- GIVEN the tilburg-woo-ui frontend running on localhost:3000
+- GIVEN a Portaliq site served from its own domain
 - WHEN it makes a GET request to the search endpoint
 - THEN the response MUST include `Access-Control-Allow-Origin: *`
 - AND the controller method MUST use @CORS, @NoCSRFRequired, @PublicPage annotations

@@ -17,7 +17,6 @@ Add one or more profiles with `--profile <name>`:
 | Profile         | What it adds                   |
 | --------------- | ------------------------------ |
 | `ai`            | AI/LLM services                |
-| `ui`            | Separate frontend UI container |
 | `exapps`        | ExApp sidecar containers       |
 | `solr`          | Solr search                    |
 | `elasticsearch` | Elasticsearch                  |
@@ -31,7 +30,7 @@ Add one or more profiles with `--profile <name>`:
 **Example:**
 
 ```bash
-docker compose --profile ui --profile exapps up -d
+docker compose --profile mail --profile exapps up -d
 ```
 
 For MCP browser pool configuration (Playwright sessions used by testing commands), see [playwright-setup.md](playwright-setup.md).
