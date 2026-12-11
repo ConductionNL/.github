@@ -80,7 +80,6 @@ docker compose -f .github/docker-compose.yml --profile mail --profile ai --profi
 | `matomo`                       | matomo, matomo-db                                                                               | Self-hosted web analytics (campaign reports)   | ~1 GB        |
 | `ai`                           | presidio, tgi-llm, dolphin-vlm, openanonymiser, exapp-openwebui                                 | AI/LLM services                                | ~40 GB + GPU |
 | `ollama`                       | ollama                                                                                          | Standalone LLM inference                       | ~16 GB + GPU |
-| `ui`                           | tilburg-woo-ui                                                                                  | Public WOO document frontend                   | ~256 MB      |
 | `exapps`                       | harp, redis                                                                                     | AppAPI infrastructure                          | ~1 GB        |
 | `commonground`                 | keycloak, redis                                                                                 | Common Ground identity (OIDC)                  | ~3 GB        |
 | `solr` / `search`              | solr, zookeeper                                                                                 | Solr search engine                             | ~1 GB        |
