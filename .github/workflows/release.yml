@@ -71,6 +71,22 @@ on:
         required: false
         type: string
         default: "development"
+    # Declared so a caller can pass exactly these instead of `secrets: inherit`.
+    # All optional: a caller that still inherits keeps working, and an absent
+    # secret reaches the steps as an empty string, as before.
+    secrets:
+      FLEET_DISPATCH_TOKEN:
+        description: "PAT for the version-bump push and pull request; falls back to github.token when empty"
+        required: false
+      NEXTCLOUD_SIGNING_KEY:
+        description: "Private key that signs the app package"
+        required: false
+      NEXTCLOUD_SIGNING_CERT:
+        description: "Certificate matching NEXTCLOUD_SIGNING_KEY"
+        required: false
+      NEXTCLOUD_APPSTORE_TOKEN:
+        description: "App Store API token that uploads the release"
+        required: false
 
 jobs:
   release:
