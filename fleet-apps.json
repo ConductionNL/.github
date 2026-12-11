@@ -47,7 +47,9 @@
   "main-branch": [
     "openregister",
     "thematiq",
-    "launchpad"
+    "launchpad",
+    "pipelinq",
+    "dossiq"
   ],
   "deprecated": [
     "zaakafhandelapp"
