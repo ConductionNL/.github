@@ -510,6 +510,11 @@ on:
         required: false
         type: string
         default: ""
+      e2e-redis:
+        description: "Run a Redis service in the Playwright job and point `memcache.distributed` and `memcache.locking` at it, so `occ` and the `php -S` server share one cache and one lock store. Default false: both tiers stay on APCu, which each PHP process tree holds for itself, so a value `occ` writes during a seed is invisible to the web server and the other way round. `memcache.local` stays on APCu either way."
+        required: false
+        type: boolean
+        default: false
       e2e-blocking:
         description: "Whether failing Playwright TESTS fail the Quality Report. Default TRUE, which is how it always worked. Set false while an app's suite is being worked down: only the step that runs the tests stops being fatal. The report shows the suite as failed and not blocking (⚠️, with its counts when the app's config has the html reporter), and the job carries a warning. Everything else in the E2E job still fails it and still blocks: an invalid `e2e-server`, a missing test directory or zero listed tests, a shard that loses a test, the spec-coverage threshold, `e2e-skip-blocking`, and the installs. A suite that hangs until the job's time limit ends `cancelled` and blocks too; a hang is not a test result."
         required: false
@@ -6477,6 +6482,16 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
+      redis:
+        # Only with `e2e-redis`. The tag is pinned, never `latest`.
+        image: ${{ inputs.e2e-server != 'none' && inputs.e2e-redis && 'redis:7.4.9-alpine' || '' }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
 
     steps:
       # ── `e2e-server`: WHAT THE SUITE RUNS AGAINST ───────────────────────────
@@ -6572,7 +6587,7 @@ jobs:
           # `opcache.revalidate_freq=0`, because specs and seed commands change
           # config/config.php through `occ` while the server runs, and the
           # default lets the server read the old file for up to 2 s.
-          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json, apcu
+          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json, apcu${{ inputs.e2e-redis && ', redis' || '' }}
           ini-values: apc.enable_cli=1, opcache.memory_consumption=256, opcache.interned_strings_buffer=16, opcache.max_accelerated_files=20000, opcache.revalidate_freq=0
           tools: composer:v2
 
@@ -6680,14 +6695,31 @@ jobs:
       #
       # Verified, not assumed — a cache that loads but stays inert looks
       # exactly like no cache at all, which is the failure being fixed.
+      #
+      # With `e2e-redis`, the distributed cache and the file locks move to the
+      # Redis service instead. APCu is per process tree, so every `occ` call
+      # (seed commands, specs shelling out) had a cache of its own that the
+      # web server never saw. Redis is the one store both read.
       - name: Configure the Nextcloud cache backend
         if: ${{ inputs.e2e-server != 'none' }}
+        env:
+          E2E_REDIS: ${{ inputs.e2e-redis }}
         run: |
           cd server
           php -r 'exit(extension_loaded("apcu") && ini_get("apc.enabled") ? 0 : 1);' \
             || { echo "::error::apcu is not loaded/enabled for the CLI SAPI; php -S would run without a cache and cache-backed tests would silently degrade."; exit 1; }
           php occ config:system:set memcache.local --value '\OC\Memcache\APCu'
-          php occ config:system:set memcache.distributed --value '\OC\Memcache\APCu'
+          if [ "$E2E_REDIS" = "true" ]; then
+            php -r '$r = new Redis(); exit($r->connect("127.0.0.1", 6379, 5) && $r->ping() ? 0 : 1);' \
+              || { echo "::error::e2e-redis is on, but the Redis service at 127.0.0.1:6379 does not answer PING from PHP."; exit 1; }
+            php occ config:system:set redis host --value '127.0.0.1'
+            php occ config:system:set redis port --value 6379 --type integer
+            php occ config:system:set memcache.distributed --value '\OC\Memcache\Redis'
+            php occ config:system:set memcache.locking --value '\OC\Memcache\Redis'
+            php occ config:system:get memcache.locking
+          else
+            php occ config:system:set memcache.distributed --value '\OC\Memcache\APCu'
+          fi
           php occ config:system:get memcache.distributed
 
       # ── Composer's DOWNLOAD cache, not `vendor/` ──────────────────────────
