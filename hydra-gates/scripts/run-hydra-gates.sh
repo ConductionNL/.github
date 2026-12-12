@@ -10224,21 +10224,21 @@ fi
 
 # ---------------------------------------------------------------------------
 # Gate 54: relation-dialect — enforce the ONE canonical OpenRegister relation
-# dialect (ADR-062 rules 6/7/10) across changed register files
+# dialect (ADR-127 Decisions 10 and 11) across changed register files
 # (lib/Settings/*register*.json + lib/Settings/register.d/*.json). A relation
 # is a schema PROPERTY carrying type:string (or array items), format:uuid and
 # $ref:<schemaKey> (same register set); x-relation-filter rides on that same
 # property. Bespoke per-schema dialects are banned. Observed 2026-07-08 across
 # the fleet detail-page redesign: decidesk's per-schema x-openregister-
 # relations blocks (nothing consumed them — retired) and scholiq's bare-string
-# FKs-by-convention (85 converted); procest's case.status proved the rule-10
-# lifecycle carve-out.
+# FKs-by-convention (85 converted).
 #
 # The helper checks: (a) banned x-openregister-relations dialect; (b) relation-
 # shaped property (format:uuid + relation description, no $ref) — property-level
 # diff-scoped like gate-51; (c) x-relation-filter misplacement / filter-on-non-
 # relation; (d) filter tokens (@objectId / @object.<field>, no two-hop, no
-# unknown/nonexistent field); (e) rule-10 frozen-lifecycle readOnly; (f) $ref
+# unknown/nonexistent field); (e) a status relation whose lifecycle has no
+# transitions, editable or readOnly (ADR-127 Decision 11); (f) $ref
 # targets resolve to a schema key in the register set (numeric $ref → WARN).
 #
 # Diff-scoped (ADR-020): only the changed register files are inspected, so
@@ -10276,7 +10276,7 @@ if [ "${#_rd_files[@]}" -gt 0 ]; then
         _rd_rc=$?
         if [ "${_rd_rc}" -ne 0 ]; then
             _rd_ran=0
-            _skip 54 "relation-dialect" wiring "check_relation_dialect.py exited ${_rd_rc} — ${#_rd_files[@]} register file(s) were in scope and no verdict was produced; non-canonical relation dialects (ADR-062 rules 6/7/10) are UNVERIFIED by this run, and so is its advisory WARN half. See ${_rd_log}.err."
+            _skip 54 "relation-dialect" wiring "check_relation_dialect.py exited ${_rd_rc} — ${#_rd_files[@]} register file(s) were in scope and no verdict was produced; non-canonical relation dialects (ADR-127 Decisions 10 and 11) are UNVERIFIED by this run, and so is its advisory WARN half. See ${_rd_log}.err."
         fi
     else
         _rd_ran=0
@@ -10320,7 +10320,7 @@ elif [ "${_rd_fail}" -gt 0 ]; then
 fi
 if [ "${#_rd_files[@]}" -eq 0 ]; then
     # AN UNOPENED SCOPE IS NEVER A PASS (#242/#240/#258/#268).
-    _skip 54 "relation-dialect" na "scope was empty — 0 lib/Settings/*register*.json (or register.d/*.json) file(s) in this repo or this diff, so NO relation property was inspected; non-canonical relation dialects (ADR-062 rules 6/7/10) are UNVERIFIED by this run."
+    _skip 54 "relation-dialect" na "scope was empty — 0 lib/Settings/*register*.json (or register.d/*.json) file(s) in this repo or this diff, so NO relation property was inspected; non-canonical relation dialects (ADR-127 Decisions 10 and 11) are UNVERIFIED by this run."
 elif [ "${_rd_ran}" -eq 1 ]; then
     if [ "${_rd_fail}" -eq 0 ]; then
         _pass 54 "relation-dialect"
