@@ -6784,6 +6784,7 @@ jobs:
             dir="server/apps/$name"
             [ -f "$dir/package.json" ] && [ -f "$dir/package-lock.json" ] || continue
             node -e "const s = require('./$dir/package.json').scripts || {}; process.exit(s.build ? 0 : 1)" || continue
+            [ -z "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] || continue
             IDS="${IDS}${name}@$(git -C "$dir" rev-parse HEAD);"
             PATHS="${PATHS}${dir}/js"$'\n'
           done
@@ -6855,6 +6856,14 @@ jobs:
           # `add` concatenates the two lists, exactly as the checkout step does.
           for name in $(printf '%s\n%s\n' '${{ inputs.additional-apps }}' '${{ inputs.e2e-additional-apps }}' | jq -r -s 'add // [] | .[].app'); do
             dir="server/apps/$name"
+            # An app that commits its bundle (nextcloud/activity, most upstream
+            # Nextcloud apps) ships the frontend it was released with, so it is
+            # served as committed and not rebuilt.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ]; then
+              echo "additional-app-frontend: $name commits its js/, so it is not rebuilt."
+              SKIPPED=$((SKIPPED + 1))
+              continue
+            fi
             if [ ! -f "$dir/package.json" ]; then
               echo "additional-app-frontend: $name has no package.json, nothing to build."
               SKIPPED=$((SKIPPED + 1))
@@ -6907,7 +6916,7 @@ jobs:
             # ::error:: below to appear.
             COUNT=0
             if [ -d "$dir/js" ]; then
-              COUNT=$(find "$dir/js" -maxdepth 1 -name '*.js' | wc -l)
+              COUNT=$(find "$dir/js" -maxdepth 1 \( -name '*.js' -o -name '*.mjs' \) | wc -l)
             fi
             echo "additional-app-frontend: $name emitted $COUNT JavaScript file(s) into $dir/js"
             if [ "$COUNT" -eq 0 ]; then
@@ -8874,6 +8883,14 @@ jobs:
           # `add` concatenates the two lists, exactly as the checkout step does.
           for name in $(printf '%s\n%s\n' '${{ inputs.additional-apps }}' '${{ inputs.e2e-additional-apps }}' | jq -r -s 'add // [] | .[].app'); do
             dir="server/apps/$name"
+            # An app that commits its bundle (nextcloud/activity, most upstream
+            # Nextcloud apps) ships the frontend it was released with, so it is
+            # served as committed and not rebuilt.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ]; then
+              echo "additional-app-frontend: $name commits its js/, so it is not rebuilt."
+              SKIPPED=$((SKIPPED + 1))
+              continue
+            fi
             if [ ! -f "$dir/package.json" ]; then
               echo "additional-app-frontend: $name has no package.json, nothing to build."
               SKIPPED=$((SKIPPED + 1))
@@ -8910,7 +8927,7 @@ jobs:
             # ::error:: below to appear.
             COUNT=0
             if [ -d "$dir/js" ]; then
-              COUNT=$(find "$dir/js" -maxdepth 1 -name '*.js' | wc -l)
+              COUNT=$(find "$dir/js" -maxdepth 1 \( -name '*.js' -o -name '*.mjs' \) | wc -l)
             fi
             echo "additional-app-frontend: $name emitted $COUNT JavaScript file(s) into $dir/js"
             if [ "$COUNT" -eq 0 ]; then
