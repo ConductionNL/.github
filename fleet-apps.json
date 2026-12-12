@@ -59,7 +59,12 @@
     "learniq",
     "shillinq",
     "stackiq",
-    "humaniq"
+    "humaniq",
+    "opencatalogi",
+    "integriq",
+    "filinq",
+    "portaliq",
+    "decidiq"
   ],
   "deprecated": [
     "zaakafhandelapp"
