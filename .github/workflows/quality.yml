@@ -6710,6 +6710,7 @@ jobs:
             || { echo "::error::apcu is not loaded/enabled for the CLI SAPI; php -S would run without a cache and cache-backed tests would silently degrade."; exit 1; }
           php occ config:system:set memcache.local --value '\OC\Memcache\APCu'
           if [ "$E2E_REDIS" = "true" ]; then
+            # shellcheck disable=SC2016 # PHP source, not shell
             php -r '$r = new Redis(); exit($r->connect("127.0.0.1", 6379, 5) && $r->ping() ? 0 : 1);' \
               || { echo "::error::e2e-redis is on, but the Redis service at 127.0.0.1:6379 does not answer PING from PHP."; exit 1; }
             php occ config:system:set redis host --value '127.0.0.1'
