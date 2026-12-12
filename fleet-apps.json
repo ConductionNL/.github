@@ -54,7 +54,12 @@
     "keepiq",
     "larpinq",
     "planninq",
-    "buildiq"
+    "buildiq",
+    "hermiq",
+    "learniq",
+    "shillinq",
+    "stackiq",
+    "humaniq"
   ],
   "deprecated": [
     "zaakafhandelapp"
