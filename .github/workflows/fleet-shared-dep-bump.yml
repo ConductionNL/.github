@@ -67,7 +67,9 @@
 # GitHub runs scheduled workflows from the repository's DEFAULT branch, and the
 # fleet's defaults are split roughly evenly between `development` and `main`.
 # A cron copied into each app would resolve locks against `main` for ten of
-# them. This clones `development` explicitly, for every app, from one place.
+# them. This clones each app's integration branch explicitly, from one place:
+# `main` for the fleet-apps.json `main-branch` apps (ADR-122), `development`
+# for the rest.
 #
 # ══════════════════════════════════════════════════════════════════════════
 # WHAT THIS DELIBERATELY DOES NOT DO
@@ -250,9 +252,12 @@ jobs:
           NPM_RANGE_ACTIVE=""
           for app in ${APPS}; do
             rm -rf "work/${app}"
-            if ! git clone -q --depth 1 --branch development \
+            # Apps in fleet-apps.json `main-branch` develop on main (ADR-122);
+            # their development branch is locked read-only.
+            BASE=$(jq -r --arg a "${app}" 'if ((."main-branch" // []) | index($a)) then "main" else "development" end' fleet-apps.json)
+            if ! git clone -q --depth 1 --branch "${BASE}" \
                  "https://x-access-token:${GH_TOKEN}@github.com/ConductionNL/${app}.git" "work/${app}" 2>/dev/null; then
-              row "${app} | - | - | no development branch, or clone refused"
+              row "${app} | - | - | no ${BASE} branch, or clone refused"
               continue
             fi
             cd "work/${app}" || continue
@@ -447,7 +452,7 @@ jobs:
             URL=""
             PR_ERR=""
             for attempt in 1 2 3 4 5; do
-              if PR_OUT=$(gh pr create --repo "ConductionNL/${app}" --base development --head "${BRANCH}" \
+              if PR_OUT=$(gh pr create --repo "ConductionNL/${app}" --base "${BASE}" --head "${BRANCH}" \
                             --title "chore(deps): refresh the shared Conduction locks" \
                             --body-file /tmp/body.md 2>&1); then
                 URL=$(printf '%s\n' "${PR_OUT}" | grep -oE 'https://github\.com/[^[:space:]]+/pull/[0-9]+' | tail -1)
