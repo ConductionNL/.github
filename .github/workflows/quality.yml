@@ -254,6 +254,11 @@ on:
         required: false
         type: boolean
         default: false
+      lockfile-sync-npm:
+        description: "Which npm the Lockfile Sync job runs `npm ci --dry-run` with. `engines` (default): the range in package.json `engines.npm`, or `^11` when there is none, installed over setup-node's bundled npm, because npm 10 accepts lockfiles npm 11 refuses. `bundled`: setup-node's own npm, which is what this job used before this input existed. Any other value is installed as an npm version or range, for example `11.6.2`."
+        required: false
+        type: string
+        default: "engines"
       enable-license-check:
         description: "Run dependency license compliance check (composer + npm)"
         required: false
@@ -2134,6 +2139,38 @@ jobs:
           node-version: "${{ inputs.node-version }}"
           cache: "npm"
           cache-dependency-path: "${{ inputs.frontend-path }}/package-lock.json"
+
+      # THE NPM THE REPO DECLARES, NOT THE ONE NODE BUNDLES. npm 10 accepts a
+      # lockfile that npm 11 refuses: openregister's lock lost three nested
+      # packages under `glob` to an npm 10 regeneration twice (openregister
+      # #14749, #15225), and every consumer's E2E setup then died on `npm ci`
+      # (launchpad runs 48750606787, 48983638343). A caller on
+      # `node-version: "22"` gets npm 10 from setup-node and would pass that
+      # lock here. `lockfile-sync-npm` picks the npm: `engines` (default) reads
+      # `engines.npm` from package.json and falls back to `^11` when there is
+      # none, `bundled` keeps setup-node's npm, anything else is an npm range.
+      - name: Install the npm the repo declares
+        if: steps.detect.outputs.run == 'true'
+        env:
+          WANT: ${{ inputs.lockfile-sync-npm }}
+        run: |
+          set -euo pipefail
+          if [ "$WANT" = "bundled" ]; then
+            echo "lockfile-sync-npm is 'bundled', so this check runs on setup-node's npm $(npm -v)."
+            exit 0
+          fi
+          if [ "$WANT" = "engines" ]; then
+            WANT="$(node -p "((require('./package.json').engines) || {}).npm || ''")"
+            if [ -z "$WANT" ]; then
+              WANT="^11"
+              echo "package.json declares no engines.npm, so this check uses npm ${WANT}."
+            fi
+          fi
+          if ! npm install -g "npm@${WANT}" --no-audit --no-fund >/dev/null 2>&1; then
+            echo "::warning::Could not install npm@${WANT}, so the lockfile is checked with setup-node's npm $(npm -v), which may accept a lockfile npm ${WANT} refuses."
+            exit 0
+          fi
+          echo "Lockfile sync runs on npm $(npm -v) (wanted ${WANT})."
 
       # `--ignore-scripts` because nothing is being built here and a lifecycle
       # script is a way for this check to fail for a reason that is not its
