@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detect version/state gates that can never close (ADR-076 rule 3).
+"""Detect version/state gates that can never close (hydra ADR-130 Decision 8, formerly ADR-106 rule 3).
 
 An app that does expensive setup — importing its OpenRegister configuration,
 bootstrapping registers, seeding schemas — normally guards it with a config
@@ -232,7 +232,7 @@ def main() -> int:
             print(
                 f"{app}: config key '{key}' is READ but never WRITTEN "
                 f"({refs} reference(s)) — the setup it guards runs on every call. "
-                f"Persist it next to the work it guards (ADR-076 rule 3), or add "
+                f"Persist it next to the work it guards (hydra ADR-130 Decision 8, formerly ADR-106 rule 3), or add "
                 f"'unclosable-gate exclude <reason>'."
             )
             failures += 1

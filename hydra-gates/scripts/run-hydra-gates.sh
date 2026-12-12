@@ -10704,7 +10704,7 @@ fi
 # `configuration_version` to decide whether its OpenRegister configuration was
 # imported. Nothing wrote it, so importFromApp() ran every request —
 # 354ms -> 255ms median once set (~28% of every request) and 14 schema lookups
-# per object create. ADR-076 rule 3.
+# per object create. hydra ADR-130 Decision 8, formerly ADR-106 rule 3.
 #
 # Diff-scoped per ADR-020: only runs when lib/ changed.
 # Suppress with a comment containing `unclosable-gate exclude <reason>`.
@@ -10734,13 +10734,13 @@ if [ -d lib ] && [ "${_ucg_scoped_out}" -eq 0 ]; then
         # branch used to be the only alternative to PASS, so a python3 that
         # exited 1 was reported as "config gate(s) read but never written".
         _ucg_why=$(head -3 "${_ucg_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
-        _skip 59 "unclosable-gate" wiring "check_unclosable_gate.py exited ${_ucg_rc} without printing its terminal summary line, so NO PHP composition root was judged and read-but-never-written config gates (ADR-076 rule 3) are UNVERIFIED by this run. Checker output: ${_ucg_why:-<empty>}. See ${_ucg_log}."
+        _skip 59 "unclosable-gate" wiring "check_unclosable_gate.py exited ${_ucg_rc} without printing its terminal summary line, so NO PHP composition root was judged and read-but-never-written config gates (hydra ADR-130 Decision 8, formerly ADR-106 rule 3) are UNVERIFIED by this run. Checker output: ${_ucg_why:-<empty>}. See ${_ucg_log}."
     else
         # The helper does not prefix its findings with `FAIL`, so the count
         # comes off its own terminal summary line rather than being invented.
         _ucg_n=$(grep -oE '^[0-9]+ unclosable gate\(s\)\.$' "${_ucg_log}" 2>/dev/null | grep -oE '^[0-9]+' | tail -1)
         case "${_ucg_n}" in ''|*[!0-9]*) _ucg_n=1 ;; esac
-        _fail 59 "unclosable-gate" "${_ucg_n} config gate(s) read but never written — guarded setup runs on every request (ADR-076 rule 3); see ${_ucg_log}"
+        _fail 59 "unclosable-gate" "${_ucg_n} config gate(s) read but never written — guarded setup runs on every request (hydra ADR-130 Decision 8, formerly ADR-106 rule 3); see ${_ucg_log}"
     fi
 elif [ ! -d lib ]; then
     _skip 59 "unclosable-gate" na "no lib/ in this repo — there is no PHP composition root in which a config gate could be read."
