@@ -49,7 +49,12 @@
     "thematiq",
     "launchpad",
     "pipelinq",
-    "dossiq"
+    "dossiq",
+    "versioniq",
+    "keepiq",
+    "larpinq",
+    "planninq",
+    "buildiq"
   ],
   "deprecated": [
     "zaakafhandelapp"
