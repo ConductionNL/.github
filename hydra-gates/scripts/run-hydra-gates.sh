@@ -11186,7 +11186,7 @@ fi
 # NOT flagged: their bodies run at resolution time, long after every app has
 # registered. Only register()-time resolution is the defect.
 #
-# Spec: openspec/architecture/adr-040-apphost-adoption.md
+# Spec: hydra openspec/architecture/adr-129-apphost-platform-services.md, Decision 1
 # ---------------------------------------------------------------------------
 # PRIVATE PER-INVOCATION LOG, like every other gate. This was a hardcoded
 # `/tmp/hydra-gate-apphost-autoload-prelude.log` — the exact shared-path
@@ -11217,7 +11217,7 @@ if [ -d lib/AppInfo ]; then
         # comes off its own terminal summary line rather than being invented.
         _aap_n=$(grep -oE '^[0-9]+ AppHost adoption\(s\) without the autoload prelude\.$' "${_aap_log}" 2>/dev/null | grep -oE '^[0-9]+' | tail -1)
         case "${_aap_n}" in ''|*[!0-9]*) _aap_n=1 ;; esac
-        _fail 64 "apphost-autoload-prelude" "${_aap_n} AppHost adoption(s) with no OpenRegister autoload prelude (ADR-040); see ${_aap_log}"
+        _fail 64 "apphost-autoload-prelude" "${_aap_n} AppHost adoption(s) with no OpenRegister autoload prelude (ADR-129 decision 1); see ${_aap_log}"
     fi
 else
     _skip 64 "apphost-autoload-prelude" na "no lib/AppInfo/ — this repo has no Nextcloud composition root, so there is no register() in which an AppHost reference could resolve too early."
