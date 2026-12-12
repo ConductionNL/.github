@@ -4344,9 +4344,18 @@ jobs:
           # to a different backend, and a suite that passes on sqlite while the
           # leg is named mysql is worse than no leg at all. Assert the server is
           # actually on the backend this leg claims.
+          # Both sides are normalised to the backend they mean: Nextcloud
+          # records an `--database sqlite` install as dbtype `sqlite3`, and a
+          # mariadb leg runs Nextcloud's `mysql` driver.
+          backend() {
+            case "$1" in
+              sqlite|sqlite3) echo sqlite3 ;;
+              mysql|mariadb) echo mysql ;;
+              *) echo "$1" ;;
+            esac
+          }
           ACTUAL=$(php occ config:system:get dbtype)
-          EXPECT="$DB"; [ "$DB" = "mariadb" ] && EXPECT="mysql"
-          if [ "$ACTUAL" != "$EXPECT" ]; then
+          if [ "$(backend "$ACTUAL")" != "$(backend "$DB")" ]; then
             echo "::error::This leg is named '$DB' but the server installed on '$ACTUAL'. The result would describe the wrong backend."
             exit 1
           fi
