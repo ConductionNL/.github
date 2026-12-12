@@ -239,6 +239,16 @@ jobs:
       - name: "Assert the WCAG audit runs on release builds only"
         run: python3 scripts/test-wcag-audit-step.py .github/workflows/quality.yml
 
+      # The PHPUnit job's install step fails a leg whose server is not on the
+      # backend the leg is named for. Its script is run from quality.yml with a
+      # stub `php`. Positive control first: with the comparison disabled, the
+      # mismatch cases must stop failing.
+      - name: "Positive control, a disabled database guard must fail the suite"
+        run: python3 scripts/test-database-backend-guard.py --positive-control .github/workflows/quality.yml
+
+      - name: "Assert the database guard accepts sqlite3 and rejects a fallback"
+        run: python3 scripts/test-database-backend-guard.py .github/workflows/quality.yml
+
   phpunit-shard-plan:
     name: "A sharded PHPUnit run cannot lose a test file"
     runs-on: ubuntu-latest
