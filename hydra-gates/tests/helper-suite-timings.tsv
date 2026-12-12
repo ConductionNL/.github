@@ -26,6 +26,7 @@ test_check_exclusion_evidence.py	0
 test_check_forbidden_patterns.py	0
 test_check_form_labels.py	0
 test_check_header_action_budget.py	0
+test_check_human_task_mechanism.py	0
 test_check_icon_vocabulary.py	0
 test_check_initial_state.py	0
 test_check_js_call_sites.py	0
@@ -144,6 +145,7 @@ test_lib_commonjs_scope.sh	0
 test_manifest_diff_scope.py	0
 test_manifest_scope_filter.js	0
 test_or_abstraction_exceptions.sh	2
+test_or_abstraction_human_task.sh	9
 test_or_abstraction_pdok.sh	1
 test_php_template_scope.py	0
 test_rate_component_views.py	0

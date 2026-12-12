@@ -5359,7 +5359,9 @@ if [ -d lib ]; then
             [ -z "${_or_abs_warn}" ] && _or_abs_warn=$(_count '^\s+\[' "${_or_abs_log}")
             if [ "${_or_abs_warn}" -gt 0 ]; then
                 echo "  [gate-23] OR-abstraction anti-patterns — ${_or_abs_warn} rule(s) MATCHED and are reported WARN-only until the bake-in epoch (they do not fail this run, and they will once it passes):"
-                grep -E '^  \[|^    ' "${_or_abs_log}" 2>/dev/null | head -40 | sed 's/^/  /'
+                # `(warn) [human-task-mechanism]` rows sit on their own WARN
+                # epoch and are left out of the BLOCK count below on purpose.
+                grep -E '^  \[|^  \(warn\) \[|^    ' "${_or_abs_log}" 2>/dev/null | head -40 | sed 's/^/  /'
             fi
             echo "[hydra-gates] gate-23 or-abstraction-anti-patterns: ${_or_abs_warn} rule(s) matched (see ${_or_abs_log}); $(sed -n 's/.*\bmode=\([A-Z]*\).*/\1/p' "${_or_abs_log}" | tail -1) mode."
             _pass 23 "or-abstraction-anti-patterns"
