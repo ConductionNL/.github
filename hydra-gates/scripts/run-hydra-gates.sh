@@ -3456,12 +3456,20 @@ fi
 #  2. #[PublicPage] / @PublicPage with requireAdmin() / isAdmin() / userSession
 #     getUser() null-check in body → mismatch. Public means no auth; having
 #     body checks means the annotation lies to routers and reviewers.
+#  3. The missing action gate (ADR-132 Decision 12): a #[NoAdminRequired]
+#     method reached by POST/PUT/PATCH/DELETE with no requireAction(), no
+#     authorize<Thing>(), no tenant scope and no admin check. ADR-132 makes
+#     this HARD on the day it is accepted. Until then it is a WARNING; the
+#     switch is the default of _SEM_MISSING_ACTION_BLOCKING below, 0 -> 1.
+#     A redundant requireAction() under #[AuthorizedAdminSetting] prints a
+#     NOTE and never counts.
 #
-# See ADR-005 (security — attribute must match actual requirement) and
-# ADR-016 (routes — gate-5 syntactic, gate-9 semantic).
+# See ADR-132 (security, auth and credentials; supersedes ADR-005, ADR-023 and
+# ADR-055) and ADR-016 (routes — gate-5 syntactic, gate-9 semantic).
 # ---------------------------------------------------------------------------
 _sem_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-semantic-auth.log
 : > "${_sem_log}"
+_SEM_MISSING_ACTION_BLOCKING="${HYDRA_GATE_MISSING_ACTION_BLOCKING:-0}"
 
 # W28 (2026-04-24 warnings list) — gate-9 was a flat-regex implementation
 # that broke on nested `}` inside the if-body (closures, array literals,
@@ -3509,9 +3517,11 @@ if [ "${#_sem_files[@]}" -gt 0 ]; then
         # a count.
         _sem_err="${_sem_log}.err"
         : > "${_sem_err}"
-        python3 "${_sem_helper}" "${_sem_files[@]}" \
-            >> "${_sem_log}" 2>"${_sem_err}"
+        python3 "${_sem_helper}" --routes-root . "${_sem_files[@]}" \
+            > "${_sem_log}.all" 2>"${_sem_err}"
         _sem_rc=$?
+        grep -v '^NOTE ' "${_sem_log}.all" >> "${_sem_log}" 2>/dev/null
+        grep '^NOTE ' "${_sem_log}.all" 2>/dev/null | sed 's/^NOTE /[gate-9] NOTE: /' | head -20
         if [ "${_sem_rc}" -ne 0 ]; then
             _sem_ran=0
             _sem_why=$(head -3 "${_sem_err}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
@@ -3523,11 +3533,19 @@ if [ "${#_sem_files[@]}" -gt 0 ]; then
     fi
 fi
 if [ "${_sem_ran}" -eq 1 ]; then
-    _sem_fail=$(wc -l < "${_sem_log}" 2>/dev/null || echo 0)
-    if [ "${_sem_fail}" -eq 0 ]; then
-        _pass 9 "semantic-auth"
+    _sem_missing=$(grep -c 'rule=no-admin-required-write-without-action-gate' "${_sem_log}" 2>/dev/null)
+    _sem_fail=$(grep -vc 'rule=no-admin-required-write-without-action-gate' "${_sem_log}" 2>/dev/null)
+    _sem_missing=${_sem_missing:-0}
+    _sem_fail=${_sem_fail:-0}
+    echo "[gate-9] semantic-auth: checked ${#_sem_files[@]} controller file(s): ${_sem_fail} attribute-vs-body mismatch(es), ${_sem_missing} #[NoAdminRequired] write(s) without an action gate"
+    if [ "${_sem_fail}" -gt 0 ]; then
+        _fail 9 "semantic-auth" "${_sem_fail} attribute-vs-body mismatch(es), ${_sem_missing} #[NoAdminRequired] write(s) without an action gate — see ${_sem_log}"
+    elif [ "${_sem_missing}" -gt 0 ] && [ "${_SEM_MISSING_ACTION_BLOCKING}" = "1" ]; then
+        _fail 9 "semantic-auth" "${_sem_missing} #[NoAdminRequired] write(s) without an action gate (no requireAction(), authorize<Thing>(), tenant scope or admin check; ADR-132) — see ${_sem_log}"
+    elif [ "${_sem_missing}" -gt 0 ]; then
+        _warn 9 "semantic-auth" "${_sem_missing} #[NoAdminRequired] write(s) without an action gate (no requireAction(), authorize<Thing>(), tenant scope or admin check). WARNING until ADR-132 is accepted, then HARD (HYDRA_GATE_MISSING_ACTION_BLOCKING=1 now) — see ${_sem_log}"
     else
-        _fail 9 "semantic-auth" "${_sem_fail} attribute-vs-body mismatch(es) — see ${_sem_log}"
+        _pass 9 "semantic-auth"
     fi
 fi
 
