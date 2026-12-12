@@ -496,10 +496,15 @@ on:
         type: boolean
         default: true
       e2e-shards:
-        description: "Split the Playwright suite across this many runners, 1 to 8. OPT-IN, default 1, and 1 runs exactly one job with exactly the command line it always ran. Above 1, the E2E job becomes a matrix of legs, each with its own Nextcloud and its own database (with `e2e-server: none`, its own config webServer instead), each running `npx playwright test --shard=<i>/<n>`. Every leg exports E2E_SHARD_INDEX and E2E_SHARD_TOTAL so the app's config can size its own globalTimeout (it is per process, so per shard). Before any test runs, each leg lists every shard and FAILS if one test the unsharded suite would run is on no shard. Read the note on the playwright job before opting in: Playwright never shards a project that another project depends on, so a config with project `dependencies` can end up running most of its suite on every leg."
+        description: "Split the Playwright suite across this many runners, 1 to 16. OPT-IN, default 1, and 1 runs exactly one job with exactly the command line it always ran. Above 1, the E2E job becomes a matrix of legs, each with its own Nextcloud and its own database (with `e2e-server: none`, its own config webServer instead), each running `npx playwright test --shard=<i>/<n>`. Every leg exports E2E_SHARD_INDEX and E2E_SHARD_TOTAL so the app's config can size its own globalTimeout (it is per process, so per shard). Before any test runs, each leg lists every shard and FAILS if one test the unsharded suite would run is on no shard. Read the note on the playwright job before opting in: Playwright never shards a project that another project depends on, so a config with project `dependencies` can end up running most of its suite on every leg."
         required: false
         type: number
         default: 1
+      e2e-timeout-minutes:
+        description: "The Playwright job's `timeout-minutes`, per leg. Default 45, the cap every caller has always had. Setup (server, apps, frontend build, seed) takes 10 to 12 minutes of it before the first test runs, so a suite whose `globalTimeout` is near the remainder needs this raised."
+        required: false
+        type: number
+        default: 45
       e2e-server:
         description: "What the Playwright suite runs against. `nextcloud` (default): the E2E job checks out a Nextcloud server, installs it, enables the app and serves it on :8080, exactly as before this input existed. `none`: the job starts NO server — no Nextcloud, no PHP, no database, no app install — and the suite is expected to start its own through the `webServer` in its Playwright config, such as the Vite harness of a component library that has no app to install. `enable-axe` scans the Nextcloud server, so `none` with `enable-axe: true` fails the job by name. Every Nextcloud-only step is skipped, BASE_URL / NEXTCLOUD_URL / the admin credentials are exported empty, the app's frontend is not built (the config's webServer serves what it tests; anything else it needs goes in `e2e-setup-command`), and the test files are counted by Playwright's own `--list` instead of by `*.spec.*` file name. `e2e-shards` works the same in both."
         required: false
@@ -6418,13 +6423,13 @@ jobs:
     # below reports that as a warning, because it is the slow direction, not
     # the lossy one.
     #
-    # The lookup table expands 1..8. Anything else falls back to one leg, and
+    # The lookup table expands 1..16. Anything else falls back to one leg, and
     # the partition step then fails that leg by name, so a typo cannot quietly
     # turn sharding off.
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', inputs.e2e-shards)] || fromJSON('[1]') }}
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8],"9":[1,2,3,4,5,6,7,8,9],"10":[1,2,3,4,5,6,7,8,9,10],"11":[1,2,3,4,5,6,7,8,9,10,11],"12":[1,2,3,4,5,6,7,8,9,10,11,12],"13":[1,2,3,4,5,6,7,8,9,10,11,12,13],"14":[1,2,3,4,5,6,7,8,9,10,11,12,13,14],"15":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"16":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}')[format('{0}', inputs.e2e-shards)] || fromJSON('[1]') }}
     # `frontend-build` is a dependency purely so its artifact is available to
     # download — NOT a gate. The `if:` above contains `!cancelled()`, which
     # suppresses the implicit `success()` on needs, so a failed or skipped
@@ -6456,7 +6461,8 @@ jobs:
     # 1.6h before the `visual`/`docs-capture` projects were excluded. 45
     # minutes leaves a wide margin over every healthy run while turning a hang
     # into a failure in under an hour instead of burning a runner for six.
-    timeout-minutes: 45
+    # `e2e-timeout-minutes` (default 45) lets a large suite raise it.
+    timeout-minutes: ${{ inputs.e2e-timeout-minutes }}
     # Read-only token, none persisted to disk: this job runs sibling apps'
     # code. See the comment on `phpunit` (keepiq#881).
     permissions:
@@ -7193,8 +7199,8 @@ jobs:
           NC_ADMIN_PASS: ${{ inputs.e2e-server != 'none' && 'admin' || '' }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$SHARDS_INPUT" | grep -Eq '^[1-8]$'; then
-            echo "::error::e2e-shards is '${SHARDS_INPUT}'. It must be a whole number from 1 to 8. This leg ran the suite as ONE shard instead, so the value you set is not in effect."
+          if ! printf '%s' "$SHARDS_INPUT" | grep -Eq '^([1-9]|1[0-6])$'; then
+            echo "::error::e2e-shards is '${SHARDS_INPUT}'. It must be a whole number from 1 to 16. This leg ran the suite as ONE shard instead, so the value you set is not in effect."
             exit 1
           fi
           export E2E_SHARD_TOTAL="$SHARDS_INPUT"
@@ -7649,10 +7655,10 @@ jobs:
           # Which shard this leg is, for the app's own config. `globalTimeout`
           # is per Playwright process, so per shard, and only the app knows
           # what budget a shard of its suite needs. 1 of 1 when not sharded.
-          # A value outside 1..8 ran as one leg and was failed by the
+          # A value outside 1..16 ran as one leg and was failed by the
           # partition step before this one, so it never reaches here.
           E2E_SHARD_INDEX: ${{ matrix.shard }}
-          E2E_SHARD_TOTAL: ${{ (inputs.e2e-shards >= 1 && inputs.e2e-shards <= 8) && inputs.e2e-shards || 1 }}
+          E2E_SHARD_TOTAL: ${{ (inputs.e2e-shards >= 1 && inputs.e2e-shards <= 16) && inputs.e2e-shards || 1 }}
 
       - name: Name a failed suite that does not block
         if: ${{ steps.suite.outcome == 'failure' && !inputs.e2e-blocking }}
