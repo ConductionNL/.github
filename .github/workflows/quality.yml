@@ -5920,7 +5920,10 @@ jobs:
           $_SERVER['PHP_SELF'] = '/index.php';
           require __DIR__ . '/index.php';
           ROUTER
-          php -S 0.0.0.0:8080 ci-router.php &
+          # PHP's own upload limits (2M per file, 8M per request) are what
+          # `php -S` serves with unless raised here, so a test uploading a
+          # larger file got a size error no real deployment would give.
+          php -d upload_max_filesize=64M -d post_max_size=64M -S 0.0.0.0:8080 ci-router.php &
           sleep 3
           curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/status.php || echo "Server not ready"
         env:
@@ -7433,7 +7436,10 @@ jobs:
           $_SERVER['PHP_SELF'] = '/index.php';
           require __DIR__ . '/index.php';
           ROUTER
-          php -S 0.0.0.0:8080 ci-router.php > /tmp/php-server.log 2>&1 &
+          # PHP's own upload limits (2M per file, 8M per request) are what
+          # `php -S` serves with unless raised here, so a test uploading a
+          # larger file got a size error no real deployment would give.
+          php -d upload_max_filesize=64M -d post_max_size=64M -S 0.0.0.0:8080 ci-router.php > /tmp/php-server.log 2>&1 &
           PHP_PID=$!
           echo "${PHP_PID}" > /tmp/php-server.pid
           timeout 15 bash -c 'until curl -sf -o /dev/null http://localhost:8080/status.php; do sleep 0.5; done' || {
@@ -9051,7 +9057,10 @@ jobs:
           $_SERVER['PHP_SELF'] = '/index.php';
           require __DIR__ . '/index.php';
           ROUTER
-          php -S 0.0.0.0:8080 ci-router.php > /tmp/php-server.log 2>&1 &
+          # PHP's own upload limits (2M per file, 8M per request) are what
+          # `php -S` serves with unless raised here, so a test uploading a
+          # larger file got a size error no real deployment would give.
+          php -d upload_max_filesize=64M -d post_max_size=64M -S 0.0.0.0:8080 ci-router.php > /tmp/php-server.log 2>&1 &
           PHP_PID=$!
           echo "${PHP_PID}" > /tmp/php-server.pid
           timeout 15 bash -c 'until curl -sf -o /dev/null http://localhost:8080/status.php; do sleep 0.5; done' || {
