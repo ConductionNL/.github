@@ -282,12 +282,42 @@ def _short(class_name: str) -> str:
     return class_name.lstrip('\\').rsplit('\\', 1)[-1]
 
 
+# A file outside lib/AppInfo is a registration file when it calls one of the
+# IBootstrap / dispatcher registration methods or the filtered subscription.
+# OpenRegister moved its registrations out of Application.php into registrar
+# classes (lib/Listener/ListenerRegistrar.php and friends); reading only
+# lib/AppInfo made `--all` check ZERO registrations there while printing PASS.
+_REGISTRATION_FILE_RE = re.compile(
+    r'(?<![A-Za-z0-9_])(?:registerEventListener|addServiceListener)\s*\('
+    r'|ObjectEventSubscription\s*::\s*subscribe\s*\('
+)
+
+
 def appinfo_files(repo: Path) -> list[Path]:
-    """Every file that can carry an event-listener registration."""
-    base = repo / 'lib' / 'AppInfo'
-    if not base.is_dir():
+    """Every file that can carry an event-listener registration.
+
+    lib/AppInfo always counts. Any other PHP file under lib/ counts when its
+    code (comments stripped) calls a registration method, so an app that
+    delegates registration to registrar classes is still inspected.
+    """
+    lib = repo / 'lib'
+    if not lib.is_dir():
         return []
-    return sorted(p for p in base.rglob('*.php'))
+    base = lib / 'AppInfo'
+    found = set(base.rglob('*.php')) if base.is_dir() else set()
+    for path in lib.rglob('*.php'):
+        if path in found:
+            continue
+        try:
+            raw = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        if ('registerEventListener' not in raw and 'addServiceListener' not in raw
+                and 'ObjectEventSubscription' not in raw):
+            continue
+        if _REGISTRATION_FILE_RE.search(_strip_comments(raw)):
+            found.add(path)
+    return sorted(found)
 
 
 def parse_registrations(path: Path) -> list[dict]:
@@ -557,8 +587,10 @@ def analyse_listener(path: Path) -> dict:
     spans = _method_spans(lines)
 
     code = _strip_comments(raw)
+    # The deferral contract is reachable through the service or its interface
+    # (openregister injects `ListenerDeferralInterface`); both carry the actor.
     defers = bool(
-        re.search(r'(?<![A-Za-z0-9_])ListenerDeferralService(?![A-Za-z0-9_])', code)
+        re.search(r'(?<![A-Za-z0-9_])ListenerDeferral(?:Service|Interface)(?![A-Za-z0-9_])', code)
         and re.search(r'->\s*defer\s*\(', code)
     )
 
@@ -599,7 +631,7 @@ def main() -> int:
     repo = Path(args.repo).resolve()
     infos = appinfo_files(repo)
     if not infos:
-        print('checked 0 registration(s) — no lib/AppInfo, nothing to place.')
+        print('checked 0 registration(s) — no registration file under lib/, nothing to place.')
         return EXIT_NOT_APPLICABLE
 
     if args.all:

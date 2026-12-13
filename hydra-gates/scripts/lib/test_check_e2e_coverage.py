@@ -791,6 +791,42 @@ class GateModeTest(unittest.TestCase):
         self.assertIn("PASS", out)
         self.assertNotIn("WARN", out)
 
+    def test_an_anchorless_citation_warns_and_does_not_block(self):
+        """`@e2e openspec/specs/<x>/spec.md` with no `#` names a file.
+
+        It credits nothing, and before this the gate skipped it in silence
+        (dossiq e2e-citation-integrity 5.2). Advisory, like the cited
+        exclusion: dossiq alone carries 13 on purpose.
+        """
+        base = self._existing_spec("openspec/specs/my-spec/spec.md",
+                                   SPEC_WITH_EXCLUSION)
+        _write(self.root, "tests/e2e/my.spec.ts",
+               "// @e2e my-spec::another-covered\n"
+               "test('x', async ({ page }) => { await expect(page).toHaveTitle(/x/) })\n"
+               "// @e2e openspec/specs/my-spec/spec.md\n"
+               "test('y', async ({ page }) => { await expect(page).toHaveTitle(/y/) })\n"
+               "// the page is described in openspec/specs/my-spec/spec.md, see @e2e openspec/specs/my-spec/spec.md\n")
+        self._commit("cite a spec file without an anchor")
+        rc, out = self._gate(base)
+
+        self.assertEqual(rc, 0, "an anchorless citation must not fail the gate")
+        self.assertIn("PASS", out)
+        self.assertIn("WARN tests/e2e/my.spec.ts:3 — `@e2e openspec/specs/my-spec/spec.md`", out)
+        # The prose mention on line 5 is not a directive and is not reported.
+        self.assertNotIn("my.spec.ts:5", out)
+
+    def test_an_anchored_path_citation_does_not_warn(self):
+        base = self._existing_spec("openspec/specs/my-spec/spec.md",
+                                   SPEC_WITH_EXCLUSION)
+        _write(self.root, "tests/e2e/my.spec.ts",
+               "// @e2e openspec/specs/my-spec/spec.md#another-covered\n"
+               "test('x', async ({ page }) => { await expect(page).toHaveTitle(/x/) })\n")
+        self._commit("cite with an anchor")
+        rc, out = self._gate(base)
+        self.assertEqual(rc, 0)
+        self.assertIn("PASS", out)
+        self.assertNotIn("WARN", out)
+
     def test_whole_spec_exclude_passes_all_scenarios(self):
         base = self._existing_spec("openspec/specs/backend-spec/spec.md",
                                    WHOLE_SPEC_EXCLUDED)

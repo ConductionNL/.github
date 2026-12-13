@@ -52,6 +52,11 @@ on:
         required: false
         type: string
         default: ""
+      extra-rsync-includes:
+        description: "rsync --include flags placed before the default excludes, for runtime files under an excluded path (e.g. --include='/data/' --include='/data/templates/***')"
+        required: false
+        type: string
+        default: ""
       branch-model:
         # `development`: the dev -> beta -> main promotion flow.
         # `main`: ADR-122. Work lands on main, which carries the next line in
@@ -59,11 +64,29 @@ on:
         # prerelease X.Y.0-dev.<ts> with no bump commit and no App Store upload.
         # `beta` X.Y.Z-beta.N comes from main or stableX.Y; `rc` and `stable`
         # come from stableX.Y only. A stable release ships exactly the version
-        # committed in that branch's info.xml.
+        # committed in that branch's info.xml. beta, rc and stable start from
+        # a GitHub release a person published (`release: published`); the
+        # caller derives release-type from its tag.
         description: "Branch model: development (dev/beta/main promotion) or main (main + stableX.Y, ADR-122)"
         required: false
         type: string
         default: "development"
+    # Declared so a caller can pass exactly these instead of `secrets: inherit`.
+    # All optional: a caller that still inherits keeps working, and an absent
+    # secret reaches the steps as an empty string, as before.
+    secrets:
+      FLEET_DISPATCH_TOKEN:
+        description: "PAT for the version-bump push and pull request; falls back to github.token when empty"
+        required: false
+      NEXTCLOUD_SIGNING_KEY:
+        description: "Private key that signs the app package"
+        required: false
+      NEXTCLOUD_SIGNING_CERT:
+        description: "Certificate matching NEXTCLOUD_SIGNING_KEY"
+        required: false
+      NEXTCLOUD_APPSTORE_TOKEN:
+        description: "App Store API token that uploads the release"
+        required: false
 
 jobs:
   release:
@@ -162,6 +185,18 @@ jobs:
             :
           elif [[ "${{ inputs.release-type }}" != "unstable" && "${{ inputs.release-type }}" != "beta" && "${{ inputs.release-type }}" != "stable" ]]; then
             echo "::error::Invalid release-type '${{ inputs.release-type }}'. Must be: unstable, beta, or stable (rc with branch-model main)"
+            exit 1
+          fi
+          # Branch model `main`: people cut beta, rc and stable releases by
+          # publishing a GitHub release on a tag they chose. This workflow only
+          # builds, signs and uploads it, so it never creates a branch or a tag
+          # (on a stableX.Y tree GitHub demands the `workflow` scope for that).
+          if [[ "${{ inputs.branch-model }}" == "main" && "${{ inputs.release-type }}" != "unstable" && "${{ github.event_name }}" != "release" ]]; then
+            echo "::error::With branch-model main, a ${{ inputs.release-type }} release starts from a published GitHub release, not from ${{ github.event_name }}. Merge the version bump, then publish a release for its tag. See docs/WayOfWork/release-process.md in ConductionNL/.github."
+            exit 1
+          fi
+          if [[ "${{ github.event_name }}" == "release" && "${{ inputs.branch-model }}" != "main" ]]; then
+            echo "::error::Publishing a GitHub release only drives the workflow with branch-model main."
             exit 1
           fi
           echo "Release type: ${{ inputs.release-type }}"
@@ -482,11 +517,57 @@ jobs:
         env:
           RELEASE_TYPE: ${{ inputs.release-type }}
           REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           INFO=$(grep -oP '(?<=<version>)[^<]+' appinfo/info.xml | head -1)
           CORE="${INFO%%-*}"
           [[ "$CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::appinfo/info.xml version '$INFO' is not X.Y.Z[-suffix]."; exit 1; }
+
+          # A published release: the tag is the version, and the tagged
+          # commit must already carry it and sit on the right branch.
+          if [ "$EVENT" = "release" ]; then
+            TAG="$REF_NAME"
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$ ]]; then
+              echo "::error::Release tag '$TAG' is not vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-rc.N."
+              exit 1
+            fi
+            NEW_VERSION="${TAG#v}"
+            case "$NEW_VERSION" in
+              *-beta.*) TAG_TYPE=beta ;;
+              *-rc.*) TAG_TYPE=rc ;;
+              *) TAG_TYPE=stable ;;
+            esac
+            if [ "$TAG_TYPE" != "$RELEASE_TYPE" ]; then
+              echo "::error::$TAG is a $TAG_TYPE tag, but the caller passed release-type $RELEASE_TYPE."
+              exit 1
+            fi
+            if [ "$INFO" != "$NEW_VERSION" ]; then
+              echo "::error::$TAG names a commit whose appinfo/info.xml says $INFO. Merge a pull request that sets <version>$NEW_VERSION</version>, then tag that merge commit."
+              exit 1
+            fi
+            STABLE="stable${CORE%.*}"
+            ON=""
+            for B in "$STABLE" main; do
+              if git rev-parse -q --verify "refs/remotes/origin/$B" >/dev/null \
+                 && git merge-base --is-ancestor HEAD "origin/$B"; then
+                ON="$B"
+                break
+              fi
+            done
+            if [ "$RELEASE_TYPE" != "beta" ] && [ "$ON" != "$STABLE" ]; then
+              echo "::error::$TAG is a $RELEASE_TYPE release, so its commit must be on $STABLE. It is not."
+              exit 1
+            fi
+            if [ -z "$ON" ]; then
+              echo "::error::$TAG must be on main or $STABLE. Its commit is on neither."
+              exit 1
+            fi
+            echo "NEW_VERSION=$NEW_VERSION" >> "$GITHUB_ENV"
+            echo "APP_NAME=${{ inputs.app-name }}" >> "$GITHUB_ENV"
+            echo "Release $RELEASE_TYPE $NEW_VERSION from the published release $TAG (on $ON)"
+            exit 0
+          fi
 
           LINE=""
           if [[ "$REF_NAME" =~ ^stable([0-9]+\.[0-9]+)$ ]]; then
@@ -785,46 +866,32 @@ jobs:
       # median. Waiting your turn does not make your checkout current. The run
       # that goes first is precisely the stale one.
       #
-      # So read the remote tip and stop if the branch has moved. This sits
+      # So read the remote tip before anything leaves the runner. This sits
       # immediately before `Commit the version bump`, the first step with any
-      # effect outside the runner, so stopping here leaves no release branch,
-      # no pull request, no tag, no package and no App Store entry behind.
+      # effect outside the runner.
       #
       # Three outcomes, deliberately different:
       #
       #   unchanged  proceed.
-      #   advanced   the tip is a descendant of our sha. Fail, naming the run
-      #              that supersedes this one. It is a real failure to publish
-      #              here, and skipping quietly would be a release that nobody
-      #              can tell from one that never needed to happen.
-      #   diverged   the branch was rewritten under us. Fail, harder.
+      #   advanced   the tip is a descendant of our sha. Proceed and publish
+      #              the commit that was built, but leave the pull requests
+      #              merged after it out of the release notes; the next run
+      #              releases them. Standing down here meant that on a busy
+      #              branch no release ever published (dossiq, 3 Dec 2026:
+      #              four runs in a row).
+      #   diverged   the branch was rewritten under us. Fail.
       #
       # This step only READS. `git ls-remote` and a fetch into FETCH_HEAD: no
       # push, no force-push, no local or remote branch moved. The version bump
       # keeps going to its own `release/v<version>` branch and reaching the
       # integration branch through a pull request, exactly as before.
-      - name: Refuse to release from a superseded checkout
+      - name: Refuse to release from a rewritten checkout
+        id: freshness
+        if: github.event_name != 'release'
         env:
-          GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-
-          # Never silence the call a conclusion is drawn from: a rate-limited
-          # `gh` that is read as "no successor run" would turn this guard into
-          # a random release failure. One retry, then an explicit error.
-          api_get() {
-            local path="$1" jq_expr="$2" out=""
-            for attempt in 1 2; do
-              if out="$(gh api "${path}" --jq "${jq_expr}")"; then
-                printf '%s' "${out}"
-                return 0
-              fi
-              echo "GitHub API call failed (attempt ${attempt}): ${path}" >&2
-              if [ "${attempt}" = "1" ]; then sleep 5; fi
-            done
-            return 1
-          }
 
           TRIGGER_SHA="${GITHUB_SHA}"
           REMOTE_TIP="$(git ls-remote origin "refs/heads/${REF_NAME}" | cut -f1)"
@@ -839,6 +906,7 @@ jobs:
 
           if [ "${REMOTE_TIP}" = "${TRIGGER_SHA}" ]; then
             echo "The checkout is current: ${REF_NAME} is still at ${TRIGGER_SHA}."
+            echo "later_prs=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -852,47 +920,32 @@ jobs:
           fi
 
           BEHIND="$(git rev-list --count "${TRIGGER_SHA}..${NEW_TIP}")"
+          # Pull requests merged after the built commit, read from the
+          # "(#123)" in squash titles and "Merge pull request #123" subjects.
+          LATER_PRS="$(git log --format=%s "${TRIGGER_SHA}..${NEW_TIP}" \
+            | grep -oE '\(#[0-9]+\)( \[skip ci\])?$|^Merge pull request #[0-9]+' | grep -oE '#[0-9]+' | tr -d '#' | sort -un | tr '\n' ' ' || true)"
+          echo "later_prs=${LATER_PRS}" >> "$GITHUB_OUTPUT"
 
-          # Is a run of THIS workflow already covering the new tip? Ask by
-          # workflow id, not by name: inside a called workflow GITHUB_RUN_ID is
-          # the CALLER's run, so its workflow_id is this repository's own
-          # release workflow whatever that file is called here.
-          if ! WORKFLOW_ID="$(api_get "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" '.workflow_id')"; then
-            echo "::error::${REF_NAME} advanced to ${NEW_TIP} while this run was building, and the API would not say whether a newer release run exists. Refusing to publish a release that is already ${BEHIND} commit(s) behind the branch."
-            exit 1
-          fi
-
-          if ! SUCCESSORS="$(api_get "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?head_sha=${NEW_TIP}&per_page=1" '.total_count')"; then
-            SUCCESSORS="unknown"
-          fi
-
-          echo "::error::This release run is superseded and will not publish."
-          echo "::error::${REF_NAME} was at ${TRIGGER_SHA} when this run was triggered and is now at ${NEW_TIP}, ${BEHIND} commit(s) ahead."
-          echo "::error::Tagging here would publish a package that does not contain those commits, while the release notes list them."
-
-          if [[ "${SUCCESSORS}" =~ ^[0-9]+$ ]] && [ "${SUCCESSORS}" -gt 0 ]; then
-            echo "::error::${SUCCESSORS} run(s) of this workflow already exist for ${NEW_TIP} and will publish a superset of this one. NO ACTION IS NEEDED: this failure is the guard working, not a defect in the change that triggered it."
-          else
-            echo "::error::NO run of this workflow exists for ${NEW_TIP}, so nothing else is going to publish it. Re-run this workflow against ${REF_NAME} once the branch settles, or the fleet stays on the previous version."
-          fi
-
+          echo "::warning::${REF_NAME} moved ${BEHIND} commit(s) past ${TRIGGER_SHA} while this run was building. Publishing ${TRIGGER_SHA} as built; the release notes leave out pull request(s) ${LATER_PRS:-none found} and the next run releases them."
           {
-            echo "### Release stood down: superseded checkout"
+            echo "### Released what was built"
             echo
             echo "| | commit |"
             echo "|---|---|"
-            echo "| triggered at | \`${TRIGGER_SHA}\` |"
+            echo "| built | \`${TRIGGER_SHA}\` |"
             echo "| \`${REF_NAME}\` now | \`${NEW_TIP}\` (${BEHIND} ahead) |"
-            echo "| successor runs | ${SUCCESSORS:-unknown} |"
-            echo
-            echo "Nothing was tagged, pushed or published."
+            echo "| left out of the notes | ${LATER_PRS:-none found} |"
           } >> "${GITHUB_STEP_SUMMARY}"
-
-          exit 1
 
       - name: Commit the version bump
         id: bump
-        if: inputs.branch-model != 'main' || inputs.release-type != 'unstable'
+        if: github.event_name != 'release' && (inputs.branch-model != 'main' || inputs.release-type != 'unstable')
+        env:
+          # Creates the bump branch; GITHUB_TOKEN is refused there when the
+          # parent differs from the default branch in workflow files.
+          GH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN || github.token }}
+          # Used only when GitHub's workflow check on the GITHUB_TOKEN push times out; see the push below.
+          BUMP_PUSH_PAT: ${{ secrets.FLEET_DISPATCH_TOKEN }}
         run: |
           set -euo pipefail
           CURRENT=$(grep -oP '(?<=<version>)[^<]+' appinfo/info.xml | head -1)
@@ -991,7 +1044,38 @@ jobs:
             BUMP_SHA=$(git ls-remote origin "refs/heads/$BUMP_BRANCH" | cut -f1)
             echo "::notice::$BUMP_BRANCH already exists at ${BUMP_SHA} — reusing it."
           else
-            git push origin "HEAD:refs/heads/$BUMP_BRANCH"
+            # GitHub vets a push for workflow-file changes. A new branch is
+            # compared with the default branch, and in a repo whose default
+            # branch is far behind that check times out and the push is
+            # refused. Creating the branch first at the already-pushed parent
+            # leaves only the bump commit (info.xml, openapi.json) to vet.
+            CREATED_REF=false
+            if gh api -X POST "repos/${{ github.repository }}/git/refs" \
+                -f ref="refs/heads/$BUMP_BRANCH" -f sha="$(git rev-parse HEAD^)" >/dev/null; then
+              CREATED_REF=true
+            else
+              echo "::warning::Could not create $BUMP_BRANCH through the API; pushing it as a new branch."
+            fi
+            # A branch left at the parent would be reused by a rerun as if it held the bump.
+            drop_created_ref() {
+              if [ "$CREATED_REF" = true ]; then
+                gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$BUMP_BRANCH" >/dev/null || true
+              fi
+            }
+            if ! PUSH_ERR=$(git push origin "HEAD:refs/heads/$BUMP_BRANCH" 2>&1); then
+              echo "$PUSH_ERR"
+              if grep -q 'workflows` scope may be required' <<<"$PUSH_ERR" && [ -n "${BUMP_PUSH_PAT}" ]; then
+                echo "::warning::The GITHUB_TOKEN push of $BUMP_BRANCH timed out in GitHub's workflow check; pushing it with FLEET_DISPATCH_TOKEN. If this also fails, the PAT lacks the workflow scope."
+                # An empty extraheader drops actions/checkout's GITHUB_TOKEN header,
+                # so the PAT in the URL is the credential actually sent.
+                git -c http.https://github.com/.extraheader= \
+                  push "https://x-access-token:${BUMP_PUSH_PAT}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/$BUMP_BRANCH" \
+                  || { drop_created_ref; exit 1; }
+              else
+                drop_created_ref
+                exit 1
+              fi
+            fi
             BUMP_SHA=$(git rev-parse HEAD)
             echo "Committed ${CURRENT} -> ${{ env.NEW_VERSION }} on $BUMP_BRANCH"
           fi
@@ -1296,6 +1380,14 @@ jobs:
             --auto \
             || echo "::warning::Could not set auto-merge on the version-bump PR for $BR — it stays open and ${{ github.ref_name }} remains one version behind the tag. Check that allow_auto_merge and allow_merge_commit are enabled on this repository, then merge it with a MERGE COMMIT, not a squash."
 
+      # What gets packaged is the working tree of this checkout, so it is
+      # recorded here, after the version bump, and checked again right before
+      # the copy (#904).
+      - name: Record the release checkout
+        run: |
+          echo "RELEASE_HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "RELEASE_REF=$(git symbolic-ref -q --short HEAD || echo detached)" >> "$GITHUB_ENV"
+
       # ── SYNC THE RELEASE BRANCH BACK INTO `development` ────────────────
       #
       # A release COMMITS a version bump onto the branch it ran from. Nothing
@@ -1362,7 +1454,28 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -q -B "$BR" origin/development
+
+          # In a worktree of its own, never in the release checkout: the
+          # packaging steps below rsync the CURRENT working tree, so a checkout
+          # of development here shipped development's code under the release
+          # branch's tag whenever the merge conflicted or succeeded (#904).
+          # A fresh directory per run: a fixed path could be planted in advance.
+          # Guarded, because under `bash -e` a failing mktemp would fail the job.
+          WT_DIR="$(mktemp -d "${RUNNER_TEMP}/sync-to-development.XXXXXX")" || {
+            echo "::warning::Could not create a temporary directory for ${BR}; skipping the sync."
+            exit 0
+          }
+          WT="${WT_DIR}/worktree"
+          # A run killed before its trap leaves a registered worktree behind.
+          git worktree prune || true
+          git worktree add -q -B "$BR" "$WT" origin/development || {
+            echo "::warning::Could not create a worktree for ${BR}; skipping the sync."
+            exit 0
+          }
+          # Clean-up only: under `bash -e` a failing trap would turn the step's
+          # `exit 0` into a failure, and this step must never fail the job.
+          trap 'cd "${GITHUB_WORKSPACE}" && git worktree remove --force "$WT" && rmdir "$WT_DIR" || echo "::warning::Could not remove the sync worktree $WT."' EXIT
+          cd "$WT"
 
           # The ONLY conflict this may legitimately resolve is the version,
           # which both branches bump independently. `--ours` here is
@@ -1435,6 +1548,22 @@ jobs:
             --auto \
             || echo "::warning::Could not arm auto-merge on ${BR}; it stays open. Merge it with a MERGE COMMIT, not a squash."
 
+      # A step between the version bump and here that moves the checkout (the
+      # sync above did, until #904) makes the tarball contain another branch's
+      # code under this release's tag. Refuse instead of shipping it. This
+      # compares HEAD and branch, not the working tree: it catches a moved
+      # checkout, it is not a guard against files changed by the build itself
+      # (the frontend and composer steps run the repository's own code).
+      - name: The package is built from the release checkout
+        run: |
+          HEAD_NOW="$(git rev-parse HEAD)"
+          REF_NOW="$(git symbolic-ref -q --short HEAD || echo detached)"
+          if [ "${HEAD_NOW}" != "${RELEASE_HEAD}" ] || [ "${REF_NOW}" != "${RELEASE_REF}" ]; then
+            echo "::error::The checkout moved from ${RELEASE_REF}@${RELEASE_HEAD} to ${REF_NOW}@${HEAD_NOW} after the version bump; packaging it would ship that code under this release's tag."
+            exit 1
+          fi
+          echo "OK: packaging ${RELEASE_REF}@${RELEASE_HEAD}."
+
       - name: Copy files into package directory
         run: |
           mkdir -p package/${{ inputs.app-name }}
@@ -1442,7 +1571,13 @@ jobs:
           # the server (deep links, health, schedules, public pages, store).
           # Without it a released app registered no deep links, so its
           # notifications opened a dashboard (cloud check, 9 October 2026).
+          # docs/ stays out except docs/features.json: the Features and roadmap
+          # page reads it on the server, and without it that page is empty on
+          # every install.
+          # extra-rsync-includes goes first: rsync applies the first matching
+          # rule, so an app can ship runtime files the excludes below leave out.
           rsync -a --progress \
+            ${{ inputs.extra-rsync-includes }} \
             --exclude='/package' \
             --exclude='/.git' \
             --exclude='/.github' \
@@ -1453,7 +1588,9 @@ jobs:
             --exclude='/.nextcloud' \
             --exclude='/docker' \
             --exclude='/docker-compose.yml' \
-            --exclude='/docs' \
+            --include='/docs/' \
+            --include='/docs/features.json' \
+            --exclude='/docs/*' \
             --exclude='/docusaurus' \
             --exclude='/website' \
             --exclude='/node_modules' \
@@ -1687,15 +1824,19 @@ jobs:
       # stays. Any body still over 120,000 characters is cut at a line
       # boundary, with a link to the full compare, so a long channel can
       # never block a release again.
+      # A published release already has its notes; the person who wrote them
+      # owns them.
       - name: Write release notes
+        if: github.event_name != 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TYPE: ${{ inputs.release-type }}
           TARGET_SHA: ${{ steps.bump.outputs.bump_sha || github.sha }}
+          LATER_PRS: ${{ steps.freshness.outputs.later_prs }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess
+          import json, os, re, subprocess
 
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = "v" + os.environ["NEW_VERSION"]
@@ -1740,6 +1881,12 @@ jobs:
           if previous:
               args += ["-f", "previous_tag_name=" + previous]
           body = json.loads(gh(*args))["body"]
+          # Pull requests merged after the built commit are not in this package.
+          later = set(os.environ.get("LATER_PRS", "").split())
+          if later:
+              pr_ref = re.compile(r"/pull/(\d+)\b")
+              body = "\n".join(l for l in body.split("\n")
+                               if not any(n in later for n in pr_ref.findall(l)))
           print("Release notes for %s: base %s, %d characters" % (tag, previous or "(GitHub's choice)", len(body)))
 
           if len(body) > limit:
@@ -1756,6 +1903,7 @@ jobs:
           PY
 
       - name: Create GitHub release
+        if: github.event_name != 'release'
         uses: ncipollo/release-action@v1
         with:
           tag: v${{ env.NEW_VERSION }}

@@ -12,6 +12,11 @@ the cell. Each one reads a format another project owns, and a misreading is
 silent: Newman's `stats.assertions.pending` looks like a skip count and is 0 at
 the end of every run, so a skipped assertion read as a passed one.
 
+A fifth program decides how many PHPUnit legs owe a count: the nextcloud-matrix
+job's "Resolve the install-only database legs" (`database-legs`). Its list of
+install-only legs is subtracted from the matrix size, so a caller that sets
+only database-test-matrix, or nothing, must get no legs and the full total.
+
 This suite extracts each program from quality.yml by its step `id:` and runs
 THAT, the way run-derive-step.py and test-e2e-shard-partition.py do. There is
 no second copy of the logic to drift. Extraction is strict: a missing id, a
@@ -73,6 +78,10 @@ STEPS = {
     "newman": "test-counts-newman",
     "playwright": "test-counts-playwright",
     "compute": "test-counts",
+    # The nextcloud-matrix job's resolver for database-install-matrix. Its
+    # output is the phpunit job's `include:` list and the EXTRA_LEGS the
+    # phpunit program subtracts, so it decides every leg's `total`.
+    "legs": "database-legs",
 }
 BLOB = re.compile(r"(data:application/zip;base64,)([A-Za-z0-9+/=]+)")
 
@@ -80,8 +89,32 @@ BLOB = re.compile(r"(data:application/zip;base64,)([A-Za-z0-9+/=]+)")
 MUTATIONS = [
     ("newman", "skipped += skipped_here", 'skipped += int(assertions.get("pending") or 0)',
      "newman-real", "read Newman's in-flight `pending` counter as the skip count"),
-    ("compute", "if len(legs) < expected:", "if False:",
+    ("compute", "if rows < expected:", "if False:",
      "cell-missing-leg", "no comparison against the recorded matrix size"),
+    ("compute", "if n not in numbers:", "if False:",
+     "cell-sharded-missing-shard", "a shard that left no file missing from the lines"),
+    ("compute", "for g in set(groups) - set(seen)]", "for g in ()]",
+     "cell-sharded-missing-leg", "a leg whose every shard left no file not named"),
+    ("phpunit", 'shard["groups"] = ', "_ = ",
+     "phpunit-sharded-groups", "a shard recorded without the matrix's legs"),
+    ("compute", "crashed.append(dict(", "missing.append(str(",
+     "playwright-crashed-shard", "a crashed shard left out of the lines"),
+    ("compute", "bullets = shard_lines(legs, crashed, 1)", "pass",
+     "playwright-sharded-failing", "Playwright's failing shards not named"),
+    ("compute", 'failed = [r for r in rows if r.get("shard") and (r["failed"] or r.get("job_failed"))]', "failed = []",
+     "cell-sharded-failing-shard", "a failing shard not named in the cell"),
+    ("compute", '(r["failed"] or r.get("job_failed"))', 'r["failed"]',
+     "cell-sharded-job-failed", "a shard that failed with every test passed not named in the cell"),
+    ("phpunit", 'counts["job_failed"] = True', "pass",
+     "phpunit-sharded-job-failed", "a shard's failed job not recorded"),
+    ("compute", 'elif e.get("failures") is not None and e.get("errored") is not None:', "elif False:",
+     "list-one-leg", "a shard's failures and errors read as one number"),
+    ("compute", "if not crashed and not groups:", "if True:",
+     "cell-sharded-all-crashed", "a cell left blank when every shard crashed"),
+    ("compute", "raw, legs = legs, by_leg(legs)", "raw = legs",
+     "cell-sharded-green", "a sharded leg's shards read as separate legs"),
+    ("phpunit", 'if os.environ.get("SHARDS"):', "if False:",
+     "phpunit-sharded", "a shard's count recorded without its shard"),
     ("compute", " and len(legs) >= expected and ", " and ",
      "cell-missing-leg", "a leg with no file still reads as a complete matrix"),
     ("playwright", 'tally["skipped" if deliberate(test) else "not_run"] += 1', 'tally["skipped"] += 1',
@@ -94,6 +127,42 @@ MUTATIONS = [
      "playwright-agrees-with-gate", "the copied parser drifts from check_e2e_skips.py on what executed"),
     ("compute", "if missing:", "if False:",
      "cell-null-leg", "a leg recorded without counts is dropped from the cell"),
+    ("playwright", 'os.environ.get("SUITE_OUTCOME") == "failure" and ', "",
+     "playwright-nonblocking-green", "a passing suite recorded as failed whenever e2e-blocking is false"),
+    ("playwright", ' and os.environ.get("E2E_BLOCKING") == "false"', "",
+     "playwright-blocking-failure", "a blocking failure also recorded as a non-blocking one"),
+    ("playwright", '    if nonblocking:\n        counts["suite_failed"] = True\n    with open(', "    with open(",
+     "playwright-nonblocking-no-report", "a failed suite without a report not recorded"),
+    ("compute", 'if suite == "playwright" and suite_failed():', "if False:",
+     "cell-playwright-nonblocking", "a failed non-blocking suite shown as a green one"),
+    ("compute", '.get("suite_failed") is True:', '.get("suite_failed") is not False:',
+     "cell-playwright-green", "a shard without a suite_failed mark read as failed"),
+    ("compute", 'if os.environ.get("PLAYWRIGHT_RESULT") == "success":', "if True:",
+     "cell-playwright-nonblocking-red-job", "a red job's row says its failed suite does not block"),
+    ("phpunit", 'total -= len(json.loads(os.environ.get("EXTRA_LEGS") or "[]"))', "pass",
+     "phpunit-extra-database-legs", "install-only database legs counted as legs that owe a count"),
+    ("legs", 'os.environ.get("INSTALL_MATRIX", "")', 'os.environ.get("TEST_MATRIX", "")',
+     "legs-test-matrix-only", "database-test-matrix entries turned into install-only legs"),
+    ("legs", "if both:", "if False:",
+     "legs-overlap", "an install-only leg accepted on a database that already runs the full suite"),
+    ("legs", 'else [os.environ.get("DATABASE", "").strip()]', "else []",
+     "legs-overlap-single-database", "the single `database` input left out of the full-suite databases"),
+    ("legs", "if bad:", "if False:",
+     "legs-unsupported", "an install-only leg accepted on a database outside the allow-list"),
+    ("legs", "if dupes:", "if False:",
+     "legs-duplicate", "the same install-only database accepted twice"),
+    ("legs", "if dbs is not None and not isinstance(dbs, list):", "if False:",
+     "legs-install-string", "a non-array database-install-matrix read as a list"),
+    ("legs", "if not isinstance(tests, list):", "if False:",
+     "legs-test-matrix-not-array", "a non-array database-test-matrix read as a list"),
+    ("legs", "if not single:", "if False:",
+     "legs-no-single-server", "install-only legs emitted with no Nextcloud branch to run on"),
+    ("legs", "except json.JSONDecodeError as exc:", "except ImportError as exc:",
+     "legs-install-invalid-json", "an invalid database-install-matrix crashes the step before extra-legs is written"),
+    ("legs", "if dbs is not None and not isinstance(dbs, list):", "if isinstance(dbs, str):",
+     "legs-install-object", "a JSON object database-install-matrix read as an empty list"),
+    ("legs", "except json.JSONDecodeError:", "except ImportError:",
+     "legs-test-matrix-invalid-json", "an invalid database-test-matrix crashes the step before extra-legs is written"),
 ]
 
 
@@ -184,7 +253,8 @@ def report_html(mutate=None, blob_text: str | None = None) -> str:
     return BLOB.sub(lambda m: m.group(1) + base64.b64encode(buf.getvalue()).decode(), html)
 
 
-def playwright(r: Runner, name: str, html: str | None, shard: str = "1", total: str = "1") -> tuple[int, dict, str]:
+def playwright(r: Runner, name: str, html: str | None, shard: str = "1", total: str = "1",
+               env: dict[str, str] | None = None) -> tuple[int, dict, str]:
     d = r.case_dir(name)
     app = d / "app"
     if html is not None:
@@ -192,7 +262,7 @@ def playwright(r: Runner, name: str, html: str | None, shard: str = "1", total: 
         (app / "playwright-report" / "index.html").write_text(html, encoding="utf-8")
     else:
         app.mkdir()
-    proc = r.run("playwright", d, env={"SHARD": shard, "TOTAL": total, "APP_DIR": str(app)})
+    proc = r.run("playwright", d, env={"SHARD": shard, "TOTAL": total, "APP_DIR": str(app), **(env or {})})
     return proc.returncode, read_counts(d) if proc.returncode == 0 else {}, proc.stdout + proc.stderr
 
 
@@ -220,6 +290,92 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     got = read_counts(d) if proc.returncode == 0 else {}
     check("phpunit-no-junit", got == {"leg": "PHP 8.4", "run": None, "total": 2},
           f"want run null with total 2, got exit {proc.returncode} {got}\n{proc.stderr}")
+
+    # Install-only extra database legs record nothing, so a counted leg must
+    # not expect them: 6 legs in the job, 2 of them extra, 4 to count.
+    extra = json.dumps([{"php-version": "8.3", "nextcloud-ref": "stable34", "database": db, "extra-database": True}
+                        for db in ("mysql", "mariadb")])
+    d = r.case_dir("phpunit-extra-database-legs")
+    out = d / "test-counts" / "phpunit-leg.json"
+    proc = r.run("phpunit", d, [str(FIXTURES / "phpunit-10.5-junit.xml")],
+                 {"LEG": "PHP 8.3", "TOTAL": "6", "EXTRA_LEGS": extra, "OUT": str(out)})
+    got = read_counts(d) if proc.returncode == 0 else {}
+    check("phpunit-extra-database-legs", got.get("total") == 4,
+          f"want total 4 (6 legs minus 2 install-only), got exit {proc.returncode} {got}\n{proc.stderr}")
+
+    # ── database-install-matrix legs, and the `total` they leave ───────────
+    def legs(case: str, env: dict[str, str]) -> tuple[int, object, str]:
+        d = r.case_dir(case)
+        out = d / "github-output"
+        proc = r.run("legs", d, env={"GITHUB_OUTPUT": str(out), "PHP_VERSION": "8.3", "SINGLE": "stable34",
+                                     "DATABASE": "pgsql", **env})
+        value = None
+        if out.is_file():
+            for line in out.read_text(encoding="utf-8").splitlines():
+                if line.startswith("extra-legs="):
+                    value = json.loads(line.partition("=")[2])
+        return proc.returncode, value, proc.stdout + proc.stderr
+
+    def total_after(case: str, extra: object, job_total: int) -> object:
+        d = r.case_dir(case + "-total")
+        out = d / "test-counts" / "phpunit-leg.json"
+        proc = r.run("phpunit", d, [str(FIXTURES / "phpunit-10.5-junit.xml")],
+                     {"LEG": "PHP 8.3", "TOTAL": str(job_total), "EXTRA_LEGS": json.dumps(extra), "OUT": str(out)})
+        return read_counts(d).get("total") if proc.returncode == 0 else f"exit {proc.returncode}"
+
+    # A caller that sets nothing: no legs, and every leg owes a count, as on
+    # main (2 PHP x 3 Nextcloud on pgsql).
+    code, got, log = legs("legs-nothing-set", {})
+    total = total_after("legs-nothing-set", got, 6)
+    check("legs-nothing-set", code == 0 and got == [] and total == 6,
+          f"want exit 0, [] and total 6, got exit {code}, {got}, total {total}\n{log}")
+
+    # A caller that sets only database-test-matrix, as openregister, launchpad
+    # and keepiq do: every listed database runs the full suite, so there are
+    # no install legs and `total` is the whole matrix (2 x 3 x 3 = 18).
+    code, got, log = legs("legs-test-matrix-only", {"TEST_MATRIX": '["pgsql", "mysql", "sqlite"]'})
+    total = total_after("legs-test-matrix-only", got, 18)
+    check("legs-test-matrix-only", code == 0 and got == [] and total == 18,
+          f"want exit 0, [] and total 18, got exit {code}, {got}, total {total}\n{log}")
+
+    # One install-only leg on the primary PHP and newest Nextcloud; the 6
+    # pgsql legs owe a count, the mariadb leg does not (7 - 1).
+    code, got, log = legs("legs-install-one", {"INSTALL_MATRIX": '["mariadb"]'})
+    want = [{"php-version": "8.3", "nextcloud-ref": "stable34", "database": "mariadb", "extra-database": True}]
+    total = total_after("legs-install-one", got, 7)
+    check("legs-install-one", code == 0 and got == want and total == 6,
+          f"want exit 0, {want} and total 6, got exit {code}, {got}, total {total}\n{log}")
+
+    # A database in both lists would merge into its full-suite leg through
+    # `include:`. Refused, and no legs are written.
+    code, got, log = legs("legs-overlap", {"INSTALL_MATRIX": '["mysql"]', "TEST_MATRIX": '["pgsql", "mysql"]'})
+    check("legs-overlap", code == 1 and got == []
+          and "already run the full test suite through database-test-matrix" in log,
+          f"want exit 1, [] and the overlap error naming database-test-matrix, got exit {code}, {got}\n{log}")
+
+    # Every other refusal: exit 1, still `extra-legs=[]` (written before the
+    # exit, so the phpunit matrix expands without install legs), and the
+    # error that names the problem. DATABASE is pgsql unless a case says so.
+    refusals = [
+        # No database-test-matrix, so the single `database` input runs the
+        # full suite; an install-only leg on it is the same overlap.
+        ("legs-overlap-single-database", {"INSTALL_MATRIX": '["pgsql"]'},
+         "already run the full test suite through the `database` input"),
+        ("legs-unsupported", {"INSTALL_MATRIX": '["oci"]'}, "unsupported entries ['oci']"),
+        ("legs-duplicate", {"INSTALL_MATRIX": '["mariadb", "mariadb"]'}, "lists ['mariadb'] more than once"),
+        ("legs-install-invalid-json", {"INSTALL_MATRIX": '["mariadb"'}, "database-install-matrix is not valid JSON"),
+        ("legs-install-string", {"INSTALL_MATRIX": '"mariadb"'}, "database-install-matrix is not a JSON array"),
+        ("legs-install-object", {"INSTALL_MATRIX": '{}'}, "database-install-matrix is not a JSON array"),
+        ("legs-test-matrix-not-array", {"INSTALL_MATRIX": '["mariadb"]', "TEST_MATRIX": '"pgsql"'},
+         "database-test-matrix is not a JSON array"),
+        ("legs-test-matrix-invalid-json", {"INSTALL_MATRIX": '["mariadb"]', "TEST_MATRIX": '["pgsql"'},
+         "database-test-matrix is not a JSON array"),
+        ("legs-no-single-server", {"INSTALL_MATRIX": '["mariadb"]', "SINGLE": ""}, "no newest Nextcloud branch was resolved"),
+    ]
+    for case, env, error in refusals:
+        code, got, log = legs(case, env)
+        check(case, code == 1 and got == [] and error in log,
+              f"want exit 1, [] and {error!r}, got exit {code}, {got}\n{log}")
 
     # ── Newman ─────────────────────────────────────────────────────────────
     def newman(case: str, exports: int, ran: str) -> tuple[int, dict, str]:
@@ -289,6 +445,29 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     code, got, log = playwright(r, "playwright-no-report", None)
     check("playwright-no-report", code == 0 and got.get("run", "x") is None, f"want run null, got exit {code} {got}\n{log}")
 
+    # `e2e-blocking: false` makes only the test step non-fatal, so the job is
+    # green and the count file is the one place the failed suite is recorded:
+    # with a report and without one, and only when the step was non-blocking.
+    nonblocking = {"SUITE_OUTCOME": "failure", "E2E_BLOCKING": "false"}
+    code, got, log = playwright(r, "playwright-nonblocking-no-report", None, env=nonblocking)
+    want = {"leg": "shard 1", "run": None, "total": 1, "suite_failed": True}
+    check("playwright-nonblocking-no-report", code == 0 and got == want, f"want {want}, got exit {code} {got}\n{log}")
+
+    code, got, log = playwright(r, "playwright-nonblocking-report", report_html(), env=nonblocking)
+    want = {**playwright_real, "suite_failed": True}
+    check("playwright-nonblocking-report", code == 0 and got == want, f"want {want}, got exit {code} {got}\n{log}")
+    playwright_nonblocking = got
+
+    code, got, log = playwright(r, "playwright-nonblocking-green", report_html(),
+                                env={"SUITE_OUTCOME": "success", "E2E_BLOCKING": "false"})
+    check("playwright-nonblocking-green", code == 0 and got == playwright_real,
+          f"want {playwright_real} (a passing suite is not marked), got exit {code} {got}\n{log}")
+
+    code, got, log = playwright(r, "playwright-blocking-failure", report_html(),
+                                env={"SUITE_OUTCOME": "failure", "E2E_BLOCKING": "true"})
+    check("playwright-blocking-failure", code == 0 and got == playwright_real,
+          f"want {playwright_real} (a blocking failure is the job's own red), got exit {code} {got}\n{log}")
+
     # ── Compute test counts: cell() ────────────────────────────────────────
     leg = lambda name, run, passed, failed=0, skipped=0, total=2, **kw: {  # noqa: E731
         "leg": name, "run": run, "passed": passed, "failed": failed, "skipped": skipped, "total": total, **kw}
@@ -301,6 +480,39 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
             "NEWMAN_COUNTS": "1/2 · 1 skipped",
             "PLAYWRIGHT_COUNTS": "1/2 · 2 skipped · 2 did not run"}
     check("cell-end-to-end", code == 0 and cells == want, f"want {want}, got exit {code} {cells}\n{log}")
+
+    # A green Playwright job whose suite failed under `e2e-blocking: false`
+    # reads as failed and not blocking, with or without counts, and sets the
+    # flag the report row and the census read. A green suite sets nothing.
+    code, cells, log = compute(r, "cell-playwright-nonblocking",
+                               {"playwright-shard-1.json": playwright_nonblocking}, {"playwright": "success"})
+    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    check("cell-playwright-nonblocking",
+          cells.get("PLAYWRIGHT_NONBLOCKING") == "true"
+          and cell.startswith("suite failed, not blocking (`e2e-blocking: false`); 1/2"),
+          f"want the flag and 'suite failed, not blocking …; 1/2 …', got exit {code} {cells}\n{log}")
+
+    code, cells, log = compute(r, "cell-playwright-nonblocking-no-counts",
+                               {"playwright-shard-1.json": {"leg": "shard 1", "run": None, "total": 1, "suite_failed": True}},
+                               {"playwright": "success"})
+    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    check("cell-playwright-nonblocking-no-counts",
+          cells.get("PLAYWRIGHT_NONBLOCKING") == "true" and cell.startswith("suite failed, not blocking"),
+          f"want the flag and 'suite failed, not blocking' without counts, got exit {code} {cells}\n{log}")
+
+    # A job red for another reason (the coverage threshold, skip discipline)
+    # blocks: the cell says the suite failed, but not that it does not block.
+    code, cells, log = compute(r, "cell-playwright-nonblocking-red-job",
+                               {"playwright-shard-1.json": playwright_nonblocking}, {"playwright": "failure"})
+    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    check("cell-playwright-nonblocking-red-job",
+          "PLAYWRIGHT_NONBLOCKING" not in cells and cell.startswith("suite failed; 1/2") and "not blocking" not in cell,
+          f"want 'suite failed; 1/2 …' and no flag, got exit {code} {cells}\n{log}")
+
+    code, cells, log = compute(r, "cell-playwright-green",
+                               {"playwright-shard-1.json": leg("shard 1", 10, 10, total=1)}, {"playwright": "success"})
+    check("cell-playwright-green", "PLAYWRIGHT_NONBLOCKING" not in cells and cells.get("PLAYWRIGHT_COUNTS") == "10/10",
+          f"want '10/10' and no flag, got exit {code} {cells}\n{log}")
 
     code, cells, log = compute(r, "cell-missing-leg", {"phpunit-a.json": leg("PHP 8.3", 412, 412)}, {"phpunit": "failure"})
     cell = cells.get("PHPUNIT_COUNTS", "")
@@ -341,7 +553,8 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
 
     code, cells, log = compute(r, "cell-missing-shard",
                                {"playwright-shard-1.json": leg("shard 1", 10, 10, total=3)}, {"playwright": "success"})
-    check("cell-missing-shard", cells.get("PLAYWRIGHT_COUNTS") == "10/10 (counts from 1 of 3 shards)",
+    check("cell-missing-shard", cells.get("PLAYWRIGHT_COUNTS")
+          == "10/10 (counts from 1 of 3 shards)<br>3 shards in total:<br>• Shard 2: no test report<br>• Shard 3: no test report",
           f"got {cells.get('PLAYWRIGHT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-not-run",
@@ -356,6 +569,207 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     check("cell-newman-missing-export", cells.get("NEWMAN_COUNTS") == "5/5 (counts from 1 of 2 collections)",
           f"got {cells.get('NEWMAN_COUNTS')!r}\n{log}")
 
+    # ── phpunit-shards: one row per shard, the leg is their sum ───────────
+    d = r.case_dir("phpunit-sharded")
+    out = d / "test-counts" / "phpunit-leg.json"
+    proc = r.run("phpunit", d, [str(FIXTURES / "phpunit-10.5-junit.xml")],
+                 {"LEG": "PHP 8.3, NC stable35, pgsql, shard 2 of 3", "GROUP": "PHP 8.3, NC stable35, pgsql",
+                  "SHARD": "2", "SHARDS": "3", "TOTAL": "3", "OUT": str(out)})
+    got = read_counts(d)
+    check("phpunit-sharded", got.get("group") == "PHP 8.3, NC stable35, pgsql" and got.get("shard") == 2
+          and got.get("shards") == 3 and got.get("run") == phpunit_real.get("run")
+          and got.get("failures") == 1 and got.get("errored") == 0 and "job_failed" not in got,
+          f"want the counts with group, shard 2 and shards 3, got exit {proc.returncode} {got}\n{proc.stderr}")
+
+    for case, status, want in (("phpunit-sharded-job-failed", "failure", True),
+                               ("phpunit-sharded-job-failed", "success", None)):
+        d = r.case_dir(f"{case}-{status}")
+        out = d / "test-counts" / "phpunit-leg.json"
+        proc = r.run("phpunit", d, [str(FIXTURES / "phpunit-10.5-junit.xml")],
+                     {"LEG": "PHP 8.3, NC stable35, pgsql, shard 1 of 3", "GROUP": "PHP 8.3, NC stable35, pgsql",
+                      "SHARD": "1", "SHARDS": "3", "TOTAL": "3", "OUT": str(out), "JOB_STATUS": status})
+        got = read_counts(d)
+        check(case, got.get("job_failed") is want,
+              f"job status {status}: want job_failed {want}, got exit {proc.returncode} {got}\n{proc.stderr}")
+
+    d = r.case_dir("phpunit-sharded-no-junit")
+    out = d / "test-counts" / "phpunit-leg.json"
+    proc = r.run("phpunit", d, [str(d / "absent.xml")],
+                 {"LEG": "PHP 8.3, NC stable35, pgsql, shard 3 of 3", "GROUP": "PHP 8.3, NC stable35, pgsql",
+                  "SHARD": "3", "SHARDS": "3", "TOTAL": "3", "OUT": str(out)})
+    got = read_counts(d)
+    check("phpunit-sharded-no-junit", got.get("run", "x") is None and got.get("shard") == 3,
+          f"want run null on shard 3, got exit {proc.returncode} {got}\n{proc.stderr}")
+
+    # Every shard lists all legs of the matrix, built from its three vectors.
+    d = r.case_dir("phpunit-sharded-groups")
+    out = d / "test-counts" / "phpunit-leg.json"
+    proc = r.run("phpunit", d, [str(d / "absent.xml")],
+                 {"LEG": "PHP 8.3, NC stable35, pgsql, shard 1 of 2", "GROUP": "PHP 8.3, NC stable35, pgsql",
+                  "SHARD": "1", "SHARDS": "2", "TOTAL": "8", "OUT": str(out),
+                  "GROUP_PHP": '["8.3","8.4"]', "GROUP_NEXTCLOUD": '["stable34","stable35"]', "GROUP_DATABASE": '["pgsql"]'})
+    got = read_counts(d)
+    want = ["PHP 8.3, NC stable34, pgsql", "PHP 8.3, NC stable35, pgsql", "PHP 8.4, NC stable34, pgsql", "PHP 8.4, NC stable35, pgsql"]
+    check("phpunit-sharded-groups", got.get("groups") == want,
+          f"want every leg of the matrix {want}, got exit {proc.returncode} {got}\n{proc.stderr}")
+
+    shard = lambda n, run, passed, failed=0, of=3, group="PHP 8.3, NC stable35, pgsql": leg(  # noqa: E731
+        f"{group}, shard {n} of {of}", run, passed, failed, total=of, group=group, shard=n, shards=of)
+
+    code, cells, log = compute(r, "cell-sharded-green",
+                               {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": shard(2, 150, 150),
+                                "phpunit-3.json": shard(3, 162, 162)},
+                               {"phpunit": "success"})
+    check("cell-sharded-green", cells.get("PHPUNIT_COUNTS") == "412/412",
+          f"want the three shards added up to one leg, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    # Failed with every test passed (risky tests, or the merge-base step after
+    # the suite): named, and sent to its log.
+    risky = dict(shard(1, 100, 100), failures=0, errored=0, job_failed=True)
+    code, cells, log = compute(r, "cell-sharded-job-failed",
+                               {"phpunit-1.json": risky, "phpunit-2.json": shard(2, 150, 150),
+                                "phpunit-3.json": shard(3, 162, 162)},
+                               {"phpunit": "failure"})
+    want = "412/412<br>3 shards in total:<br>• Shard 1: no test failed, the shard failed for another reason — see its log"
+    check("cell-sharded-job-failed", cells.get("PHPUNIT_COUNTS") == want,
+          f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    code, cells, log = compute(r, "cell-sharded-failing-shard",
+                               {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": shard(2, 150, 147, failed=3),
+                                "phpunit-3.json": shard(3, 162, 162)},
+                               {"phpunit": "failure"})
+    check("cell-sharded-failing-shard", cells.get("PHPUNIT_COUNTS") == "409/412<br>3 shards in total:<br>• Shard 2: 3 failed tests",
+          f"got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    other = "PHP 8.4, NC stable35, pgsql"
+    code, cells, log = compute(r, "cell-sharded-two-legs",
+                               {"phpunit-a1.json": shard(1, 200, 200, of=2), "phpunit-a2.json": shard(2, 212, 212, of=2),
+                                "phpunit-b1.json": shard(1, 200, 200, of=2, group=other),
+                                "phpunit-b2.json": shard(2, 212, 211, failed=1, of=2, group=other)},
+                               {"phpunit": "failure"})
+    want = f"411/412 (worst of 2 legs: {other})<br>2 shards per leg:<br>• {other}, shard 2: 1 failed test"
+    check("cell-sharded-two-legs", cells.get("PHPUNIT_COUNTS") == want,
+          f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    code, cells, log = compute(r, "cell-sharded-several-shards",
+                               {"phpunit-1.json": shard(1, 100, 99, failed=1), "phpunit-2.json": shard(2, 150, 150),
+                                "phpunit-3.json": shard(3, 162, 160, failed=2)},
+                               {"phpunit": "failure"})
+    check("cell-sharded-several-shards", cells.get("PHPUNIT_COUNTS") == "409/412<br>3 shards in total:<br>• Shard 1: 1 failed test<br>• Shard 3: 2 failed tests",
+          f"got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    many = {}
+    for v, version in enumerate(("stable31", "stable32", "stable33", "stable34", "stable35")):
+        for n in (1, 2):
+            many[f"phpunit-{v}-{n}.json"] = shard(n, 206, 205, failed=1, of=2, group=f"PHP 8.3, NC {version}, pgsql")
+            many[f"phpunit-{v}-{n}.json"]["total"] = 10
+    code, cells, log = compute(r, "cell-sharded-many-legs", many, {"phpunit": "failure"})
+    cell = cells.get("PHPUNIT_COUNTS", "")
+    check("cell-sharded-many-legs", cell.count("<br>• ") == 9 and "<br>2 shards per leg:<br>" in cell and cell.endswith("<br>• … and 2 more shards"),
+          f"want eight shards named and the other two counted, got {cell!r}\n{log}")
+
+    # One line per failed shard in the cell, failures and errors apart, the
+    # leg named only when there is more than one.
+    errored = shard(2, 150, 143, failed=7)
+    errored.update(failures=0, errored=7)
+    failing = shard(3, 162, 161, failed=1)
+    failing.update(failures=1, errored=0)
+    code, cells, log = compute(r, "list-one-leg", {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": errored,
+                                                   "phpunit-3.json": failing}, {"phpunit": "failure"})
+    want = "404/412<br>3 shards in total:<br>• Shard 2: 7 errors<br>• Shard 3: 1 failure"
+    check("list-one-leg", cells.get("PHPUNIT_COUNTS") == want, f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    mixed = shard(1, 206, 203, failed=3, of=2, group=other)
+    mixed.update(failures=2, errored=1)
+    code, cells, log = compute(r, "list-two-legs",
+                               {"phpunit-a1.json": shard(1, 206, 206, of=2), "phpunit-a2.json": shard(2, 206, 206, of=2),
+                                "phpunit-b1.json": mixed, "phpunit-b2.json": shard(2, 206, 206, of=2, group=other)},
+                               {"phpunit": "failure"})
+    want = f"409/412 (worst of 2 legs: {other})<br>2 shards per leg:<br>• {other}, shard 1: 2 failures, 1 error"
+    check("list-two-legs", cells.get("PHPUNIT_COUNTS") == want, f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    code, cells, log = compute(r, "cell-sharded-missing-shard",
+                               {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": shard(2, 150, 150)},
+                               {"phpunit": "failure"})
+    cell = cells.get("PHPUNIT_COUNTS", "")
+    want = "250/250 (counts from 2 of 3 shards)<br>3 shards in total:<br>• Shard 3: no test report"
+    check("cell-sharded-missing-shard", cell == want, f"want {want!r}, got {cell!r}\n{log}")
+
+    code, cells, log = compute(r, "cell-sharded-null-shard",
+                               {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": shard(2, 150, 150),
+                                "phpunit-3.json": {"leg": "PHP 8.3, NC stable35, pgsql, shard 3 of 3", "run": None, "total": 3,
+                                                   "group": "PHP 8.3, NC stable35, pgsql", "shard": 3, "shards": 3}},
+                               {"phpunit": "failure"})
+    cell = cells.get("PHPUNIT_COUNTS", "")
+    want = "250/250 (counts from 2 of 3 shards)<br>3 shards in total:<br>• Shard 3: no test report"
+    check("cell-sharded-null-shard", cell == want, f"want the shard without counts as a line, {want!r}, got {cell!r}\n{log}")
+
+    # A whole leg whose every shard died before uploading: only the matrix's
+    # list of legs, recorded by the other leg's shards, can name it.
+    both = ["PHP 8.3, NC stable35, pgsql", other]
+    alone = {f"phpunit-a{n}.json": dict(shard(n, 206, 206, of=2), total=4, groups=both) for n in (1, 2)}
+    code, cells, log = compute(r, "cell-sharded-missing-leg", alone, {"phpunit": "failure"})
+    want = f"412/412 (counts from 2 of 4 shards)<br>2 shards per leg:<br>• {other}: no test report from any shard"
+    check("cell-sharded-missing-leg", cells.get("PHPUNIT_COUNTS") == want,
+          f"want the leg that left no file named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    # Every shard crashed before PHPUnit counted a test: no counts, but the
+    # cell still names each shard.
+    null = lambda n, of=3, group="PHP 8.3, NC stable35, pgsql", total=3: {  # noqa: E731
+        "leg": f"{group}, shard {n} of {of}", "run": None, "total": total, "group": group, "shard": n, "shards": of}
+    code, cells, log = compute(r, "cell-sharded-all-crashed",
+                               {f"phpunit-{n}.json": null(n) for n in (1, 2, 3)}, {"phpunit": "failure"})
+    want = "3 shards in total:<br>• Shard 1: no test report<br>• Shard 2: no test report<br>• Shard 3: no test report"
+    check("cell-sharded-all-crashed", cells.get("PHPUNIT_COUNTS") == want,
+          f"want every crashed shard named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    both_crashed = {f"phpunit-{g}{n}.json": dict(null(n, of=2, group=group, total=4), groups=both)
+                    for g, group in (("a", both[0]), ("b", other)) for n in (1, 2)}
+    code, cells, log = compute(r, "cell-sharded-all-crashed", both_crashed, {"phpunit": "failure"})
+    want = (f"2 shards per leg:<br>• {both[0]}, shard 1: no test report<br>• {both[0]}, shard 2: no test report"
+            f"<br>• {other}, shard 1: no test report<br>• {other}, shard 2: no test report")
+    check("cell-sharded-all-crashed", cells.get("PHPUNIT_COUNTS") == want,
+          f"want every crashed shard of both legs named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    # A leg whose shards all crashed, beside a green leg: that leg is named.
+    beside = {f"phpunit-a{n}.json": dict(shard(n, 206, 206, of=2), total=4, groups=both) for n in (1, 2)}
+    beside.update({f"phpunit-b{n}.json": dict(null(n, of=2, group=other, total=4), groups=both) for n in (1, 2)})
+    code, cells, log = compute(r, "cell-sharded-crashed-leg", beside, {"phpunit": "failure"})
+    want = (f"412/412 (counts from 2 of 4 shards)<br>2 shards per leg:<br>• {other}, shard 1: no test report"
+            f"<br>• {other}, shard 2: no test report")
+    check("cell-sharded-crashed-leg", cells.get("PHPUNIT_COUNTS") == want,
+          f"want the crashed leg's shards named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
+
+    # Playwright gets the same lines; it records no failure/error split.
+    pw = lambda n, run, passed: leg(f"shard {n}", run, passed, run - passed, total=6)  # noqa: E731
+    code, cells, log = compute(r, "playwright-sharded-failing",
+                               {f"playwright-shard-{n}.json": pw(n, 70, 70 - {2: 2, 5: 1}.get(n, 0)) for n in range(1, 7)},
+                               {"playwright": "failure"})
+    want = "417/420<br>6 shards in total:<br>• Shard 2: 2 failed tests<br>• Shard 5: 1 failed test"
+    check("playwright-sharded-failing", cells.get("PLAYWRIGHT_COUNTS") == want,
+          f"want {want!r}, got {cells.get('PLAYWRIGHT_COUNTS')!r}\n{log}")
+
+    code, cells, log = compute(r, "playwright-crashed-shard",
+                               {"playwright-shard-1.json": leg("shard 1", 70, 70, total=2),
+                                "playwright-shard-2.json": {"leg": "shard 2", "run": None, "total": 2}},
+                               {"playwright": "failure"})
+    want = "70/70 (counts from 1 of 2 shards)<br>2 shards in total:<br>• Shard 2: no test report"
+    check("playwright-crashed-shard", cells.get("PLAYWRIGHT_COUNTS") == want,
+          f"want {want!r}, got {cells.get('PLAYWRIGHT_COUNTS')!r}\n{log}")
+
+    return failures
+
+
+def groups_match_matrix(workflow: Path) -> dict[str, str]:
+    """The phpunit counts step lists every leg from copies of the matrix's three vectors; they must not drift."""
+    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["phpunit"]
+    matrix = job["strategy"]["matrix"]
+    env = next(s for s in job["steps"] if s.get("id") == STEPS["phpunit"])["env"]
+    failures = {}
+    for key, vector in (("GROUP_PHP", "php-version"), ("GROUP_NEXTCLOUD", "nextcloud-ref"), ("GROUP_DATABASE", "database")):
+        want = "${{ toJSON(" + str(matrix[vector]).removeprefix("${{ ").removesuffix(" }}") + ") }}"
+        if str(env.get(key)) != want:
+            failures[f"groups-match-matrix ({key})"] = f"want the matrix's {vector} expression {want!r}, got {env.get(key)!r}"
     return failures
 
 
@@ -394,12 +808,13 @@ def main() -> int:
             return 0
 
         failures = assertions(programs, tmp)
+    failures.update(groups_match_matrix(Path(args.workflow)))
 
     for case, failure in failures.items():
         print(f"::error::{case}: {failure}")
     if failures:
         return 1
-    print("OK: the four test-count steps read real PHPUnit, Newman and Playwright output and render every cell as asserted.")
+    print("OK: the four test-count steps read real PHPUnit, Newman and Playwright output and render every cell as asserted, and the install-only leg resolver leaves every total as asserted.")
     return 0
 
 

@@ -1132,12 +1132,40 @@ fi
 # too, so a `settings#index` with no controller anywhere would pass as
 # "AppHost provides it" — which `store-plane/` now asserts against. The two
 # planes are separate calls in the engine, so they are separate facts here.
+#
+# THE ENGINE CALLING ITS OWN STORE PLANE (openregister, flow-engine-unification
+# 7.2). OpenRegister is its own first adopter: its Marketplace page reads the
+# store plane like any leaf, so lib/AppHost/AppHostRegistrar.php calls
+# `Bootstrap::aliasStoreController(` — from INSIDE `namespace
+# OCA\OpenRegister\AppHost;`, where the unqualified name already IS the
+# engine's class and no `use` line is written. The detector wanted the literal
+# `AppHost\Bootstrap` and so reported store#search / store#install /
+# store#publish as unresolved on openregister itself. `_names_engine_bootstrap`
+# accepts that spelling too, and only that one: the file's own namespace must
+# be exactly the engine's AppHost namespace, and no import in it may bind a
+# different class to the short name `Bootstrap` (which would shadow it).
+# Control pair: `store-plane-engine/` (exempt) and
+# `store-plane-engine-shadowed/` (same file plus `use Other\Bootstrap;`: both
+# store routes MUST be reported).
+_names_engine_bootstrap() {  # <non-comment php code on stdin>
+    local _code
+    _code=$(cat)
+    printf '%s\n' "${_code}" | grep -qE 'AppHost\\+Bootstrap' && return 0
+    printf '%s\n' "${_code}" \
+        | grep -qE '^[[:space:]]*namespace[[:space:]]+OCA\\+OpenRegister\\+AppHost[[:space:]]*;' \
+        || return 1
+    # Any import that binds the short name Bootstrap shadows the engine class.
+    printf '%s\n' "${_code}" \
+        | grep -qE '^[[:space:]]*use[[:space:]][^;]*(\\|[[:space:]])Bootstrap[[:space:]]*;' \
+        && return 1
+    return 0
+}
 _HYDRA_APPHOST_STORE=0
 if [ -d lib ]; then
     while IFS= read -r _ah_f; do
         [ -f "${_ah_f}" ] || continue
         _ah_code=$(_php_code_only "${_ah_f}")
-        printf '%s\n' "${_ah_code}" | grep -qE 'AppHost\\+Bootstrap' || continue
+        printf '%s\n' "${_ah_code}" | _names_engine_bootstrap || continue
         printf '%s\n' "${_ah_code}" | grep -qE 'Bootstrap::aliasStoreController[[:space:]]*\(' || continue
         _HYDRA_APPHOST_STORE=1
         break
@@ -11354,7 +11382,24 @@ elif [ "${_orcp_rc}" -eq 4 ]; then
 else
     _orcp_n=$(grep -cE '^FAIL ' "${_orcp_log}" 2>/dev/null || true)
     case "${_orcp_n}" in ''|*[!0-9]*) _orcp_n=1 ;; esac
-    _fail 67 "openregister-contract-parity" "${_orcp_n} contract file(s) out of step between lib/Contract/ and hydra-gates/contracts/ — a published contract with two definitions is the drift ADR-084 forbids; see ${_orcp_log}"
+    # HYDRA_GATE_CONTRACT_PARITY_BLOCKING — blocking unless it is exactly "0".
+    #
+    # The shipped copy this gate compares against is the gate package's, and
+    # CI resolves the package at @main (gate 65 fails any other pin). A release
+    # line (stableX.Y, ADR-122) cut before a contract file was added to main
+    # therefore differs from main's contract set on every pull request, and no
+    # pull request to that line can fix it short of backporting the feature.
+    # quality.yml sets "0" for pull requests to, and pushes on, a stable*
+    # branch; the gate still runs and names every file, it just does not fail
+    # the run. A crash (above) still fails in both modes: that is not drift.
+    # Any value other than "0" (unset, "1", a typo) keeps it blocking.
+    if [ "${HYDRA_GATE_CONTRACT_PARITY_BLOCKING:-1}" = "0" ]; then
+        # The run stays green here, so nobody opens the log: print the files.
+        sed -n 's/^FAIL /  /p' "${_orcp_log}" 2>/dev/null
+        _warn 67 "openregister-contract-parity" "${_orcp_n} contract file(s) out of step between lib/Contract/ and hydra-gates/contracts/ (each named above). NOT BLOCKING this run: HYDRA_GATE_CONTRACT_PARITY_BLOCKING=0, which quality.yml sets on a stable* release line, because that line is compared against the contract set of the gate package's main and cannot match it without backporting. Blocking everywhere else. See ${_orcp_log}"
+    else
+        _fail 67 "openregister-contract-parity" "${_orcp_n} contract file(s) out of step between lib/Contract/ and hydra-gates/contracts/ — a published contract with two definitions is the drift ADR-084 forbids; see ${_orcp_log}"
+    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -12124,7 +12169,7 @@ _mlc_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) manifest string.*/\1/p' "${_ml
 case "${_mlc_checked}" in ''|*[!0-9]*) _mlc_checked=0 ;; esac
 
 if [ "${_mlc_rc}" -eq 4 ] || { [ "${_mlc_rc}" -eq 0 ] && [ "${_mlc_checked}" -eq 0 ]; }; then
-    _skip_empty_scope 102 "manifest-l10n-coverage" "user-visible manifest string checkable against a Dutch catalogue (src/manifest.json or src/manifest.d/*.json plus l10n/nl.json)"
+    _skip_empty_scope 102 "manifest-l10n-coverage" "user-visible manifest string checkable against a Dutch catalogue (src/manifest.json or src/manifest.d/*.json plus l10n/source/nl.json or l10n/nl.json)"
 elif [ "${_mlc_rc}" -eq 0 ]; then
     _pass 102 "manifest-l10n-coverage"
 elif ! _helper_finished "${_mlc_log}" '^checked [0-9]+ manifest string'; then
@@ -12134,7 +12179,7 @@ elif ! _helper_finished "${_mlc_log}" '^checked [0-9]+ manifest string'; then
 else
     _mlc_n=$(grep -cE '^FAIL ' "${_mlc_log}" 2>/dev/null || true)
     case "${_mlc_n}" in ''|*[!0-9]*) _mlc_n=1 ;; esac
-    _fail 102 "manifest-l10n-coverage" "${_mlc_n} manifest string(s) have no l10n/nl.json key and will render English to a Dutch user - see ${_mlc_log}"
+    _fail 102 "manifest-l10n-coverage" "${_mlc_n} manifest string(s) have no Dutch catalogue key (l10n/source/nl.json, else l10n/nl.json) and will render English to a Dutch user - see ${_mlc_log}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -13975,6 +14020,130 @@ else
             ;;
         *)
             _skip 123 "sig-floor" wiring "check_sig_floor.py exited ${_floor_rc} without a verdict, so nothing is verified by this run. Checker output: ${_floor_why:-<empty>}. See ${_floor_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
+# gate-124: perf-budget
+#
+# Speed is a test (hydra ADR-124): every API request answers within 100 ms and
+# every main page is usable within 300 ms, warm; CI uses three times that. The
+# budget only bites where it is wired, so this gate fails an app that has:
+#   - no tests/performance/budget.json listing its main pages, or one that is
+#     invalid, names another app id, or carries an exception without a reason,
+#     past its expiry, or more than 92 days ahead;
+#   - no Playwright spec under tests/ calling definePerformanceSpec from
+#     @conduction/nextcloud-vue/testing/performance;
+#   - Postman collections that do not run through the shared quality.yml with
+#     enable-newman: true, or a workflow that runs `newman run` itself. The
+#     shared workflow is what injects the request budget.
+# NOT APPLICABLE without appinfo/info.xml. Repo-wide, not diff-scoped: the
+# declaration is one file and either exists or does not.
+# ---------------------------------------------------------------------------
+_pb_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-perf-budget.log
+: > "${_pb_log}"
+_pb_helper="${SCRIPT_DIR}/lib/check_perf_budget.py"
+if [ ! -f "${_pb_helper}" ]; then
+    _skip 124 "perf-budget" wiring "check_perf_budget.py not found at ${_pb_helper}, so no budget was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 124 "perf-budget" wiring "python3 is not on PATH, so no budget was checked by this run."
+else
+    set +e
+    python3 "${_pb_helper}" check . > "${_pb_log}" 2>&1
+    _pb_rc=$?
+    set +e
+    _pb_why=$(tail -3 "${_pb_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_pb_rc}" in
+        0)
+            if _helper_finished "${_pb_log}" '^\[gate-124\] perf-budget: checked [0-9]+ page'; then
+                grep -E '^\[gate-124\] perf-budget: checked' "${_pb_log}"
+                _pass 124 "perf-budget"
+            else
+                _skip 124 "perf-budget" wiring "check_perf_budget.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_pb_why:-<empty>}. See ${_pb_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_pb_log}" '^\[gate-124\] perf-budget: FAIL: [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_pb_log}" 2>/dev/null
+                _pb_n=$(sed -n 's/^\[gate-124\] perf-budget: FAIL: \([0-9]*\) finding.*/\1/p' "${_pb_log}" | tail -1)
+                # HYDRA_GATE_PERF_BUDGET_BLOCKING — blocking unless it is
+                # exactly "0". The gate is repo-wide, so a release line
+                # (stableX.Y, ADR-122) cut before ADR-124 has no budget file
+                # and no performance spec, and no pull request to that line
+                # can add them short of backporting the feature. quality.yml
+                # sets "0" for pull requests to, and pushes on, a stable*
+                # branch; the findings above are still printed. A checker
+                # that did not finish stays SKIPPED below in both modes. Any
+                # value other than "0" (unset, "1", a typo) keeps it blocking.
+                if [ "${HYDRA_GATE_PERF_BUDGET_BLOCKING:-1}" = "0" ]; then
+                    _warn 124 "perf-budget" "${_pb_n:-1} finding(s): the app's speed budget is not declared or not wired (ADR-124). Each is named above. NOT BLOCKING this run: HYDRA_GATE_PERF_BUDGET_BLOCKING=0, which quality.yml sets on a stable* release line, because that line was cut before the budget was required and cannot add it without backporting. Blocking everywhere else. See ${_pb_log}"
+                else
+                    _fail 124 "perf-budget" "${_pb_n:-1} finding(s): the app's speed budget is not declared or not wired (ADR-124). Each is named above. See ${_pb_log}"
+                fi
+            else
+                _skip 124 "perf-budget" wiring "check_perf_budget.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_pb_why:-<empty>}. See ${_pb_log}."
+            fi
+            ;;
+        4)
+            _skip 124 "perf-budget" na "$(tail -1 "${_pb_log}" 2>/dev/null | sed 's/^\[gate-124\] perf-budget: //' | cut -c1-240)"
+            ;;
+        *)
+            _skip 124 "perf-budget" wiring "check_perf_budget.py exited ${_pb_rc} without a verdict, so nothing is verified by this run. Checker output: ${_pb_why:-<empty>}. See ${_pb_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
+# gate-125: dialog-shell
+#
+# Every app dialog renders through the library's shell (nextcloud-vue change
+# dialog-shell, REQ-DG-027, design D6): a .vue file under src/dialogs/ or
+# src/modals/ that mounts <NcDialog> or <NcModal> directly, or styles
+# .modal-header__name to hide the Nextcloud title and draw its own, is a
+# finding. A file that must keep one carries `@dialog-shell exclude {reason}`;
+# a marker without a reason is a finding of its own. The sibling of gate 13
+# (modal-isolation), which keeps the dialogs in those two folders.
+# ---------------------------------------------------------------------------
+_ds_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-dialog-shell.log
+: > "${_ds_log}"
+_ds_helper="${SCRIPT_DIR}/lib/check_dialog_shell.py"
+_ds_files=()
+while IFS= read -r _ds_f; do
+    [ -n "${_ds_f}" ] && _ds_files+=("${_ds_f}")
+done < <(find src/dialogs src/modals -name '*.vue' 2>/dev/null | sort | _filter_files_by_scope)
+if [ "${#_ds_files[@]}" -eq 0 ]; then
+    _skip_empty_scope 125 "dialog-shell" ".vue file under src/dialogs/ or src/modals/"
+elif [ ! -f "${_ds_helper}" ]; then
+    _skip 125 "dialog-shell" wiring "check_dialog_shell.py not found at ${_ds_helper}; ${#_ds_files[@]} dialog file(s) were in scope and NONE were inspected."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 125 "dialog-shell" wiring "python3 is not on PATH; ${#_ds_files[@]} dialog file(s) were in scope and NONE were inspected."
+else
+    set +e
+    python3 "${_ds_helper}" "${_ds_files[@]}" > "${_ds_log}" 2>&1
+    _ds_rc=$?
+    set +e
+    _ds_why=$(tail -3 "${_ds_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_ds_rc}" in
+        0)
+            if _helper_finished "${_ds_log}" '^\[gate-125\] dialog-shell: checked [0-9]+ dialog file'; then
+                grep -E '^\[gate-125\] dialog-shell: checked' "${_ds_log}"
+                _pass 125 "dialog-shell"
+            else
+                _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_ds_log}" '^\[gate-125\] dialog-shell: FAIL: [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_ds_log}" 2>/dev/null
+                _ds_n=$(sed -n 's/^\[gate-125\] dialog-shell: FAIL: \([0-9]*\) finding.*/\1/p' "${_ds_log}" | tail -1)
+                _fail 125 "dialog-shell" "${_ds_n:-1} finding(s): a dialog mounts NcDialog/NcModal or hides its title instead of rendering through CnDialog. Each is named above. See ${_ds_log}"
+            else
+                _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
+            fi
+            ;;
+        *)
+            _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited ${_ds_rc} without a verdict, so nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
             ;;
     esac
 fi

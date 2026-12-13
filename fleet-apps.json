@@ -45,7 +45,26 @@
     "versioniq"
   ],
   "main-branch": [
-    "openregister"
+    "openregister",
+    "thematiq",
+    "launchpad",
+    "pipelinq",
+    "dossiq",
+    "versioniq",
+    "keepiq",
+    "larpinq",
+    "planninq",
+    "buildiq",
+    "hermiq",
+    "learniq",
+    "shillinq",
+    "stackiq",
+    "humaniq",
+    "opencatalogi",
+    "integriq",
+    "filinq",
+    "portaliq",
+    "decidiq"
   ],
   "deprecated": [
     "zaakafhandelapp"

@@ -1,0 +1,116 @@
+# Reusable workflow: mirror the calling repository's branches and tags to
+# codeberg.org/Conduction/<repository name>. GitHub is the source of truth;
+# Codeberg is a read-only, one-way mirror (force, prune).
+#
+# Only refs that differ are pushed, in batches, because a single push of
+# thousands of refs runs into Codeberg's gateway timeout.
+#
+# Caller example:
+#   jobs:
+#     mirror:
+#       uses: ConductionNL/.github/.github/workflows/mirror-to-codeberg.yml@main
+#       secrets:
+#         CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+name: Mirror to Codeberg
+
+on:
+  workflow_call:
+    inputs:
+      codeberg-owner:
+        description: Codeberg organisation that holds the mirror
+        type: string
+        default: Conduction
+      batch-size:
+        description: Number of refs per push
+        type: number
+        default: 50
+    secrets:
+      CODEBERG_TOKEN:
+        description: Codeberg token with repository write access
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-to-codeberg-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror to Codeberg
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'ConductionNL' && github.event.repository.private == false
+    timeout-minutes: 300
+    steps:
+      - name: Clone branches and tags from GitHub
+        env:
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}.git
+        run: git clone --bare --quiet "$SOURCE" source.git
+
+      - name: Push changed branches and tags to Codeberg
+        working-directory: source.git
+        env:
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+          TARGET: https://codeberg.org/${{ inputs.codeberg-owner }}/${{ github.event.repository.name }}.git
+          BATCH: ${{ inputs.batch-size }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          if [ -z "$CODEBERG_TOKEN" ]; then
+            echo "::error::CODEBERG_TOKEN is not available to this repository"
+            exit 1
+          fi
+          git config credential.helper '!f() { echo username=mirror; echo "password=$CODEBERG_TOKEN"; }; f'
+
+          git for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags | sort -k2 > ../source.refs
+          git ls-remote --heads --tags "$TARGET" | grep -v '\^{}$' | awk '{print $1" "$2}' | sort -k2 > ../target.refs || true
+
+          # Refs to create or update: in source with a different (or no) target object.
+          join -1 2 -2 2 -a 1 -o 0,1.1,2.1 -e none ../source.refs ../target.refs \
+            | awk '$2 != $3 {print "+"$1":"$1}' > ../update.list
+          # Refs to delete: on Codeberg but no longer on GitHub.
+          join -1 2 -2 2 -v 2 -o 0 ../source.refs ../target.refs \
+            | awk '{print ":"$1}' > ../delete.list
+
+          echo "Refs to update: $(wc -l < ../update.list), to delete: $(wc -l < ../delete.list)"
+
+          push_list() {
+            local list=$1 try
+            [ -s "$list" ] || return 0
+            split -l "$BATCH" "$list" "$list.part."
+            for part in "$list".part.*; do
+              for try in 1 2 3; do
+                if xargs -a "$part" git push --quiet "$TARGET"; then
+                  break
+                fi
+                if [ "$try" = 3 ]; then
+                  echo "::error::push of $part failed three times"
+                  exit 1
+                fi
+                sleep 30
+              done
+            done
+          }
+
+          # The default branch first, so an empty mirror gets a usable HEAD.
+          default_ref="refs/heads/$BRANCH"
+          grep -x "+$default_ref:$default_ref" ../update.list > ../first.list || true
+          grep -vx "+$default_ref:$default_ref" ../update.list > ../rest.list || true
+          push_list ../first.list
+          push_list ../rest.list
+          push_list ../delete.list
+
+      - name: Verify the default branch matches GitHub
+        working-directory: source.git
+        env:
+          TARGET: https://codeberg.org/${{ inputs.codeberg-owner }}/${{ github.event.repository.name }}.git
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          source_head=$(git rev-parse "refs/heads/$BRANCH")
+          target_head=$(git ls-remote "$TARGET" "refs/heads/$BRANCH" | cut -f1)
+          echo "GitHub $BRANCH: $source_head"
+          echo "Codeberg $BRANCH: $target_head"
+          [ "$source_head" = "$target_head" ]

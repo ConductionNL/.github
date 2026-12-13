@@ -41,7 +41,12 @@ reader actually sees:
     title, body, task, label, description,
     emptyText, placeholder, subtitle, helpText
 
-must appear as a key in l10n/nl.json. The fragments matter: they are merged
+must appear as a key in the Dutch catalogue: l10n/source/nl.json when the app
+keeps its full catalogue there, else l10n/nl.json. An app that splits its
+catalogue (dossiq, 4 Dec 2026: FINISH-ORDER.md DECISIONS 29 Nov, "fleet backend
+l10n catalogue size") generates l10n/nl.json as the slice PHP translates and
+l10n/nl.js for the browser from l10n/source/nl.json, so the server file no
+longer holds the manifest strings. The fragments matter: they are merged
 into the manifest at runtime via require.context, so reading only
 src/manifest.json is blind to them. shillinq has 87.
 
@@ -248,6 +253,20 @@ def _manifest_files(root):
     return found
 
 
+def _catalogue(root):
+    """
+    The Dutch catalogue to check against.
+
+    :param root: the repository root.
+    :return: l10n/source/nl.json when it exists (an app with a split
+             catalogue), else l10n/nl.json.
+    """
+    source = os.path.join(root, "l10n", "source", "nl.json")
+    if os.path.isfile(source):
+        return source
+    return os.path.join(root, "l10n", "nl.json")
+
+
 def main(argv):
     """
     Entry point.
@@ -257,7 +276,7 @@ def main(argv):
     """
     root = argv[1] if len(argv) > 1 else "."
     files = _manifest_files(root)
-    catalogue = os.path.join(root, "l10n", "nl.json")
+    catalogue = _catalogue(root)
 
     if not files or not os.path.isfile(catalogue):
         print("checked 0 manifest string(s)")
@@ -268,7 +287,7 @@ def main(argv):
             keys = set((json.load(handle).get("translations") or {}).keys())
     except (OSError, ValueError) as exc:
         # An unreadable catalogue is not a coverage verdict. Say so.
-        print("SKIP l10n/nl.json: unreadable (%s)" % exc)
+        print("SKIP %s: unreadable (%s)" % (os.path.relpath(catalogue, root), exc))
         print("checked 0 manifest string(s)")
         return 4
 
@@ -295,7 +314,7 @@ def main(argv):
         print("A manifest string with no catalogue key renders its ENGLISH source")
         print("to a Dutch user, and nothing else reports it: check:l10n-js compares")
         print("nl.json to nl.js, and a string absent from both is in sync.")
-        print("Add the key to l10n/nl.json, then run `npm run l10n:build`.")
+        print("Add the key to %s, then run `npm run l10n:build`." % os.path.relpath(catalogue, root))
 
     print("checked %d manifest string(s)" % counter[0])
     return 1 if uncovered else 0

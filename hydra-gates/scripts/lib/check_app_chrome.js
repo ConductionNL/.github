@@ -132,6 +132,13 @@ const REPORTS_IS_BLOCKING = true
 // a leaf of an Automation group whose other members are the same concern.
 const FLOWS_IN_MAIN_ALLOWED = new Set(['openregister', 'hermiq', 'integriq'])
 
+// ADR-114 Decision 4's documented Store placement exception (Ruben, 29 Nov
+// 2026; launchpad standard-navigation-on-app-pages REQ-SHELL-020): launchpad's
+// navigation keeps one main entry (Dashboards), and Marketplace sits in the
+// settings foldout with Templates, Reports and Flows, in the More menu's order.
+// The Store must still be present; only its section differs.
+const STORE_IN_SETTINGS_ALLOWED = new Set(['launchpad'])
+
 // --- argument parsing --------------------------------------------------------
 
 let APP_DIR = process.cwd()
@@ -403,6 +410,11 @@ for (const spec of CHROME) {
 
 	// ADR-110 Decision 4's three documented exceptions keep Flows in `main`.
 	if (spec.item === 'Flows' && section === 'main' && appId && FLOWS_IN_MAIN_ALLOWED.has(appId)) {
+		continue
+	}
+
+	// ADR-114 Decision 4's documented exception moves the Store into `settings`.
+	if (spec.item === 'Store' && section === 'settings' && appId && STORE_IN_SETTINGS_ALLOWED.has(appId)) {
 		continue
 	}
 

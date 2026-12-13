@@ -78,7 +78,7 @@ Everything is reversible:
 
 ---
 
-## Category 1: KEEP — Active Nextcloud Apps (13 repos)
+## Category 1: KEEP — Active Nextcloud Apps (12 repos)
 
 These are the core apps that run on the Nextcloud platform. Actively developed and deployed.
 
@@ -96,7 +96,6 @@ These are the core apps that run on the Nextcloud platform. Actively developed a
 | [procest](https://codeberg.org/Conduction/procest)                 | Case management — thin client on OpenRegister                                              |
 | [pipelinq](https://codeberg.org/Conduction/pipelinq)               | CRM/pipeline management — thin client on OpenRegister                                      |
 | [nextcloud-vue](https://codeberg.org/Conduction/nextcloud-vue)     | Shared Vue component library for all Conduction Nextcloud apps                             |
-| [tilburg-woo-ui](https://codeberg.org/Conduction/tilburg-woo-ui)   | Tilburg WOO frontend — active deployment, used as submodule                                |
 
 ## Category 2: KEEP — ExApp Wrappers & Integrations (8 repos)
 
@@ -340,7 +339,7 @@ Process/case management from before Dossiq existed.
 | [zrc_publiccode](https://github.com/ConductionNL/zrc_publiccode)                                           | 0           | Cases API publiccode — superseded                       |
 | [ztc_publiccode](https://github.com/ConductionNL/ztc_publiccode)                                           | 0           | Catalogi API publiccode — superseded                    |
 
-## Category 13: ARCHIVE — Old Frontends & UIs (26 repos)
+## Category 13: ARCHIVE — Old Frontends & UIs (27 repos)
 
 Frontend applications from the old platform era. All replaced by Nextcloud UIs or no longer needed.
 
@@ -348,6 +347,7 @@ Frontend applications from the old platform era. All replaced by Nextcloud UIs o
 | ------------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------- |
 | [commonground-ui](https://github.com/ConductionNL/commonground-ui)                   | 42          | common-ground.dev website — replaced by OpenCatalogi |
 | [conduction-ui](https://github.com/ConductionNL/conduction-ui)                       | 6           | Old Conduction website — replaced by current website |
+| [tilburg-woo-ui](https://github.com/ConductionNL/tilburg-woo-ui)                     | 7           | Tilburg WOO frontend, discontinued and archived; replaced by Portaliq |
 | [huwelijksplanner-ui](https://github.com/ConductionNL/huwelijksplanner-ui)           | 7           | Marriage planner UI — municipality project ended     |
 | [begrafenisplanner](https://github.com/ConductionNL/begrafenisplanner)               | 0           | Funeral planner UI — municipality project ended      |
 | [verhuizen-interface](https://github.com/ConductionNL/verhuizen-interface)           | 0           | Moving process UI — municipality project ended       |
@@ -508,7 +508,7 @@ Kubernetes configs from the old platform deployment. All replaced by current Git
 | [s-hertogenbosch-frontend](https://github.com/ConductionNL/s-hertogenbosch-frontend)               | 0           | Den Bosch frontend (private) — project ended             |
 | [nextcloud-argo-bootstrap](https://github.com/ConductionNL/nextcloud-argo-bootstrap)               | 0           | ArgoCD bootstrap (private) — superseded by cluster-infra |
 | [nextcloud-gitops-values](https://github.com/ConductionNL/nextcloud-gitops-values)                 | 0           | GitOps values (private) — superseded by cluster-infra    |
-| [tilburg-woo-helm](https://github.com/ConductionNL/tilburg-woo-helm)                               | 0           | Tilburg WOO Helm chart — deployment-specific             |
+| [tilburg-woo-helm](https://github.com/ConductionNL/tilburg-woo-helm)                               | 0           | Tilburg WOO Helm chart, archived; replaced by Portaliq   |
 | [openzaak-charts](https://codeberg.org/Conduction/openzaak-charts)                                 | 0           | OpenZaak Helm charts (fork) — replaced by ExApp          |
 | [openstad-kubernetes](https://github.com/ConductionNL/openstad-kubernetes)                         | 0           | OpenStad K8s (fork) — project ended                      |
 
@@ -617,7 +617,7 @@ These repos are already archived — no action needed.
 
 | Category                      | Count   | Action                             |
 | ----------------------------- | ------- | ---------------------------------- |
-| 1. Active Nextcloud Apps      | 13      | KEEP (assign to `developers` team) |
+| 1. Active Nextcloud Apps      | 12      | KEEP (assign to `developers` team) |
 | 2. ExApp Wrappers             | 8       | KEEP (assign to `developers` team) |
 | 3. Infrastructure & Tooling   | 21      | KEEP (assign to `developers` team) |
 | 4. Research & Supporting      | 18      | KEEP (assign to `developers` team) |
@@ -629,7 +629,7 @@ These repos are already archived — no action needed.
 | 10. Proto Applications        | 7       | ARCHIVE + PRIVATE                  |
 | 11. Process Engines           | 4       | ARCHIVE + PRIVATE                  |
 | 12. Publiccode Repos          | 19      | ARCHIVE + PRIVATE                  |
-| 13. Old Frontends & UIs       | 26      | ARCHIVE + PRIVATE                  |
+| 13. Old Frontends & UIs       | 27      | ARCHIVE + PRIVATE                  |
 | 14. PWA Skeletons             | 10      | ARCHIVE + PRIVATE                  |
 | 15. Municipality Projects     | 13      | ARCHIVE + PRIVATE                  |
 | 16. WOO Municipality Websites | 45      | ARCHIVE + PRIVATE                  |

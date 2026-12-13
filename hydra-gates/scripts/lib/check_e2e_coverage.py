@@ -733,6 +733,18 @@ _E2E_SHORT_RE = re.compile(
     r"@e2e\s+(?P<spec>[A-Za-z0-9_-]+)::(?P<slug>[A-Za-z0-9_-]+)"
 )
 
+# AN ANCHORLESS CITATION NAMES A FILE, NOT A SCENARIO. `@e2e
+# openspec/specs/<x>/spec.md` with no `#<slug>` matches neither form above, so
+# it used to be skipped in silence: it credits nothing and nobody is told.
+# Measured in dossiq 2026-09-12: 79 such citations; 14 left on 2026-11-29, 13 of
+# them on purpose (their test proves a page no single scenario describes). The
+# gate now names each one as an advisory WARN (dossiq e2e-citation-integrity
+# 5.2). Not blocking, for the same reason as the cited-exclusion warning: a
+# blocking check would redden the fleet on inherited debt the moment it landed.
+_E2E_ANCHORLESS_RE = re.compile(
+    r"@e2e\s+(?P<path>openspec/specs/[^\s#]+\.md)(?![#\w])"
+)
+
 
 # ---------------------------------------------------------------------------
 # A PERMANENTLY-SKIPPED TEST IS NOT COVERAGE — AND READING ONE IS A PARSE
@@ -2072,6 +2084,45 @@ def collect_covered_refs(app_dir: Path) -> set[str]:
     return live
 
 
+def _e2e_test_files(app_dir: Path) -> list[Path]:
+    """Every Playwright test file under ``tests/e2e``, sorted."""
+    e2e_dir = app_dir / "tests" / "e2e"
+    if not e2e_dir.is_dir():
+        return []
+    return sorted(
+        p for p in e2e_dir.rglob("*")
+        if p.is_file() and p.suffix in (".ts", ".js") and (
+            p.stem.endswith(".spec") or p.stem.endswith(".test")
+            or ".spec." in p.name or ".test." in p.name
+        )
+    )
+
+
+def collect_anchorless_citations(app_dir: Path) -> list[str]:
+    """``<file>:<line> — @e2e <path>`` for every directive citing a spec FILE.
+
+    Only directives count (a sentence that mentions a spec path is prose, as
+    for anchored tags). Advisory: the caller prints these and never counts
+    them into the exit code.
+    """
+    found: list[str] = []
+    for p in _e2e_test_files(app_dir):
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "@e2e" not in text:
+            continue
+        doc = _TestFile(text)
+        rel = str(p.relative_to(app_dir))
+        for m in _E2E_ANCHORLESS_RE.finditer(text):
+            if not doc.is_directive(m.start()):
+                continue
+            line = text.count("\n", 0, m.start()) + 1
+            found.append(f"{rel}:{line} — `@e2e {m.group('path')}`")
+    return found
+
+
 def collect_ref_status(
     app_dir: Path,
     evidence: dict[str, str] | None = None,
@@ -2639,6 +2690,12 @@ def run_gate(app_dir: Path) -> int:
         print(line)
     for line in sorted(set(contradictions)):
         print(f"[gate-{GATE_NUM}] WARN {line}")
+    for where in collect_anchorless_citations(app_dir):
+        print(
+            f"[gate-{GATE_NUM}] WARN {where} cites a spec file without a "
+            f"`#<scenario>` anchor, so it credits no scenario. Name the "
+            f"scenario the test proves (`@e2e <spec>::<slug>`), or drop the tag."
+        )
 
     new_count = len(set(new_without_test))
     count = len(set(findings)) + new_count
