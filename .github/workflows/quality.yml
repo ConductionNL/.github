@@ -5929,7 +5929,12 @@ jobs:
       - name: Install and enable app
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev, like the sibling apps above: this server runs the app as
+          # production does. A dev install puts the app's require-dev tree in a
+          # PREPENDED autoloader that occ loads before core builds its console:
+          # opencatalogi's dev symfony/console 6.4 broke every occ call after
+          # app:enable on stable35 (addCommand undefined; opencatalogi#3723).
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
@@ -6856,7 +6861,12 @@ jobs:
         if: ${{ inputs.e2e-server != 'none' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev, like the sibling apps above: this server runs the app as
+          # production does. A dev install puts the app's require-dev tree in a
+          # PREPENDED autoloader that occ loads before core builds its console:
+          # opencatalogi's dev symfony/console 6.4 broke every occ call after
+          # app:enable on stable35 (addCommand undefined; opencatalogi#3723).
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
@@ -8943,7 +8953,8 @@ jobs:
       - name: Install and enable app
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev: see the same step in the playwright job.
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
