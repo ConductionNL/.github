@@ -1242,7 +1242,9 @@ jobs:
                 echo "::warning::Could not look up the open pull requests for ${BRANCH}; running E2E rather than guessing."
                 emit_e2e true "a manual run, and the open pull requests for \`${BRANCH}\` could not be looked up. Running the suite."
               fi
-              PROMOTION_BASE="$(printf '%s\n' "$BASES" | grep -xE 'beta|main' | head -1)"
+              # `|| true`: grep exits 1 when no base matches, and under `bash -e`
+              # with pipefail that ended the step red before any verdict.
+              PROMOTION_BASE="$(printf '%s\n' "$BASES" | grep -xE 'beta|main' | head -1)" || true
               if [ -n "$PROMOTION_BASE" ]; then
                 emit_e2e true "a manual run on \`${BRANCH}\`, which has an open pull request into \`${PROMOTION_BASE}\` — the promotion path."
               fi
