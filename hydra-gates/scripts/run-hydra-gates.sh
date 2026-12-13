@@ -1132,12 +1132,40 @@ fi
 # too, so a `settings#index` with no controller anywhere would pass as
 # "AppHost provides it" — which `store-plane/` now asserts against. The two
 # planes are separate calls in the engine, so they are separate facts here.
+#
+# THE ENGINE CALLING ITS OWN STORE PLANE (openregister, flow-engine-unification
+# 7.2). OpenRegister is its own first adopter: its Marketplace page reads the
+# store plane like any leaf, so lib/AppHost/AppHostRegistrar.php calls
+# `Bootstrap::aliasStoreController(` — from INSIDE `namespace
+# OCA\OpenRegister\AppHost;`, where the unqualified name already IS the
+# engine's class and no `use` line is written. The detector wanted the literal
+# `AppHost\Bootstrap` and so reported store#search / store#install /
+# store#publish as unresolved on openregister itself. `_names_engine_bootstrap`
+# accepts that spelling too, and only that one: the file's own namespace must
+# be exactly the engine's AppHost namespace, and no import in it may bind a
+# different class to the short name `Bootstrap` (which would shadow it).
+# Control pair: `store-plane-engine/` (exempt) and
+# `store-plane-engine-shadowed/` (same file plus `use Other\Bootstrap;`: both
+# store routes MUST be reported).
+_names_engine_bootstrap() {  # <non-comment php code on stdin>
+    local _code
+    _code=$(cat)
+    printf '%s\n' "${_code}" | grep -qE 'AppHost\\+Bootstrap' && return 0
+    printf '%s\n' "${_code}" \
+        | grep -qE '^[[:space:]]*namespace[[:space:]]+OCA\\+OpenRegister\\+AppHost[[:space:]]*;' \
+        || return 1
+    # Any import that binds the short name Bootstrap shadows the engine class.
+    printf '%s\n' "${_code}" \
+        | grep -qE '^[[:space:]]*use[[:space:]][^;]*(\\|[[:space:]])Bootstrap[[:space:]]*;' \
+        && return 1
+    return 0
+}
 _HYDRA_APPHOST_STORE=0
 if [ -d lib ]; then
     while IFS= read -r _ah_f; do
         [ -f "${_ah_f}" ] || continue
         _ah_code=$(_php_code_only "${_ah_f}")
-        printf '%s\n' "${_ah_code}" | grep -qE 'AppHost\\+Bootstrap' || continue
+        printf '%s\n' "${_ah_code}" | _names_engine_bootstrap || continue
         printf '%s\n' "${_ah_code}" | grep -qE 'Bootstrap::aliasStoreController[[:space:]]*\(' || continue
         _HYDRA_APPHOST_STORE=1
         break
