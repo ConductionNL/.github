@@ -432,6 +432,16 @@ the `-absent` sibling differs only by the call living in a docblock, and the
 `-coincidental` one imports Bootstrap but calls `$this->aliasStoreController()`
 — in both of those, both store routes must still be reported.
 
+OpenRegister is its own store-plane adopter (its Marketplace page reads the
+plane like a leaf), and it makes the call from `lib/AppHost/AppHostRegistrar.php`
+inside `namespace OCA\OpenRegister\AppHost;`, where the unqualified
+`Bootstrap::aliasStoreController(` already is the engine's class and no import
+names it. That spelling counts too, under two conditions: the file's namespace
+is exactly the engine's AppHost namespace, and no `use` in it binds a different
+class to the short name `Bootstrap`. `store-plane-engine/` is exempt (its
+unwired `gadget#run` is still reported); `store-plane-engine-shadowed/` adds
+`use OCA\Fixture\Legacy\Bootstrap;` and must report all three store routes.
+
 **The stub carries the engine's public surface only, and it can drift.** When
 `openregister/lib/AppHost/Bootstrap.php` changes a public signature, change this
 file with it. A stub that disagrees with the engine is worse than no stub,

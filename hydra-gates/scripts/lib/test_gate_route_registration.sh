@@ -136,6 +136,7 @@ for _f in routes-standard routes-standard-missing-update \
           psr4-namespaced-controller psr4-namespaced-controller-missing-method \
           delegated-registrar delegated-registrar-absent \
           store-plane store-plane-absent store-plane-coincidental \
+          store-plane-engine store-plane-engine-shadowed \
           monitoring-capitalised monitoring-per-object monitoring-per-object-only \
           monitoring-none knr-braces \
           apphost-engine-generics apphost-engine-generics-leaf; do
@@ -292,6 +293,31 @@ if _run "${FIXTURES}/store-plane-coincidental"; then
         "store-plane-coincidental: store#search is reported"
     _expect_log "${_RRLOG}" "StoreController\.php route='store#install'" \
         "store-plane-coincidental: store#install is reported"
+fi
+
+# The engine as its own store-plane adopter (openregister, flow-engine-
+# unification 7.2): `Bootstrap::aliasStoreController(` unqualified, from inside
+# `namespace OCA\OpenRegister\AppHost;`, with no import naming the class.
+if _run "${FIXTURES}/store-plane-engine"; then
+    _expect_gate 14 "FAIL" "store-plane-engine: the unbound controller is still a finding"
+    _expect_log "${_RRLOG}" "GadgetController\.php route='gadget#run' rule=controller-class-not-found" \
+        "store-plane-engine: gadget#run is bound by nothing and IS reported"
+    _expect_not_log "${_RRLOG}" "StoreController" \
+        "store-plane-engine: no store route is reported — the same-namespace call is the engine call"
+    _expect_not_log "${_RALOG}" "store#" \
+        "store-plane-engine: gate-5 reports no store route as a finding"
+    _expect_log "${_UNRES}" "store#publish.*served by the OpenRegister AppHost generic" \
+        "store-plane-engine: gate-5 lists store#publish as NOT JUDGED (served by the engine), not as unresolved"
+    _expect_lines "${_RRLOG}" 1 \
+        "store-plane-engine: exactly ONE finding (gadget#run)"
+fi
+
+if _run "${FIXTURES}/store-plane-engine-shadowed"; then
+    _expect_gate 14 "FAIL" "store-plane-engine-shadowed: an import binding another Bootstrap shadows the engine"
+    _expect_lines "${_RRLOG}" 4 \
+        "store-plane-engine-shadowed: all THREE store routes and gadget#run are reported"
+    _expect_log "${_RRLOG}" "StoreController\.php route='store#publish'" \
+        "store-plane-engine-shadowed: store#publish is reported"
 fi
 
 if _run "${FIXTURES}/store-plane-absent"; then
