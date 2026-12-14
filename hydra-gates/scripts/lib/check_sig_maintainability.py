@@ -15,7 +15,9 @@ TWO MODES
 ratchet   (the gate, on a delta base)
     For every unit the diff ADDS or CHANGES (a unit whose line range holds an
     added line), a finding when
-        NLOC > 60, McCabe > 10, or 5 or more parameters
+        NLOC > 15, McCabe > 5, or 3 or more parameters (constructors included)
+    (the five-star unit bounds; --max-nloc/--max-ccn/--max-params or
+    HYDRA_GATE_SIG_MAX_NLOC/_CCN/_PARAMS change them)
     and for every duplicated fragment of 6 or more lines the diff INTRODUCES
     (one occurrence of the clone has at least 6 added lines).
 
@@ -150,8 +152,25 @@ LANG_OF_EXT = {
 }
 
 # Ratchet bounds: a changed unit is a finding ABOVE these.
-RATCHET = {"nloc": 60, "ccn": 10, "params": 4}
-RATCHET_LABEL = {"nloc": "NLOC > 60", "ccn": "McCabe > 10", "params": "5 or more parameters"}
+# The five-star unit bounds every new or changed unit is held to (Ruben, 14 Dec 2026): at most 15 code
+# lines, McCabe at most 5, at most 2 parameters (constructors included). A value is a finding ABOVE its
+# bound. Override per run with --max-nloc / --max-ccn / --max-params or HYDRA_GATE_SIG_MAX_NLOC /
+# HYDRA_GATE_SIG_MAX_CCN / HYDRA_GATE_SIG_MAX_PARAMS (the flag wins).
+RATCHET = {"nloc": 15, "ccn": 5, "params": 2}
+RATCHET_ENV = {"nloc": "HYDRA_GATE_SIG_MAX_NLOC", "ccn": "HYDRA_GATE_SIG_MAX_CCN", "params": "HYDRA_GATE_SIG_MAX_PARAMS"}
+
+
+def ratchet_bounds(args=None):
+    """The ratchet bounds for this run and their finding labels: flag, else environment, else RATCHET."""
+    bounds = {}
+    for key, default in RATCHET.items():
+        value = getattr(args, f"max_{key}", None) if args is not None else None
+        if value is None:
+            value = os.environ.get(RATCHET_ENV[key]) or None
+        bounds[key] = int(value) if value is not None else default
+    labels = {"nloc": f"NLOC > {bounds['nloc']}", "ccn": f"McCabe > {bounds['ccn']}",
+              "params": f"{bounds['params'] + 1} or more parameters"}
+    return bounds, labels
 DUP_MIN_LINES = 6
 VUE_PIECES_ASSUMPTION = ("Vue duplication treats template, script and style as separate pieces, so no 6-line "
                          "window crosses a block boundary. This is our assumption until a real Sigrid scan confirms it.")
@@ -1760,6 +1779,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         print(f"{GATE}: this change touches no measured source file (php, js, ts, vue, py outside tests and Sigrid's default excludes)")
         return 4
 
+    bounds, labels = ratchet_bounds(args)
     reader = UnitReader(lizard)
     new_findings, inherited = [], []
     touched_units = 0
@@ -1777,11 +1797,11 @@ def cmd_ratchet(args, lizard, jscpd_exe):
             touched = any(u["start"] <= n <= u["end"] for n in added[rel])
             touched_units += touched
             before = base_units.get(u["name"])
-            for key, bound in RATCHET.items():
+            for key, bound in bounds.items():
                 if u[key] <= bound:
                     continue
                 f = {"file": rel, "line": u["start"], "unit": u["name"], "metric": key,
-                     "value": u[key], "rule": RATCHET_LABEL[key],
+                     "value": u[key], "rule": labels[key],
                      "before": before[key] if before else None}
                 if not touched:
                     inherited.append(f)
@@ -1839,6 +1859,9 @@ def main(argv):
     r = sub.add_parser("ratchet")
     r.add_argument("app")
     r.add_argument("--base-ref", required=True)
+    for key, default in RATCHET.items():
+        r.add_argument(f"--max-{key}", type=int, default=None,
+                       help=f"ratchet bound for {key} (default {default}, or {RATCHET_ENV[key]})")
     p = sub.add_parser("report")
     p.add_argument("app")
     p.add_argument("--json")

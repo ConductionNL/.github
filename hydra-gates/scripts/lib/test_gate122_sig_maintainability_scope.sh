@@ -81,7 +81,7 @@ case "${_v}" in
     *WARNING*) _ok "a new wide unit warns" ;;
     *)         _bad "expected WARNING, got: ${_v:-<no verdict>}" ;;
 esac
-if printf '%s\n' "${_out}" | grep -q 'lib/Service/Fresh.php:6 Fresh::wide: 5 or more parameters: 5'; then
+if printf '%s\n' "${_out}" | grep -q 'lib/Service/Fresh.php:6 Fresh::wide: 3 or more parameters: 5'; then
     _ok "the finding names the file, line and unit"
 else
     _bad "the finding does not name lib/Service/Fresh.php:6 Fresh::wide"
