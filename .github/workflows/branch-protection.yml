@@ -41,6 +41,15 @@ jobs:
             if [[ "$TARGET" == "development" || "$TARGET" == "beta" ]]; then
               echo "::error::$TARGET is locked (ADR-122). Target main instead: gh pr edit --base main"
               exit 1
+            elif [[ "$TARGET" == "main" ]]; then
+              # main stays green: work lands on a feature branch first and reaches
+              # main from feature/*, hotfix/* or dependabot/* only (Ruben, 14 Dec 2026).
+              # release/v* stays allowed for release.yml's own version bumps.
+              if ! [[ "$SOURCE" =~ ^(feature/|hotfix/|dependabot/|release/v) ]]; then
+                echo "::error::Pull requests to main must come from 'feature/*', 'hotfix/*', 'dependabot/*' or 'release/v*'."
+                echo "Target the matching feature branch instead (feature/performance, feature/refactoring, feature/test-coverage or feature/<change>)."
+                exit 1
+              fi
             elif [[ "$TARGET" =~ ^stable[0-9]+\.[0-9]+$ ]]; then
               if ! [[ "$SOURCE" =~ ^(backport/|release/v|hotfix/|dependabot/) ]]; then
                 echo "::error::Pull requests to $TARGET must come from 'backport/*', 'release/v*', 'hotfix/*' or 'dependabot/*'."
