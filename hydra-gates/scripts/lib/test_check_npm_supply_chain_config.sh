@@ -89,7 +89,7 @@ printf '%b' "${GOOD_NPMRC}" > "$d/.npmrc"; printf '%b' "${GOOD_PKG}" > "$d/packa
 out="$(python3 "${CHECKER}" "$d" 2>&1 || true)"
 # A real if/then/else, not `A && B || C`: in that form C also runs when A is
 # true and B fails, so a passing assertion could report both PASS and FAIL.
-if printf '%s' "${out}" | grep -qE '^checked [0-9]+ npm supply-chain setting'; then
+if grep -qE '^checked [0-9]+ npm supply-chain setting' < <(printf '%s' "${out}"); then
     ok "prints the terminal summary the runner asserts on"
 else
     no "prints the terminal summary the runner asserts on" "got: ${out}"

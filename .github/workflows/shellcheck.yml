@@ -27,3 +27,8 @@ jobs:
 
       - name: Run ShellCheck
         uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          # Pinned, not 'stable': ShellCheck 0.12.0 added SC2336/SC2337 and
+          # turned every PR touching a .sh file red overnight. A newer release
+          # is adopted by bumping this pin in a PR that also fixes its findings.
+          version: v0.12.0

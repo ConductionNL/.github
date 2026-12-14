@@ -95,7 +95,7 @@ TS
 _STAGE=""
 _stage() {   # copy the package so a helper can be broken without touching it
     _STAGE="$(mktemp -d "${TMPDIR:-/tmp}/hydra-a11y-pkg.XXXXXXXX")" || return 1
-    cp -r "${PKG_ROOT}/scripts" "${_STAGE}/scripts" || return 1
+    cp -R "${PKG_ROOT}/scripts" "${_STAGE}/scripts" || return 1
     return 0
 }
 
@@ -118,7 +118,7 @@ _check() {  # <gate-n> <gate-name> <how-broken> <out>
     esac
     # The run must still finish. An aborted run's PASS lines read exactly like
     # a clean run's, so "did not abort" is a separate assertion from "SKIPPED".
-    if printf '%s' "${_out}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_out}"); then
         _ok "gate-${_n} ${_name}: the run still reached its summary — later gates were not lost"
     else
         _bad "gate-${_n} ${_name}: the run ABORTED — a ${_how} helper took the whole sweep down"
