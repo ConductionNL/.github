@@ -5817,7 +5817,17 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ inputs.php-version }}
-          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json
+          # apcu and the OPcache sizes: the same values, for the same reasons,
+          # as the Playwright job's Setup PHP (see the comment there). This job
+          # had neither, so Nextcloud ran with no memory cache at all and
+          # rebuilt what it keeps in `memcache.local` (routes, app info,
+          # config lookups) on every request. Measured on the 14 Dec 2026
+          # dispatched main runs: pipelinq 876 of 1491 requests over the 100 ms
+          # budget, Nextcloud's own GET /ocs/v2.php/cloud/user at 321 ms; the
+          # same red [budget]-only result in dossiq and keepiq. The budget
+          # values are not touched: the server under them was misconfigured.
+          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json, apcu
+          ini-values: apc.enable_cli=1, opcache.memory_consumption=256, opcache.interned_strings_buffer=16, opcache.max_accelerated_files=20000, opcache.revalidate_freq=0
           tools: composer:v2
 
       - name: Checkout additional apps
@@ -5900,6 +5910,19 @@ jobs:
               exit 1
             fi
           fi
+
+      # Same step as the Playwright job's "Configure the Nextcloud cache
+      # backend", without the Redis option: `memcache.local` on APCu, and the
+      # distributed cache follows it (Nextcloud uses the local class when
+      # `memcache.distributed` is unset). Fails loudly when APCu is missing,
+      # because a run without a cache is exactly what this step removes.
+      - name: Configure the Nextcloud cache backend
+        run: |
+          cd server
+          php -r 'exit(extension_loaded("apcu") && ini_get("apc.enabled") ? 0 : 1);' \
+            || { echo "::error::apcu is not loaded/enabled for the CLI SAPI; php -S would run without a cache and every Newman request would rebuild Nextcloud's local cache."; exit 1; }
+          php occ config:system:set memcache.local --value '\OC\Memcache\APCu'
+          php occ config:system:get memcache.local
 
       # ── Composer's DOWNLOAD cache, not `vendor/` ──────────────────────────
       #
