@@ -6027,6 +6027,30 @@ jobs:
           # this workflow — so, exactly as noted there, it has to be fixed here.
           PHP_CLI_SERVER_WORKERS: 8
 
+      # ── OPENREGISTER UPLOADS NEED A MALWARE SCANNER ─────────────────────────
+      # OpenRegister refuses every upload (400/503 "Uploads are refused until
+      # files_antivirus is installed, enabled and has a working scanner
+      # configured") unless files_antivirus runs against a working scanner
+      # (upload-malware-scan, REQ-UMS-001). Every app that installs openregister
+      # as an additional app inherits that, and its upload specs then fail for
+      # a reason that has nothing to do with the app (measured 15 Dec 2026 on
+      # dossiq, shillinq and learniq main). OpenRegister ships the setup it uses
+      # in its own seeds: a ClamAV daemon container plus files_antivirus in
+      # daemon mode. Run it whenever openregister is on this server, before the
+      # app's seed. The script is idempotent, so a seed that also calls it
+      # (openregister's own, planninq's) costs nothing extra.
+      - name: Give OpenRegister a working malware scanner
+        run: |
+          cd server
+          SCRIPT=apps/openregister/tests/integration/ci/files-antivirus.sh
+          if [ ! -d apps/openregister ]; then
+            echo "openregister is not on this server; no scanner needed."
+          elif [ ! -f "$SCRIPT" ]; then
+            echo "::warning::openregister is on this server but has no $SCRIPT; uploads through OpenRegister will be refused."
+          else
+            bash "$SCRIPT"
+          fi
+
       - name: Seed test data
         if: inputs.newman-seed-command != ''
         # Same rationale as the Playwright job's seed step: a seed script is
@@ -7698,6 +7722,31 @@ jobs:
               ;;
           esac
           echo "PHP built-in server alive (pid=${PHP_PID})."
+
+      # ── OPENREGISTER UPLOADS NEED A MALWARE SCANNER ─────────────────────────
+      # OpenRegister refuses every upload (400/503 "Uploads are refused until
+      # files_antivirus is installed, enabled and has a working scanner
+      # configured") unless files_antivirus runs against a working scanner
+      # (upload-malware-scan, REQ-UMS-001). Every app that installs openregister
+      # as an additional app inherits that, and its upload specs then fail for
+      # a reason that has nothing to do with the app (measured 15 Dec 2026 on
+      # dossiq, shillinq and learniq main). OpenRegister ships the setup it uses
+      # in its own seeds: a ClamAV daemon container plus files_antivirus in
+      # daemon mode. Run it whenever openregister is on this server, before the
+      # app's seed. The script is idempotent, so a seed that also calls it
+      # (openregister's own, planninq's) costs nothing extra.
+      - name: Give OpenRegister a working malware scanner
+        if: ${{ inputs.e2e-server != 'none' }}
+        run: |
+          cd server
+          SCRIPT=apps/openregister/tests/integration/ci/files-antivirus.sh
+          if [ ! -d apps/openregister ]; then
+            echo "openregister is not on this server; no scanner needed."
+          elif [ ! -f "$SCRIPT" ]; then
+            echo "::warning::openregister is on this server but has no $SCRIPT; uploads through OpenRegister will be refused."
+          else
+            bash "$SCRIPT"
+          fi
 
       - name: Seed test data
         if: ${{ inputs.e2e-server != 'none' && (inputs.playwright-seed-command != '') }}
