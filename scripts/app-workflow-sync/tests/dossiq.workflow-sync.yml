@@ -1,0 +1,28 @@
+# Fixture: dossiq's facts as of 15 Dec 2026 (its code-quality.yml `with:`).
+quality:
+  app-name: dossiq
+  php-version: "8.3"
+  php-test-versions: '["8.3", "8.4"]'
+  enable-psalm: true
+  enable-phpstan: true
+  enable-frontend: true
+  enable-eslint: true
+  enable-phpunit: true
+  enable-newman: true
+  newman-collection-path: tests/postman
+  additional-apps: '[{"repo":"ConductionNL/openregister","app":"openregister","ref":"main"}]'
+  enable-playwright: true
+  e2e-shards: 8
+  playwright-seed-command: 'bash apps/dossiq/tests/e2e/ci-seed.sh'
+  enable-hydra-gates: true
+checks:
+  l10n: true
+release:
+  previous-app-id: procest
+keep:
+  - packages.yml
+  - container-image.yml
+  - documentation.yml
+  - openspec-sync.yml
+  - issue-triage.yml
+  - backport.yml

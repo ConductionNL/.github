@@ -1,0 +1,86 @@
+"""Self-test for render.py: python3 -m unittest discover -s scripts/app-workflow-sync/tests"""
+import os
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+import render  # noqa: E402
+
+PIN = 'a' * 40
+
+
+def load(name):
+    with open(os.path.join(HERE, name), encoding='utf-8') as fh:
+        return yaml.safe_load(fh)
+
+
+class RenderTest(unittest.TestCase):
+    def setUp(self):
+        self.files = render.render(load('dossiq.workflow-sync.yml'), PIN)
+        self.ci = yaml.safe_load(self.files['ci.yml'])
+
+    def test_three_callers_and_nothing_else(self):
+        self.assertEqual(sorted(self.files), ['ci.yml', 'mirror.yml', 'release.yml'])
+
+    def test_required_check_job_ids_are_kept(self):
+        # ADR-141 Decision 3: `quality / ...` and `branch-protection / check-branch`.
+        jobs = self.ci['jobs']
+        self.assertTrue(jobs['quality']['uses'].startswith('ConductionNL/.github/.github/workflows/quality.yml@'))
+        self.assertTrue(jobs['branch-protection']['uses'].startswith('ConductionNL/.github/.github/workflows/branch-protection.yml@'))
+
+    def test_every_call_pins_the_same_commit(self):
+        for name, text in self.files.items():
+            for doc_job in yaml.safe_load(text)['jobs'].values():
+                if 'uses' in doc_job:
+                    self.assertTrue(doc_job['uses'].endswith('@' + PIN), (name, doc_job['uses']))
+
+    def test_only_main_and_stable_trigger(self):
+        on = self.ci[True]  # PyYAML reads the key `on` as True
+        self.assertEqual(on['push']['branches'], ['main', 'stable*'])
+        self.assertEqual(on['pull_request']['branches'], ['main', 'stable*'])
+
+    def test_quality_inputs_are_passed_verbatim(self):
+        w = self.ci['jobs']['quality']['with']
+        self.assertEqual(w['app-name'], 'dossiq')
+        self.assertEqual(w['e2e-shards'], 8)
+        self.assertEqual(w['php-test-versions'], '["8.3", "8.4"]')
+
+    def test_checks_get_the_app_name_and_facts(self):
+        self.assertEqual(self.ci['jobs']['checks']['with'], {'app-name': 'dossiq', 'l10n': True})
+
+    def test_release_inputs(self):
+        rel = yaml.safe_load(self.files['release.yml'])['jobs']
+        for job in ('unstable', 'release'):
+            w = rel[job]['with']
+            self.assertEqual(w['branch-model'], 'main')
+            self.assertEqual(w['previous-app-id'], 'procest')
+
+    def test_rejects_a_short_pin_and_a_missing_app(self):
+        with self.assertRaises(ValueError):
+            render.render(load('dossiq.workflow-sync.yml'), 'main')
+        with self.assertRaises(ValueError):
+            render.render({'quality': {}}, PIN)
+
+    def test_rejects_an_unknown_checks_key(self):
+        cfg = load('dossiq.workflow-sync.yml')
+        cfg['checks']['jobs'] = ['quality']
+        with self.assertRaises(ValueError):
+            render.render(cfg, PIN)
+
+    def test_deletions_spare_callers_and_keep_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ('ci.yml', 'code-quality.yml', 'l10n.yml', 'packages.yml', 'README.md'):
+                open(os.path.join(d, n), 'w').close()
+            self.assertEqual(render.deletions(d, ['packages.yml']), ['code-quality.yml', 'l10n.yml'])
+
+    def test_cron_is_stable_and_weekly(self):
+        self.assertEqual(render.weekly_cron('dossiq'), render.weekly_cron('dossiq'))
+        self.assertEqual(len(render.weekly_cron('dossiq').split()), 5)
+
+
+if __name__ == '__main__':
+    unittest.main()
