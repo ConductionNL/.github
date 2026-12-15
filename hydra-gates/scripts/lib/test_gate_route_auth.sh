@@ -168,7 +168,8 @@ if _run "${FIXTURES}/attribute-routed"; then
 fi
 if _run "${FIXTURES}/attribute-routed-guarded"; then
     _expect_gate 5 PASS "attribute-routed-guarded fixture: same routes with the auth attribute PASS"
-    _expect_no_out 'report#(index|export)' "attribute-routed-guarded fixture: gate-14 does not call an attribute-routed method unreachable"
+    # The old runner: gate-14 FAIL — 2 (report#index, report#export missing-route).
+    _expect_gate 14 PASS "attribute-routed-guarded fixture: gate-14 does not call an attribute-routed method unreachable"
 fi
 
 # ---------------------------------------------------------------------------
