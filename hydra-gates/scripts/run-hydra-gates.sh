@@ -6382,6 +6382,13 @@ if [ -f appinfo/routes.php ] && [ "${_pm_has_ctrl}" -eq 1 ]; then
             return substr(rest, 1, endq - 1)
         }
     ' appinfo/routes.php 2>/dev/null)
+    # A monitoring route declared by #[FrontpageRoute]/#[ApiRoute] is judged
+    # the same way (attribute_routes.py prints name, type, verb, url, where).
+    if [ "${_HYDRA_ATTR_ROUTES_OK}" -eq 1 ] && [ -n "${_HYDRA_ATTR_ROUTE_PAIRS}" ]; then
+        _pm_attr=$(python3 "${SCRIPT_DIR}/lib/attribute_routes.py" . --lcfirst 2>/dev/null \
+            | awk -F'\t' '!/^#/ && NF >= 4 { print $1 "\t" $4 "\t" $3 }')
+        [ -n "${_pm_attr}" ] && _pm_entries=$(printf '%s\n%s' "${_pm_entries}" "${_pm_attr}")
+    fi
 
     # -i, so a capitalised or camelCased monitoring word is seen. Defect (a).
     _pm_monitoring_rx='^[A-Za-z0-9_\]*(metrics|health|liveness|readiness|probe)[A-Za-z0-9_]*#[A-Za-z0-9_]+$'
