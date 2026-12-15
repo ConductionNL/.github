@@ -32,12 +32,12 @@ printf '{"before":"%s"}' "${BEFORE}" > "${T}/event.json"
 
 fail=0
 OUT="$(cd "${T}/app" && GITHUB_EVENT_NAME=push GITHUB_EVENT_PATH="${T}/event.json" timeout 600 "${PKG}/bin/hydra-gates" --app-dir . 2>&1 || true)"
-if printf '%s\n' "${OUT}" | grep -q "Delta base: ${BEFORE} (github.event.before (push))"; then
+if grep -qF "Delta base: ${BEFORE} (github.event.before (push))" <<<"${OUT}"; then
     echo "ok:   a push takes its previous tip as the delta base"
 else
-    echo "FAIL: a push did not take github.event.before as the delta base:"; printf '%s\n' "${OUT}" | grep -m3 'Delta base' || true; fail=1
+    echo "FAIL: a push did not take github.event.before as the delta base:"; grep 'Delta base' <<<"${OUT}" | head -3 || true; fail=1
 fi
-if printf '%s\n' "${OUT}" | grep -q '1 changed file(s)'; then
+if grep -qF '1 changed file(s)' <<<"${OUT}"; then
     echo "ok:   the push is judged on the one file it changed"
 else
     echo "FAIL: the push was not scoped to its one changed file"; fail=1
@@ -45,10 +45,10 @@ fi
 
 # Control: without a push event the chain is unchanged (origin/development).
 OUT2="$(cd "${T}/app" && env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH timeout 600 "${PKG}/bin/hydra-gates" --app-dir . 2>&1 || true)"
-if printf '%s\n' "${OUT2}" | grep -q 'Delta base: origin/development (auto-detected)'; then
+if grep -qF 'Delta base: origin/development (auto-detected)' <<<"${OUT2}"; then
     echo "ok:   without a push event the auto-detect chain still applies"
 else
-    echo "FAIL: the non-push chain changed:"; printf '%s\n' "${OUT2}" | grep -m3 'Delta base' || true; fail=1
+    echo "FAIL: the non-push chain changed:"; grep 'Delta base' <<<"${OUT2}" | head -3 || true; fail=1
 fi
 [ "${fail}" -eq 0 ] && echo "test_gate_push_base_is_previous_tip.sh: ALL PASS"
 exit "${fail}"
