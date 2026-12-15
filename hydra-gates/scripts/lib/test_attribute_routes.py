@@ -151,6 +151,13 @@ class CheckerSeamTest(unittest.TestCase):
         self.assertNotIn(("GadgetController", "commented"), seam)
         self.assertNotIn(("FinderController", "find"), seam)
 
+    def test_sig_file_floor_route_parameters(self):
+        import sig_file_floor as sff
+        routes = sff.Routes(self._app())
+        self.assertEqual(routes.paths_of("GadgetController", "show"), [{"id"}])
+        self.assertEqual(routes.paths_of("WidgetController", "show"), [{"id"}])
+        self.assertEqual(routes.paths_of("FinderController", "find"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
