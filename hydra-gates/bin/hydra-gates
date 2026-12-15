@@ -246,6 +246,24 @@ _need node   "the manifest gates (22, 53) cannot run."
 _git() { git -C "${APP_DIR}" -c safe.directory='*' "$@"; }
 _resolves() { _git rev-parse --verify --quiet "$1^{commit}" > /dev/null 2>&1; }
 
+# On a push event the change set is `github.event.before...HEAD`, whatever the
+# branch is called. The origin/HEAD -> development -> main -> master chain
+# below is only a proxy for that, and it is right only while the pushed branch
+# IS the first mainline in the chain: then the base equals HEAD and the block
+# further down re-scopes to the previous tip. Since the fleet moved its
+# mainline to `main` (14 Dec 2026) with `development` read-only, a push to main
+# resolved to the stale `origin/development` and judged hundreds of files the
+# push never touched (integriq main: 382 changed files, gates 16/122/123 red on
+# inherited code). So on a push, try the previous tip FIRST. When it cannot be
+# used (branch created, force-push), fall through to the chain unchanged.
+_push_event_base() {
+    [ "${GITHUB_EVENT_NAME:-}" = "push" ] || return 1
+    # shellcheck source=scripts/lib/resolve-push-base.sh
+    # shellcheck disable=SC1091  # resolved at runtime from the package root
+    . "${PKG_ROOT}/scripts/lib/resolve-push-base.sh"
+    hydra_resolve_push_base "${APP_DIR}" "$(_git rev-parse HEAD 2>/dev/null)" 2>/dev/null
+}
+
 BASE_REF=""
 BASE_SOURCE=""
 if [ "${SCOPE_DIFF}" = "1" ]; then
@@ -303,8 +321,11 @@ if [ "${SCOPE_DIFF}" = "1" ]; then
         #
         # The base for a diff-scoped gate run is the MAINLINE the work will
         # merge into, never the branch's own remote copy.
+        if _pe_base="$(_push_event_base)" && [ -n "${_pe_base}" ]; then
+            BASE_REF="${_pe_base}"; BASE_SOURCE="github.event.before (push)"
+        fi
         _origin_head="$(_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-        for _cand in "${_origin_head}" origin/development origin/main origin/master; do
+        [ -n "${BASE_REF}" ] || for _cand in "${_origin_head}" origin/development origin/main origin/master; do
             [ -n "${_cand}" ] || continue
             if _resolves "${_cand}"; then
                 BASE_REF="${_cand}"; BASE_SOURCE="auto-detected"
@@ -405,8 +426,11 @@ else
             # Same chain as the diff branch, and @{upstream} is deliberately
             # NOT in it for the reason spelled out there: a feature branch's
             # tracking ref is itself, so the diff is empty exactly when CI runs.
+            if _pe_base="$(_push_event_base)" && [ -n "${_pe_base}" ]; then
+                BASE_REF="${_pe_base}"; _db_source="github.event.before (push)"
+            fi
             _origin_head="$(_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-            for _cand in "${_origin_head}" origin/development origin/main origin/master; do
+            [ -n "${BASE_REF}" ] || for _cand in "${_origin_head}" origin/development origin/main origin/master; do
                 [ -n "${_cand}" ] || continue
                 if _resolves "${_cand}"; then
                     BASE_REF="${_cand}"; _db_source="auto-detected"
