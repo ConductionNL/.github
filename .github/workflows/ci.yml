@@ -1,0 +1,375 @@
+# SPDX-FileCopyrightText: 2026 Conduction B.V. <info@conduction.nl>
+# SPDX-License-Identifier: EUPL-1.2
+
+# The central orchestrator (ADR-141 Decision 2).
+#
+# Every fleet app's `ci.yml` (rendered from templates/app-workflows/ci.yml by
+# workflow-sync.yml) calls this once, under the job id `fleet`, next to its
+# two direct calls `quality` and `branch-protection` (whose names are required
+# by the rulesets and therefore stay direct, Decision 3).
+#
+# The app passes FACTS (which optional legs it has, its docs hosts), never a
+# job list. Which leg runs for which event is decided in `route` below, once,
+# for the whole fleet. A fleet rule is one pull request here.
+#
+# Legs:
+#   merge-hygiene    conflict markers, PHP syntax, migration version bump
+#   codeql           CodeQL on the frontend and the workflows
+#   l10n-parity      npm run check:l10n
+#   spec-validation  npm run check:specs
+#   extra-checks     app-specific npm scripts (replaces app-specific workflow
+#                    files such as object-write-budget.yml, Decision 1)
+#   scorecard        OpenSSF Scorecard (default branch and schedule only)
+#   documentation    the docs site (build on PRs, deploy on main)
+#   backport         `/backport to stableX.Y` and the `backport stableX.Y` label
+#   issue-triage     new and relabelled issues
+#
+# The three nested calls (documentation, backport, issue-triage) name
+# ConductionNL/.github at @main, not a relative ./ path: a relative path inside
+# a workflow that another repository calls is not reliably resolved against
+# THIS repository. The app's own pin (written by the sync) holds the
+# orchestrator still; the nested legs follow main like quality.yml's
+# hydra-gates-ref default does.
+name: Fleet CI orchestrator
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Nextcloud app id (as in appinfo/info.xml).
+        required: true
+        type: string
+      enable-merge-hygiene:
+        description: Conflict markers, PHP syntax and the migration version bump.
+        type: boolean
+        default: true
+      enable-codeql:
+        description: CodeQL analysis of the languages in codeql-languages.
+        type: boolean
+        default: true
+      codeql-languages:
+        description: JSON list of CodeQL languages.
+        type: string
+        default: '["javascript-typescript", "actions"]'
+      enable-l10n-parity:
+        description: Run `npm run check:l10n` (the translation parity gate).
+        type: boolean
+        default: false
+      enable-spec-validation:
+        description: Run `npm run check:specs`.
+        type: boolean
+        default: false
+      extra-checks:
+        description: >-
+          JSON list of app-specific npm scripts, each run as its own leg on
+          pull requests, pushes and dispatches (for example
+          '["check:object-write-budget"]').
+        type: string
+        default: '[]'
+      enable-scorecard:
+        description: OpenSSF Scorecard on the default branch and the weekly schedule.
+        type: boolean
+        default: false
+      docs-cname:
+        description: Docs domain. Empty means the app publishes no docs site.
+        type: string
+        default: ''
+      docs-hosts:
+        description: All hostnames the docs site is served on (see documentation.yml).
+        type: string
+        default: ''
+      docs-worker-name:
+        description: Cloudflare Worker that serves the docs site.
+        type: string
+        default: ''
+      enable-backport:
+        description: Handle `/backport to stableX.Y` comments and labels.
+        type: boolean
+        default: true
+      enable-issue-triage:
+        description: Triage new and relabelled issues.
+        type: boolean
+        default: true
+    secrets:
+      CF_API_TOKEN:
+        required: false
+      CF_ACCOUNT_ID:
+        required: false
+      FLEET_DISPATCH_TOKEN:
+        required: false
+      PROJECT_TOKEN:
+        required: false
+
+permissions: {}
+
+jobs:
+  # The one place that decides which leg runs for which event. Every leg
+  # below reads its own output and nothing else, so a trigger change for the
+  # whole fleet is an edit to this step.
+  route:
+    name: Route
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      merge-hygiene: ${{ steps.route.outputs.merge-hygiene }}
+      codeql: ${{ steps.route.outputs.codeql }}
+      l10n-parity: ${{ steps.route.outputs.l10n-parity }}
+      spec-validation: ${{ steps.route.outputs.spec-validation }}
+      extra-checks: ${{ steps.route.outputs.extra-checks }}
+      scorecard: ${{ steps.route.outputs.scorecard }}
+      documentation: ${{ steps.route.outputs.documentation }}
+      backport: ${{ steps.route.outputs.backport }}
+      issue-triage: ${{ steps.route.outputs.issue-triage }}
+    steps:
+      - name: Decide the legs
+        id: route
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HYGIENE: ${{ inputs.enable-merge-hygiene }}
+          CODEQL: ${{ inputs.enable-codeql }}
+          L10N: ${{ inputs.enable-l10n-parity }}
+          SPECS: ${{ inputs.enable-spec-validation }}
+          EXTRA: ${{ inputs.extra-checks }}
+          SCORECARD: ${{ inputs.enable-scorecard }}
+          DOCS: ${{ inputs.docs-cname }}
+          BACKPORT: ${{ inputs.enable-backport }}
+          TRIAGE: ${{ inputs.enable-issue-triage }}
+        run: |
+          set -euo pipefail
+          on_default=false
+          [ "$REF" = "refs/heads/${DEFAULT_BRANCH:-main}" ] && on_default=true
+          code=false   # an event that tests code: PR, push, manual run
+          case "$EVENT" in pull_request|push|workflow_dispatch) code=true ;; esac
+          leg() { if [ "$2" = true ]; then echo "$1=true"; else echo "$1=false"; fi; }
+          both() { [ "$1" = true ] && [ "$2" = true ] && echo true || echo false; }
+          {
+            leg merge-hygiene "$(both "$HYGIENE" "$code")"
+            # CodeQL also runs on the weekly schedule: new queries find old code.
+            cq=$code; [ "$EVENT" = schedule ] && cq=true
+            leg codeql "$(both "$CODEQL" "$cq")"
+            leg l10n-parity "$(both "$L10N" "$code")"
+            leg spec-validation "$(both "$SPECS" "$code")"
+            ex=false; [ "$(echo "$EXTRA" | tr -d '[:space:]')" != "[]" ] && [ -n "$EXTRA" ] && ex=true
+            leg extra-checks "$(both "$ex" "$code")"
+            # Scorecard only reads the default branch.
+            sc=false
+            case "$EVENT" in push|schedule|workflow_dispatch) [ "$on_default" = true ] && sc=true ;; esac
+            leg scorecard "$(both "$SCORECARD" "$sc")"
+            # Docs: build on a PR, deploy on a push to the default branch or a
+            # manual run there. Never on stable* and never on the schedule.
+            dc=false; [ -n "$DOCS" ] && dc=true
+            de=false
+            case "$EVENT" in
+              pull_request) de=true ;;
+              push|workflow_dispatch) [ "$on_default" = true ] && de=true ;;
+            esac
+            leg documentation "$(both "$dc" "$de")"
+            bp=false; case "$EVENT" in issue_comment|pull_request_target) bp=true ;; esac
+            leg backport "$(both "$BACKPORT" "$bp")"
+            it=false; [ "$EVENT" = issues ] && it=true
+            leg issue-triage "$(both "$TRIAGE" "$it")"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  merge-hygiene:
+    name: Merge hygiene
+    needs: route
+    if: needs.route.outputs.merge-hygiene == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: No unresolved conflict markers
+        run: |
+          set -euo pipefail
+          if git grep -nE '^(<{7}|={7}|>{7})( |$)' -- \
+               '*.php' '*.js' '*.mjs' '*.ts' '*.vue' '*.json' '*.yml' '*.yaml' '*.css' '*.scss' \
+               ':!vendor' ':!node_modules' ':!*.lock' ':!tests/fixtures' ':!.claude' \
+               ':!**/evals/**' ':!**/fixtures/**' > "$RUNNER_TEMP/markers.txt"; then
+            echo "::error::Unresolved merge conflict markers are committed. This branch does not build."
+            cat "$RUNNER_TEMP/markers.txt"
+            exit 1
+          fi
+          echo "No conflict markers."
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          coverage: none
+      - name: A new migration moves the app version
+        env:
+          BASE: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/check-migration-version-bump.php ]; then
+            echo "No scripts/check-migration-version-bump.php in this app; skipped."
+            exit 0
+          fi
+          git fetch --no-tags --prune origin "$BASE"
+          MIGRATION_VERSION_BASE_REF="origin/$BASE" php scripts/check-migration-version-bump.php
+      - name: PHP syntax
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r f; do
+            php -l "$f" > /dev/null 2>&1 || { echo "::error file=$f::PHP syntax error"; php -l "$f" || true; fail=1; }
+          done < <(git ls-files '*.php' | grep -v '^vendor/' | grep -v '^tests/fixtures/' || true)
+          exit "$fail"
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    needs: route
+    if: needs.route.outputs.codeql == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.codeql-languages) }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}
+
+  l10n-parity:
+    name: Translation parity
+    needs: route
+    if: needs.route.outputs.l10n-parity == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      # Dependency-free by contract: the parity scripts are pure Node, so no
+      # npm install runs here.
+      - run: npm run check:l10n
+
+  spec-validation:
+    name: Spec validation
+    needs: route
+    if: needs.route.outputs.spec-validation == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check:specs
+
+  extra-checks:
+    name: App check (${{ matrix.script }})
+    needs: route
+    if: needs.route.outputs.extra-checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ${{ fromJSON(inputs.extra-checks) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: npm run ${{ matrix.script }}
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: npm run "$SCRIPT"
+
+  scorecard:
+    name: Scorecard analysis
+    needs: route
+    if: needs.route.outputs.scorecard == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif
+
+  documentation:
+    needs: route
+    if: needs.route.outputs.documentation == 'true'
+    permissions:
+      contents: write
+      packages: write
+    uses: ConductionNL/.github/.github/workflows/documentation.yml@main
+    with:
+      cname: ${{ inputs.docs-cname }}
+      docs-hosts: ${{ inputs.docs-hosts || inputs.docs-cname }}
+      worker-name: ${{ inputs.docs-worker-name }}
+    secrets:
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+
+  backport:
+    needs: route
+    if: needs.route.outputs.backport == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ConductionNL/.github/.github/workflows/backport.yml@main
+    secrets:
+      FLEET_DISPATCH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+
+  issue-triage:
+    needs: route
+    if: needs.route.outputs.issue-triage == 'true'
+    permissions:
+      issues: write
+      contents: read
+    uses: ConductionNL/.github/.github/workflows/issue-triage.yml@main
+    with:
+      app-name: ${{ inputs.app-name }}
+    secrets:
+      PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}

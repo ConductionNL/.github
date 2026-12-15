@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: 2026 Conduction B.V. <info@conduction.nl>
+# SPDX-License-Identifier: EUPL-1.2
+
+# Sync the canonical app callers into every main-branch app (ADR-141 Decision 4).
+#
+# For each app in fleet-apps.json `main-branch` it renders
+# templates/app-workflows/ (ci.yml, release.yml, mirror.yml) with the app's
+# .github/workflow-sync.yml, deletes every other workflow file not on that
+# file's `keep:` list, and when the result differs from the app's main opens
+# or updates ONE pull request from `feature/workflow-sync` to `main`.
+#
+# It never pushes to main and never merges: the sync PR runs the app's normal
+# CI and is merged like any other change. All three callers pin this
+# repository at the same commit: the commit this run started from.
+#
+# An app without a .github/workflow-sync.yml is bootstrapped from its current
+# workflow files; the bootstrap is part of its PR. An app whose workflow files
+# hold jobs the sync cannot carry over is skipped and reported (migrate it by
+# hand first, or list the file under `keep:`).
+name: Workflow sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'templates/app-workflows/**'
+      - 'fleet-apps.json'
+      - 'scripts/workflow-sync.py'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'templates/app-workflows/**'
+      - 'scripts/workflow-sync.py'
+      - 'scripts/test-workflow-sync.py'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/workflow-sync.yml'
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: 'Space-separated app list. Blank = every app in fleet-apps.json main-branch.'
+        required: false
+        type: string
+        default: ''
+      dry-run:
+        description: 'Render and report the diff per app, open no pull requests.'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-sync-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Renderer tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --quiet pyyaml
+      - name: The suite can fail (positive control)
+        run: |
+          if python3 scripts/test-workflow-sync.py --positive-control; then
+            echo "::error::The renderer tests passed with the quality block dropped: they prove nothing."
+            exit 1
+          fi
+      - run: python3 scripts/test-workflow-sync.py
+
+  sync:
+    name: Sync app callers
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --quiet pyyaml
+
+      - name: Assert a cross-repo token is present
+        env:
+          TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+          DRY: ${{ inputs.dry-run || false }}
+        run: |
+          set -euo pipefail
+          # GITHUB_TOKEN cannot clone, push to or open a PR on a sibling repo.
+          # Without the fleet token every app would be skipped and the run
+          # would report a tidy "nothing to sync".
+          if [ -z "$TOKEN" ] && [ "$DRY" != "true" ]; then
+            echo "::error::FLEET_DISPATCH_TOKEN is not available to this workflow."
+            exit 1
+          fi
+
+      - name: Render and open sync pull requests
+        env:
+          GH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN || github.token }}
+          APPS_INPUT: ${{ inputs.apps }}
+          DRY: ${{ inputs.dry-run || false }}
+          PIN: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          BRANCH=feature/workflow-sync
+          SUMMARY="$GITHUB_STEP_SUMMARY"
+          row() { echo "| $1 |" >> "$SUMMARY"; }
+          {
+            echo "### Workflow sync at \`${PIN:0:7}\`"
+            echo ""
+            echo "| app | result |"
+            echo "|---|---|"
+          } >> "$SUMMARY"
+          if [ -n "${APPS_INPUT}" ]; then APPS="${APPS_INPUT}"; else APPS=$(jq -r '."main-branch"[]' fleet-apps.json | tr '\n' ' '); fi
+          FAILED=0
+          WORK="$RUNNER_TEMP/apps"
+          mkdir -p "$WORK"
+          for app in $APPS; do
+            dir="$WORK/$app"
+            if ! git clone -q --depth 50 --branch main "https://x-access-token:${GH_TOKEN}@github.com/ConductionNL/${app}.git" "$dir" 2>/dev/null; then
+              row "${app} | clone refused"; FAILED=1; continue
+            fi
+            cd "$dir" || continue
+            git config user.name "conduction-fleet-bot"
+            git config user.email "fleet-bot@conduction.nl"
+            # An existing sync branch gets a new commit on top (main merged in),
+            # never a rewrite: a fix someone pushed to a red sync PR survives.
+            if git fetch -q origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
+              git checkout -q -b "$BRANCH" "origin/${BRANCH}"
+              if ! git merge -q --no-edit origin/main >/dev/null 2>&1; then
+                git merge --abort 2>/dev/null
+                row "${app} | ${BRANCH} does not merge main cleanly; resolve it on the open PR"; FAILED=1; cd - >/dev/null; continue
+              fi
+            else
+              git checkout -q -b "$BRANCH"
+            fi
+            python3 "$GITHUB_WORKSPACE/scripts/workflow-sync.py" apply . --app "$app" --pin "$PIN" \
+              --pin-note "ConductionNL/.github main, written by workflow-sync" > "$RUNNER_TEMP/out.txt" 2>&1
+            rc=$?
+            if [ "$rc" = 2 ]; then
+              row "${app} | skipped: $(tail -1 "$RUNNER_TEMP/out.txt")"; cd - >/dev/null; continue
+            elif [ "$rc" != 0 ]; then
+              row "${app} | render failed: $(tail -1 "$RUNNER_TEMP/out.txt")"; FAILED=1; cd - >/dev/null; continue
+            fi
+            git add -A .github
+            if git diff --cached --quiet && git diff --quiet origin/main HEAD -- .github; then
+              row "${app} | in sync"; cd - >/dev/null; continue
+            fi
+            CHANGES=$( { git diff --cached --name-status; git diff --name-status origin/main HEAD -- .github; } | sort -u -k2 | sed 's/^/    /')
+            if [ "$DRY" = "true" ]; then
+              row "${app} | would change: $(git diff --cached --name-only | tr '\n' ' ')"; cd - >/dev/null; continue
+            fi
+            printf '%s\n' \
+              "ci: sync workflow callers from ConductionNL/.github@${PIN:0:7}" \
+              "" \
+              "ADR-141: three thin callers (ci, release, mirror) plus the central" \
+              "orchestrator. Rendered by workflow-sync.yml in ConductionNL/.github." > "$RUNNER_TEMP/msg.txt"
+            git diff --cached --quiet || git commit -q -F "$RUNNER_TEMP/msg.txt"
+            if ! git push -q origin "$BRANCH" 2>"$RUNNER_TEMP/push.txt"; then
+              row "${app} | push refused: $(tail -1 "$RUNNER_TEMP/push.txt")"; FAILED=1; cd - >/dev/null; continue
+            fi
+            {
+              echo "Generated by \`workflow-sync.yml\` in ConductionNL/.github at \`${PIN}\` (ADR-141)."
+              echo ""
+              echo "This app's workflows become three thin callers (\`ci.yml\`, \`release.yml\`, \`mirror.yml\`) plus the central orchestrator. The required checks keep their names: \`quality / …\` and \`branch-protection / check-branch\` are still direct calls under the same job ids."
+              echo ""
+              echo "Changes:"
+              echo ""
+              echo '```'
+              echo "$CHANGES"
+              echo '```'
+              echo ""
+              echo "App settings live in \`.github/workflow-sync.yml\` (bootstrapped from the old files when it did not exist yet; review that the carried-over \`quality\` block and \`keep:\` list are right). Files under \`keep:\` are left alone. A hand edit of a synced file is overwritten by the next sync."
+            } > "$RUNNER_TEMP/body.md"
+            OPEN=$(gh api "repos/ConductionNL/${app}/pulls?state=open&head=ConductionNL:${BRANCH}" --jq '.[0].html_url // ""' 2>/dev/null || true)
+            if [ -n "$OPEN" ]; then
+              row "${app} | updated ${OPEN}"
+            else
+              URL=""
+              for attempt in 1 2 3 4 5; do
+                URL=$(gh api "repos/ConductionNL/${app}/pulls" -f title="ci: sync workflow callers (ADR-141)" \
+                        -f head="$BRANCH" -f base=main -F body=@"$RUNNER_TEMP/body.md" --jq .html_url 2>"$RUNNER_TEMP/pr.txt") && [ -n "$URL" ] && break
+                sleep $((attempt * 20))
+              done
+              if [ -n "$URL" ]; then row "${app} | opened ${URL}"; else row "${app} | PR refused: $(tail -1 "$RUNNER_TEMP/pr.txt")"; FAILED=1; fi
+            fi
+            cd - >/dev/null || true
+          done
+          exit "$FAILED"
