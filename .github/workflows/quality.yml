@@ -6943,7 +6943,12 @@ jobs:
             dir="server/apps/$name"
             [ -f "$dir/package.json" ] && [ -f "$dir/package-lock.json" ] || continue
             node -e "const s = require('./$dir/package.json').scripts || {}; process.exit(s.build ? 0 : 1)" || continue
-            [ -z "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] || continue
+            # Same rule as the build step: a tracked file under a gitignored js/
+            # (openregister) is not a committed bundle, so that app is built.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] \
+              && ! git -C "$dir" check-ignore -q --no-index "js/ci-bundle-probe.js"; then
+              continue
+            fi
             IDS="${IDS}${name}@$(git -C "$dir" rev-parse HEAD);"
             PATHS="${PATHS}${dir}/js"$'\n'
           done
@@ -7018,7 +7023,18 @@ jobs:
             # An app that commits its bundle (nextcloud/activity, most upstream
             # Nextcloud apps) ships the frontend it was released with, so it is
             # served as committed and not rebuilt.
-            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ]; then
+            #
+            # A tracked file under a GITIGNORED js/ is not a committed bundle.
+            # openregister ignores `/js/` and force-adds three hand-written
+            # files (push service worker, push client, flow operator), so
+            # `ls-files` alone read it as "commits its js/" and skipped the
+            # build: openregister-main.js and openregister-integration-global.js
+            # were absent, 548 "Could not find resource" errors per run, and
+            # integriq's object-detail Integrations tab never rendered
+            # (integriq main run 49477618709). Its webpack config keeps those
+            # three files through `output.clean`.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] \
+              && ! git -C "$dir" check-ignore -q --no-index "js/ci-bundle-probe.js"; then
               echo "additional-app-frontend: $name commits its js/, so it is not rebuilt."
               SKIPPED=$((SKIPPED + 1))
               continue
@@ -9048,7 +9064,18 @@ jobs:
             # An app that commits its bundle (nextcloud/activity, most upstream
             # Nextcloud apps) ships the frontend it was released with, so it is
             # served as committed and not rebuilt.
-            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ]; then
+            #
+            # A tracked file under a GITIGNORED js/ is not a committed bundle.
+            # openregister ignores `/js/` and force-adds three hand-written
+            # files (push service worker, push client, flow operator), so
+            # `ls-files` alone read it as "commits its js/" and skipped the
+            # build: openregister-main.js and openregister-integration-global.js
+            # were absent, 548 "Could not find resource" errors per run, and
+            # integriq's object-detail Integrations tab never rendered
+            # (integriq main run 49477618709). Its webpack config keeps those
+            # three files through `output.clean`.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] \
+              && ! git -C "$dir" check-ignore -q --no-index "js/ci-bundle-probe.js"; then
               echo "additional-app-frontend: $name commits its js/, so it is not rebuilt."
               SKIPPED=$((SKIPPED + 1))
               continue
