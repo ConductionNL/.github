@@ -118,5 +118,39 @@ class CliTest(unittest.TestCase):
         self.assertEqual(out.strip(), "# attribute routes 0 in 0 controller file(s)")
 
 
+class CheckerSeamTest(unittest.TestCase):
+    """The checkers that parse routes.php themselves also see attribute routes,
+    and still do not see an attribute Nextcloud never reads."""
+
+    def _app(self):
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "appinfo"))
+        os.makedirs(os.path.join(root, "lib", "Controller"))
+        os.makedirs(os.path.join(root, "lib", "Search", "Controller"))
+        with open(os.path.join(root, "appinfo", "routes.php"), "w") as fh:
+            fh.write("<?php return ['routes' => [['name' => 'widget#show', 'url' => '/api/widgets/{id}', 'verb' => 'GET']]];")
+        with open(os.path.join(root, "lib", "Controller", "GadgetController.php"), "w") as fh:
+            fh.write(CTRL)
+        with open(os.path.join(root, "lib", "Search", "Controller", "FinderController.php"), "w") as fh:
+            fh.write(COMPONENT)
+        return root
+
+    def test_contract_coverage_url_table(self):
+        from pathlib import Path
+        import check_contract_coverage as ccc
+        urls = ccc.parse_route_urls(Path(self._app()) / "appinfo" / "routes.php")
+        self.assertEqual(urls["widget#show"], ["/api/widgets/{id}"])
+        self.assertEqual(urls["gadget#create"], ["/api/gadgets", "/api/v1/gadgets"])
+        self.assertNotIn("finder#find", urls)
+
+    def test_orphaned_write_capability_seam(self):
+        import check_orphaned_write_capability as owc
+        seam = owc._build_route_seam(self._app())
+        self.assertIn(("WidgetController", "show"), seam)
+        self.assertIn(("GadgetController", "update"), seam)
+        self.assertNotIn(("GadgetController", "commented"), seam)
+        self.assertNotIn(("FinderController", "find"), seam)
+
+
 if __name__ == "__main__":
     unittest.main()

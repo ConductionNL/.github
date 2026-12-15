@@ -708,6 +708,21 @@ def _build_route_seam(app_root: str) -> set[tuple[str, str]]:
             for action in ("index", "show", "create", "update", "destroy"):
                 seam.add((controller, action))
 
+    seam |= _attribute_route_seam(app_root)
+    return seam
+
+
+def _attribute_route_seam(app_root: str) -> set[tuple[str, str]]:
+    """(ControllerShortName, method) pairs routed by #[FrontpageRoute] /
+    #[ApiRoute] on lib/Controller/*Controller.php — a fourth registration shape,
+    read by attribute_routes.py the way Nextcloud's router reads it."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from attribute_routes import collect  # noqa: E402
+
+    seam: set[tuple[str, str]] = set()
+    for name, *_rest in collect(app_root)[0]:
+        controller, method = name.split("#", 1)
+        seam.add((controller + "Controller", method))
     return seam
 
 
