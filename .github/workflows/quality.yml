@@ -5924,6 +5924,26 @@ jobs:
           php occ config:system:set memcache.local --value '\OC\Memcache\APCu'
           php occ config:system:get memcache.local
 
+      # NO SKELETON FILES FOR TEST USERS. Nextcloud copies core/skeleton (and
+      # the Templates folder) into a user's home on that user's FIRST request,
+      # and deletes it again when the user is deleted. Every collection that
+      # creates a test user pays that inside one timed request, which the
+      # ADR-124 request budget then reports as the app's. Measured on the
+      # 14-15 Dec main runs: a new user's first `GET /ocs/v2.php/core/
+      # getapppassword` took 370-750 ms in thematiq, dossiq, decidiq and
+      # pipelinq; keepiq's `GET /api/v1/admin` took 1497 ms as a fresh auditor
+      # and 70 ms as admin; `DELETE /ocs/v2.php/cloud/users/<u>` took
+      # 300-820 ms. Those one-off requests are most of the [budget]-only
+      # failures on push runs. No collection reads the skeleton files, so the
+      # test users simply start with an empty home. Budgets are unchanged.
+      - name: Give test users an empty home (no skeleton copy)
+        run: |
+          cd server
+          php occ config:system:set skeletondirectory --value ''
+          php occ config:system:set templatedirectory --value ''
+          [ -z "$(php occ config:system:get skeletondirectory)" ] \
+            || { echo "::error::skeletondirectory is not empty; every new test user would still get the skeleton copied on its first request."; exit 1; }
+
       # ── Composer's DOWNLOAD cache, not `vendor/` ──────────────────────────
       #
       # `~/.cache/composer` holds the fetched dist archives and the metadata
