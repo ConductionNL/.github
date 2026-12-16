@@ -76,7 +76,7 @@ _run() {
     _RRLOG="$(cat "${_logdir}/hydra-gate-route-reachability.log" 2>/dev/null || true)"
     _NOTFOUND="$(cat "${_logdir}/hydra-gate-route-auth-controller-not-found.log" 2>/dev/null || true)"
     _LOGDIR="${_logdir}"
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_dir} ABORTED before the summary — verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -20 | sed 's/^/       /'
         return 1
@@ -101,17 +101,17 @@ _expect_gate() {
 }
 
 _expect_out() {   # <regex> <description>
-    if printf '%s' "${_OUT}" | grep -qE "$1"; then _ok "$2"; else
+    if grep -qE "$1" < <(printf '%s' "${_OUT}"); then _ok "$2"; else
         _bad "$2 — no line matching /$1/"
     fi
 }
 _expect_no_out() { # <regex> <description>
-    if printf '%s' "${_OUT}" | grep -qE "$1"; then
+    if grep -qE "$1" < <(printf '%s' "${_OUT}"); then
         _bad "$2 — unexpected line: $(printf '%s' "${_OUT}" | grep -E "$1" | head -1)"
     else _ok "$2"; fi
 }
 _expect_log() {   # <snapshot-var-contents> <regex> <description>
-    if printf '%s' "$1" | grep -qE "$2"; then _ok "$3"; else
+    if grep -qE "$2" < <(printf '%s' "$1"); then _ok "$3"; else
         _bad "$3 — no log line matching /$2/"
     fi
 }
@@ -215,7 +215,7 @@ if _run "${FIXTURES}/apphost-unguarded"; then
     _expect_gate 14 FAIL "apphost-unguarded fixture: a NON-generic missing controller is still raised"
     _expect_log "${_RRLOG}" "GadgetController.php route='gadget#run' rule=controller-class-not-found" \
         "apphost-unguarded fixture: gate-14 names gadget#run, not the AppHost generics"
-    if printf '%s' "${_RRLOG}" | grep -qE '(Health|Metrics|Preferences)Controller'; then
+    if grep -qE '(Health|Metrics|Preferences)Controller' < <(printf '%s' "${_RRLOG}"); then
         _bad "apphost-unguarded fixture: gate-14 wrongly reported an AppHost generic"
     else
         _ok "apphost-unguarded fixture: gate-14 reported no AppHost generic"
@@ -233,7 +233,7 @@ if _run "${FIXTURES}/orphan-route"; then
     _expect_gate 5 FAIL "orphan-route fixture: a route whose controller no file declares fails gate-5"
     _expect_log "${_NOTFOUND}" '^gadget#run rule=routed-controller-not-found' \
         "orphan-route fixture: gate-5 names gadget#run as an unfound controller"
-    if printf '%s' "${_OUT}" | grep -E '^\[gate-5\]' | grep -q 'missing auth attribute'; then
+    if grep -q 'missing auth attribute' < <(printf '%s' "${_OUT}" | grep -E '^\[gate-5\]'); then
         _bad "orphan-route fixture: the unfound class was counted as a missing auth attribute"
     else
         _ok "orphan-route fixture: the unfound class is NOT an auth finding"
@@ -265,7 +265,7 @@ if _run "${FIXTURES}/di-registered-generic"; then
     _expect_gate 14 FAIL "di-registered-generic fixture: an unregistered, absent controller is still raised"
     _expect_log "${_RRLOG}" "GadgetController.php route='gadget#run' rule=controller-class-not-found" \
         "di-registered-generic fixture: gate-14 names gadget#run"
-    if printf '%s' "${_RRLOG}" | grep -q 'GenericPreferencesController'; then
+    if grep -q 'GenericPreferencesController' < <(printf '%s' "${_RRLOG}"); then
         _bad "di-registered-generic fixture: gate-14 reported the DI-registered generic as unreachable"
     else
         _ok "di-registered-generic fixture: the DI-registered generic is NOT reported"
@@ -273,7 +273,7 @@ if _run "${FIXTURES}/di-registered-generic"; then
     _expect_gate 5 FAIL "di-registered-generic fixture: gadget#run, which nobody provides, fails gate-5"
     _expect_log "${_NOTFOUND}" '^gadget#run rule=routed-controller-not-found' \
         "di-registered-generic fixture: gate-5 names gadget#run as an unfound controller"
-    if printf '%s' "${_NOTFOUND}" | grep -q 'genericPreferences'; then
+    if grep -q 'genericPreferences' < <(printf '%s' "${_NOTFOUND}"); then
         _bad "di-registered-generic fixture: the DI-registered generic was reported as unfound"
     else
         _ok "di-registered-generic fixture: the DI-registered generic is not reported as unfound"
@@ -302,7 +302,7 @@ if _run "${FIXTURES}/apphost-hand-rolled"; then
     _expect_log "${_RRLOG}" "GadgetController.php route='gadget#run' rule=controller-class-not-found" \
         "apphost-hand-rolled fixture: gate-14 names gadget#run"
     for _slug in DashboardController HealthController MetricsController PreferencesController; do
-        if printf '%s' "${_RRLOG}" | grep -q "${_slug}"; then
+        if grep -q "${_slug}" < <(printf '%s' "${_RRLOG}"); then
             _bad "apphost-hand-rolled fixture: gate-14 reported hand-rolled AppHost generic ${_slug} as unreachable"
         else
             _ok "apphost-hand-rolled fixture: ${_slug} is recognised as AppHost-served"
@@ -366,7 +366,7 @@ _mkrepo() {
     local _fx="$1" _name="$2"
     _REPO="${_TMP}/${_name}"
     mkdir -p "${_REPO}"
-    cp -r "${FIXTURES}/${_fx}/." "${_REPO}/"
+    cp -R "${FIXTURES}/${_fx}/." "${_REPO}/"
     git -C "${_REPO}" init -q 2>/dev/null
     git -C "${_REPO}" config user.email t@example.invalid
     git -C "${_REPO}" config user.name test

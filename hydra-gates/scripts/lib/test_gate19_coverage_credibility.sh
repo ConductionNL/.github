@@ -89,7 +89,7 @@ _arm_out() {  # <arm> -> checker stdout
     local _a="$1"
     local _r="${WORK}/${_a}"
     if [ ! -d "${_r}" ]; then
-        mkdir -p "${_r}"; cp -r "${FIX}/${_a}/." "${_r}/"
+        mkdir -p "${_r}"; cp -R "${FIX}/${_a}/." "${_r}/"
         ( cd "${_r}" && git init -q . && git symbolic-ref HEAD refs/heads/development \
             && git config user.email fixture@example.invalid && git config user.name F \
             && git config commit.gpgsign false \
@@ -104,7 +104,7 @@ echo "== positive control: the honest arm really does pass =="
 # Without this, every "PASS" below is ambiguous between "correctly covered" and
 # "the checker cannot see this tree at all".
 _honest="$(_arm_out honest)"
-if printf '%s' "${_honest}" | grep -q 'PASS — 2 reference'; then
+if grep -q 'PASS — 2 reference' < <(printf '%s' "${_honest}"); then
     _ok "honest/ passes with 2 genuine references — the gate CAN pass legitimately"
 else
     echo "FAIL — the positive control did not pass. Either the fixture stopped being"
@@ -118,7 +118,7 @@ echo
 echo "== control arm: a SCENARIO-level exclusion must not leak to its sibling =="
 # ===========================================================================
 _scen="$(_arm_out scenario-level)"
-if printf '%s' "${_scen}" | grep -q 'uncovered-sibling'; then
+if grep -q 'uncovered-sibling' < <(printf '%s' "${_scen}"); then
     _ok "scenario-level/ still reports the un-excluded sibling by name"
 else
     _bad "scenario-level/ no longer names 'uncovered-sibling'. If this broke while fixing #356, the fix over-corrected: an exclusion is now leaking to siblings, or every exclusion has been made inert. Got: $(printf '%s' "${_scen}" | tail -1)"
@@ -131,7 +131,7 @@ echo "== .github#356 — a REQUIREMENT-level exclude exempts every sibling =="
 _req="$(_arm_out req-inherit)"
 echo "   verdict: $(printf '%s' "${_req}" | tail -1)"
 _still=1
-printf '%s' "${_req}" | grep -q 'PASS' && _still=0
+grep -q 'PASS' < <(printf '%s' "${_req}") && _still=0
 _known_defect ".github#356" \
     "ONE '@e2e exclude' in a requirement body exempted all THREE scenarios beneath it; the gate printed 'PASS — 0 reference(s) in e2e suite' — announcing that the e2e suite references nothing, and calling that a pass. This is the openbuild shape: 471 of 509 exclusions share a reason, one covering 32 scenarios." \
     "${_still}"
@@ -139,7 +139,7 @@ _known_defect ".github#356" \
 # The reporting half of #356: even if inheritance stays, the OUTPUT must let a
 # reader tell a wholly-excluded spec from a covered one.
 _states_counts=1
-if printf '%s' "${_req}" | grep -qiE '[0-9]+ (scenario|of them)[^.]*exclud|exclud[^.]*: *[0-9]+'; then
+if grep -qiE '[0-9]+ (scenario|of them)[^.]*exclud|exclud[^.]*: *[0-9]+' < <(printf '%s' "${_req}"); then
     _states_counts=0
 fi
 if [ "${_states_counts}" -eq 0 ]; then
@@ -157,7 +157,7 @@ echo "== .github#343 + the never-false test.skip guard =="
 _tagged="$(_arm_out file-level-tag)"
 echo "   verdict: $(printf '%s' "${_tagged}" | tail -1)"
 _still=1
-printf '%s' "${_tagged}" | grep -q 'PASS' && _still=0
+grep -q 'PASS' < <(printf '%s' "${_tagged}") && _still=0
 _known_defect ".github#343 + skip-guard" \
     "a FILE-level '@e2e' docblock credited 2 scenarios in a file whose ONLY test is 'test.skip(true, …)' — a condition that can never be false — and whose single assertion is merely that #app-root is visible. Nothing ran; both scenarios were credited." \
     "${_still}"
@@ -201,7 +201,7 @@ SPEC
     && git config user.email f@example.invalid && git config user.name F \
     && git add -f . >/dev/null && git commit -qm bare >/dev/null )
 _bare_out="$( cd "${_bare_dir}" && python3 "${CHECKER}" . 2>&1 )"
-if printf '%s' "${_bare_out}" | grep -qiE 'FAIL|bare|no reason|reason required'; then
+if grep -qiE 'FAIL|bare|no reason|reason required' < <(printf '%s' "${_bare_out}"); then
     _ok "a bare '@e2e exclude' is rejected — $(printf '%s' "${_bare_out}" | tail -1 | cut -c1-80)"
 else
     _bad "a bare '@e2e exclude' (no reason) was ACCEPTED: $(printf '%s' "${_bare_out}" | tail -1)"

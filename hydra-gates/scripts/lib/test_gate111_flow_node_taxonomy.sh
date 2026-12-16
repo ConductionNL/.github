@@ -35,7 +35,7 @@ expect() {
 
     # A CHECKER THAT CRASHES MUST NOT READ AS CLEAN. The terminal summary is
     # how the runner tells the two apart, so the acceptance test asserts it.
-    if ! printf '%s\n' "${out}" | grep -qE '^checked [0-9]+ flow node'; then
+    if ! grep -qE '^checked [0-9]+ flow node' < <(printf '%s\n' "${out}"); then
         echo "FAIL ${tree}: the checker never printed its terminal summary, so a crash would read as a pass"
         fails=$((fails + 1))
         return
@@ -54,7 +54,7 @@ expect no-nodes 4 0 "a repository with no flow-node directory is NOT APPLICABLE,
 COMPONENT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/gate111-component.XXXXXXXX")"
 trap 'rm -rf "${COMPONENT_ROOT}"' EXIT
 mkdir -p "${COMPONENT_ROOT}/component/lib/Workflow/Service/Flow"
-cp -r "${FIXTURES}/planted/lib/Service/Flow/Nodes" "${COMPONENT_ROOT}/component/lib/Workflow/Service/Flow/"
+cp -R "${FIXTURES}/planted/lib/Service/Flow/Nodes" "${COMPONENT_ROOT}/component/lib/Workflow/Service/Flow/"
 FIXTURES="${COMPONENT_ROOT}" expect component 1 1 "the planted node under lib/Workflow/Service/Flow/Nodes/ is refused"
 
 if [ "${fails}" -ne 0 ]; then

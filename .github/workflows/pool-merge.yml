@@ -1,0 +1,112 @@
+# Pool merge: merges the fleet PRs the pool marked ready, on a schedule, with no model in the loop.
+#
+# The merge loop itself lives on the pool's state branch (ConductionNL/openregister,
+# branch sig-pipeline/state): bin/pool-merge.sh picks the PRs, bin/no-new-red.sh decides
+# whether each one may merge. This workflow only runs that script; it does not change
+# what it merges. Scope and rules are the script's:
+#
+#   - only PRs authored by rubenvdlinde, open, non-draft, from feature/* or hotfix/* to main,
+#     plus the refs named in MERGE PLEASE / VERIFIED lines of COORDINATOR-QUEUE.md;
+#   - never a ref in coord/hold.txt or WITHDRAWN in the queue, never the openregister
+#     never-land list, never zaakafhandelapp or Softwarecatalogus;
+#   - only when GitHub reports it mergeable and every check finished with no red that
+#     main does not also have (bin/no-new-red.sh);
+#   - a merge commit, past the main rulesets, which is why the token below must be able
+#     to bypass them.
+#
+# It used to run in cloud agent sessions, whose safety check refused admin merges at
+# random, and on a laptop that is not always on. Both made the backlog land in bursts.
+#
+# Token: POOL_MERGE_TOKEN (repository or organisation secret). Either a fine-grained token
+# of an org admin, or a GitHub App installation token whose app is a bypass actor on the
+# main rulesets, with contents + pull-requests write on the fleet repositories and
+# contents write on ConductionNL/openregister (the script pushes one MERGED line to the
+# state branch per round). Without it the job fails at once and merges nothing.
+#
+# Pause: disable this workflow (Actions tab, Pool merge, "Disable workflow"), or
+# `gh api -X PUT repos/ConductionNL/.github/actions/workflows/pool-merge.yml/disable`.
+# See docs/claude/pool-merge.md.
+name: Pool merge
+
+on:
+  schedule:
+    # Minutes 13 and 43, the slots the cloud merge routines used.
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+    inputs:
+      max:
+        description: "Most PRs to merge in this round"
+        required: false
+        default: "40"
+
+concurrency:
+  group: pool-merge
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    name: Merge ready pool PRs
+    if: github.repository == 'ConductionNL/.github'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Require POOL_MERGE_TOKEN
+        env:
+          POOL_MERGE_TOKEN: ${{ secrets.POOL_MERGE_TOKEN }}
+        run: |
+          if [ -z "$POOL_MERGE_TOKEN" ]; then
+            echo "::error::POOL_MERGE_TOKEN is not set. The pool merge needs a token that may merge past the main rulesets and push to ConductionNL/openregister's state branch; see docs/claude/pool-merge.md. Nothing was merged."
+            exit 1
+          fi
+
+      - name: Check out the pool state branch
+        uses: actions/checkout@v4
+        with:
+          repository: ConductionNL/openregister
+          ref: sig-pipeline/state
+          token: ${{ secrets.POOL_MERGE_TOKEN }}
+          fetch-depth: 50
+          path: state
+
+      - name: Git identity for the MERGED line
+        working-directory: state
+        run: |
+          git config user.name "Ruben van der Linde"
+          git config user.email "ruben@conduction.nl"
+
+      - name: Run bin/pool-merge.sh
+        working-directory: state
+        env:
+          GH_TOKEN: ${{ secrets.POOL_MERGE_TOKEN }}
+          MAX: ${{ inputs.max || '40' }}
+          STATE_DIR: ${{ github.workspace }}/state
+        run: |
+          set -o pipefail
+          case "$MAX" in ''|*[!0-9]*) echo "::error::max must be a number, got '$MAX'"; exit 1;; esac
+          bash bin/pool-merge.sh "$MAX" 2>&1 | tee "$RUNNER_TEMP/pool-merge.out"
+
+      - name: Job summary
+        if: always()
+        working-directory: state
+        run: |
+          {
+            echo "## Pool merge"
+            echo
+            if [ -s "$RUNNER_TEMP/pool-merge.out" ]; then
+              echo '```'
+              cat "$RUNNER_TEMP/pool-merge.out"
+              echo '```'
+            else
+              echo "The script produced no output (see the step log)."
+            fi
+            line=$(grep "coordinator (pool merge) MERGED" COORDINATOR-QUEUE.md 2>/dev/null | tail -1)
+            if [ -n "$line" ]; then
+              echo
+              echo "Latest MERGED line on the state branch:"
+              echo
+              echo "$line"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
