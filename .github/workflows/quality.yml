@@ -5910,6 +5910,18 @@ jobs:
               exit 1
             fi
           fi
+          # `e2e-additional-apps` is cloned (and its frontend built) above but
+          # was never enabled, so an app listed only there was absent at run
+          # time: larpinq's notification specs got 404 from a notifications app
+          # that sat in apps/ disabled. Enabled here, after `additional-apps`.
+          # A failure only warns: these apps serve individual specs, and the
+          # specs that need one fail on their own when it is missing.
+          if [ '${{ inputs.e2e-additional-apps }}' != '[]' ]; then
+            echo '${{ inputs.e2e-additional-apps }}' | jq -r '.[].app' | while read -r name; do
+              echo "Enabling e2e app: $name"
+              php occ app:enable "$name" || echo "::warning::e2e-additional-apps: '$name' did not enable; the specs that need it will fail."
+            done
+          fi
 
       # Same step as the Playwright job's "Configure the Nextcloud cache
       # backend", without the Redis option: `memcache.local` on APCu, and the
@@ -6841,6 +6853,18 @@ jobs:
               echo "::error::Aborting: $(tr '\n' ' ' < "${RUNNER_TEMP:-/tmp}/additional-app-enable-failed")could not be enabled."
               exit 1
             fi
+          fi
+          # `e2e-additional-apps` is cloned (and its frontend built) above but
+          # was never enabled, so an app listed only there was absent at run
+          # time: larpinq's notification specs got 404 from a notifications app
+          # that sat in apps/ disabled. Enabled here, after `additional-apps`.
+          # A failure only warns: these apps serve individual specs, and the
+          # specs that need one fail on their own when it is missing.
+          if [ '${{ inputs.e2e-additional-apps }}' != '[]' ]; then
+            echo '${{ inputs.e2e-additional-apps }}' | jq -r '.[].app' | while read -r name; do
+              echo "Enabling e2e app: $name"
+              php occ app:enable "$name" || echo "::warning::e2e-additional-apps: '$name' did not enable; the specs that need it will fail."
+            done
           fi
 
       # ── Give Nextcloud a cache backend ────────────────────────────────────
@@ -9021,6 +9045,18 @@ jobs:
               echo "::error::Aborting: $(tr '\n' ' ' < "${RUNNER_TEMP:-/tmp}/additional-app-enable-failed")could not be enabled."
               exit 1
             fi
+          fi
+          # `e2e-additional-apps` is cloned (and its frontend built) above but
+          # was never enabled, so an app listed only there was absent at run
+          # time: larpinq's notification specs got 404 from a notifications app
+          # that sat in apps/ disabled. Enabled here, after `additional-apps`.
+          # A failure only warns: these apps serve individual specs, and the
+          # specs that need one fail on their own when it is missing.
+          if [ '${{ inputs.e2e-additional-apps }}' != '[]' ]; then
+            echo '${{ inputs.e2e-additional-apps }}' | jq -r '.[].app' | while read -r name; do
+              echo "Enabling e2e app: $name"
+              php occ app:enable "$name" || echo "::warning::e2e-additional-apps: '$name' did not enable; the specs that need it will fail."
+            done
           fi
 
       # ── Composer's DOWNLOAD cache, not `vendor/` ──────────────────────────
