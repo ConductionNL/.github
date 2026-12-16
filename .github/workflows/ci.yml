@@ -138,7 +138,10 @@ jobs:
 
   spec-validation:
     name: Spec validation
-    # A draft pull request runs no CI (ADR-144).
+    # A draft pull request runs no CI (ADR-144). Not split by changed paths
+    # (ADR-145 item 4 covers quality.yml's PHP and frontend jobs): this leg and
+    # extra-checks are one short node job each and validate register and
+    # manifest JSON that PHP and frontend changes both touch.
     if: (inputs.spec-validation && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 20

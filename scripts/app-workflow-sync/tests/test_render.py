@@ -106,6 +106,12 @@ class RenderTest(unittest.TestCase):
                 open(os.path.join(d, n), 'w').close()
             self.assertEqual(render.deletions(d, ['packages.yml']), ['code-quality.yml', 'l10n.yml'])
 
+    def test_deletions_never_touch_backport(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ('ci.yml', 'backport.yml', 'codeql.yml'):
+                open(os.path.join(d, n), 'w').close()
+            self.assertEqual(render.deletions(d, []), ['codeql.yml'])
+
     def test_cron_is_stable_and_weekly(self):
         self.assertEqual(render.weekly_cron('dossiq'), render.weekly_cron('dossiq'))
         self.assertEqual(len(render.weekly_cron('dossiq').split()), 5)

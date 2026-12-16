@@ -27,6 +27,11 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
 CALLERS = ('ci.yml', 'release.yml', 'mirror.yml')
+# Never deleted, whatever `keep:` says. backport.yml listens on
+# pull_request_target and issue_comment with a write token; those events stay
+# out of ci.yml, whose quality legs would otherwise run in that context. It
+# moves only when it becomes organisation-level automation (ADR-141).
+ALWAYS_KEEP = ('backport.yml',)
 CHECKS_KEYS = {
     'php-version', 'codeql-languages', 'l10n', 'spec-validation', 'extra-checks',
     'scorecard', 'docs-cname', 'docs-hosts', 'docs-worker-name', 'issue-triage',
@@ -93,7 +98,7 @@ def render(config, pin):
 
 
 def deletions(existing_dir, keep):
-    keep = set(keep or [])
+    keep = set(keep or []) | set(ALWAYS_KEEP)
     names = sorted(n for n in os.listdir(existing_dir) if n.endswith(('.yml', '.yaml')))
     return [n for n in names if n not in CALLERS and n not in keep]
 
