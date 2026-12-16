@@ -400,3 +400,5 @@ The default `.mcp.json` ships only `browser-1`; the parallel rows above need the
 ## CI PHPUnit matrix
 
 The shared `quality.yml` runs PHPUnit on a small matrix on main and the full matrix towards release ([ADR-142](../../openspec/architecture/adr-142-ci-matrix-small-on-main-full-towards-release.md)). A pull request into main and a push on main run one pair: the newest entry of `php-test-versions` against the newest Nextcloud branch the app declares in `appinfo/info.xml`. Pull requests and pushes towards beta and stable*, `workflow_dispatch` and `schedule` run every PHP version against every declared Nextcloud branch. The coverage leg moves with the reduction, so the coverage guard still runs on every pull request. An app that needs the full matrix on main sets `full-phpunit-matrix: true` in its caller.
+
+A draft pull request runs no CI ([ADR-144](../../openspec/architecture/adr-144-draft-prs-run-no-ci.md)): every `quality.yml` job reports skipped, and marking the pull request ready for review starts the full run through the caller's `ready_for_review` trigger.
