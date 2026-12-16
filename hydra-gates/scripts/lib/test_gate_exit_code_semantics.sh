@@ -185,7 +185,7 @@ echo "== property 3 (dynamic): a checker that prints findings and exits 0 =="
 # a different and narrower claim, measured on the canonical package.
 _PKG="${WORK}/pkg"
 mkdir -p "${_PKG}"
-cp -r "${GF_PKG_ROOT}" "${_PKG}/hydra-gates"
+cp -R "${GF_PKG_ROOT}" "${_PKG}/hydra-gates"
 cat > "${_PKG}/hydra-gates/scripts/lib/check_e2e_coverage.py" <<'PYSTUB'
 import sys
 # Simulates .github#209 exactly: 256 findings, `sys.exit(256)`.
@@ -207,9 +207,9 @@ _known_defect ".github#209 (residual half)" \
 # Whatever the verdict, the invariant from property 4 must catch it. If this
 # ever fails, property 4 has stopped being a safety net for the whole class.
 if grep -qE '^FAIL' "${WORK}/log-stub/hydra-gate-e2e-coverage.log" 2>/dev/null \
-   && printf '%s' "${_v}" | grep -q PASS; then
+   && grep -q PASS < <(printf '%s' "${_v}"); then
     _ok "property 4 DOES catch the exit-0-with-findings case (verdict PASS vs log FAIL)"
-elif printf '%s' "${_v}" | grep -qv PASS; then
+elif grep -qv PASS < <(printf '%s' "${_v}"); then
     _ok "the exit-0-with-findings case is no longer read as a pass"
 fi
 

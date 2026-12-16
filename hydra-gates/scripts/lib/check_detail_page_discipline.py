@@ -515,6 +515,23 @@ def _contained_widget_ids(widgets):
     return contained
 
 
+def _header_widget_id(cfg):
+    """
+    The widget id the page places in its header (`config.headerWidget`).
+
+    CnDetailPage draws the declared widget whose id `headerWidget` names in a
+    row of the header, under the title, and takes it out of the body grid
+    (nextcloud-vue CnDetailPage `headerWidgetDef`). That is a placement, so
+    the widget is correctly absent from `layout`, and a grid cell for it would
+    render it a second time.
+
+    :param cfg: The page's config object.
+    :return: The id, or '' when the page names none.
+    """
+    value = cfg.get("headerWidget")
+    return value if isinstance(value, str) else ""
+
+
 def _side_column_widget_ids(cfg):
     """
     Widget ids the page places in its side column (`config.sideColumn`).
@@ -670,8 +687,19 @@ def check_page(path, page, page_ids, findings):
         # a band entry naming no declared widget renders nothing.
         band = _band_widget_ids(cfg)
         band_count = Counter(band)
+        # THE HEADER IS A PLACEMENT TOO (`config.headerWidget`): one declared
+        # widget drawn in the header row and kept out of the body grid.
+        header = _header_widget_id(cfg)
         for wid in sorted(set(widget_ids)):
             n = lc.get(wid, 0)
+            if header and wid == header:
+                if n:
+                    findings.append(
+                        f"{path}: page '{pid}' — widget '{wid}' is the "
+                        f"config.headerWidget AND has {n} layout cell(s), so "
+                        f"it renders twice (ADR-062 rule 8)"
+                    )
+                continue
             if wid in band_count:
                 if n:
                     findings.append(
@@ -743,6 +771,12 @@ def check_page(path, page, page_ids, findings):
                     f"'{sid}' with no matching config.widgets[].id, so the "
                     f"card is never rendered"
                 )
+        if header and wc.get(header, 0) == 0:
+            findings.append(
+                f"{path}: page '{pid}' — config.headerWidget names widget "
+                f"'{header}' with no matching config.widgets[].id, so the "
+                f"header draws nothing"
+            )
         for bid in sorted(set(band)):
             if wc.get(bid, 0) == 0:
                 findings.append(

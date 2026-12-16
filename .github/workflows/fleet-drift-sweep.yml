@@ -32,10 +32,11 @@
 #   enable-path-filtering   skips PHPUnit and Playwright on a diff that
 #                           touches no code path. Decided by the `changes`
 #                           job from the PR's diff (or a push's before..after).
-#   reduce-pr-matrix        runs ONE PHP version and ONE Nextcloud server on
-#                           a pull request into development (or another
-#                           base listed in reduce-pr-base-branches), instead
-#                           of the full declared matrix.
+#   ADR-142 matrix          runs ONE PHP version (the newest) and ONE
+#                           Nextcloud server (the newest) on a pull request
+#                           into, or a push on, main (or another base listed
+#                           in reduce-pr-base-branches), instead of the full
+#                           declared matrix; on by default since 16 Dec 2026.
 #
 # A `workflow_dispatch` run is subject to NEITHER, by construction rather than
 # by configuration: the `changes` job runs everything for any event that is

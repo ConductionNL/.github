@@ -2801,6 +2801,82 @@ def _collaborator_guard_methods(class_file: str) -> set:
     return result
 
 
+# An interface-typed collaborator (``private readonly FooGuardInterface
+# $guard``) names no class, so the resolver above found nothing and every
+# routed method delegating to it kept its finding. Apps that put their
+# services behind ``Kernel/Contracts`` interfaces (decidiq: 15 of 20 gate-7
+# findings on main, 15 Dec 2026, every one guarded in the implementation) were
+# failed for the indirection, not for a missing guard.
+#
+# The interface is resolved to its implementation only when that is
+# UNAMBIGUOUS: exactly one class under the app's lib/ declares
+# ``implements ... <Interface>``. Two or more implementers (or none) resolve
+# to nothing, which keeps the finding: the gate cannot tell which one the
+# container injects, and guessing would clear on the weaker one.
+_IMPLEMENTERS_CACHE: dict = {}
+
+
+def _interface_implementer_files(short: str, path: str, index: dict) -> list:
+    """The single class file implementing interface *short*, or ``[]``."""
+    root = _app_root_for(path)
+    if root is None:
+        return []
+    key = (root, short)
+    cached = _IMPLEMENTERS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    iface_re = re.compile(r"\binterface\s+" + re.escape(short) + r"\b")
+    impl_re = re.compile(
+        r"\bclass\s+[A-Za-z_][A-Za-z0-9_]*[^{;]*?\bimplements\s+[^{]*?"
+        r"(?<![A-Za-z0-9_])" + re.escape(short) + r"(?![A-Za-z0-9_])"
+    )
+    is_interface = False
+    for candidate in index.get(short, []):
+        try:
+            with open(candidate, encoding="utf-8") as fh:
+                if iface_re.search(_strip_strings_and_comments(fh.read())):
+                    is_interface = True
+        except OSError:
+            continue
+    found = []
+    if is_interface:
+        for files in index.values():
+            for candidate in files:
+                try:
+                    with open(candidate, encoding="utf-8") as fh:
+                        csrc = fh.read()
+                except OSError:
+                    continue
+                if short not in csrc:
+                    continue
+                if impl_re.search(_strip_strings_and_comments(csrc)):
+                    found.append(candidate)
+    result = found if len(found) == 1 else []
+    _IMPLEMENTERS_CACHE[key] = result
+    return result
+
+
+def _collaborator_class_files(short: str, path: str, index: dict,
+                              decl_re) -> list:
+    """Files declaring class *short*, else the sole implementer of interface *short*."""
+    here = os.path.abspath(path)
+    out = []
+    for candidate in index.get(short, []):
+        if os.path.abspath(candidate) == here:
+            continue
+        try:
+            with open(candidate, encoding="utf-8") as fh:
+                csrc = fh.read()
+        except OSError:
+            continue
+        if decl_re.search(_strip_strings_and_comments(csrc)):
+            out.append(candidate)
+    if not out:
+        out = [c for c in _interface_implementer_files(short, path, index)
+               if os.path.abspath(c) != here]
+    return out
+
+
 def _collaborator_guard_map(cleaned: str, path: str) -> dict:
     """Map ``propertyName -> {guard method names}`` for this class's collaborators.
 
@@ -2821,16 +2897,7 @@ def _collaborator_guard_map(cleaned: str, path: str) -> dict:
             continue
         guards: set = set()
         decl_re = re.compile(_CLASS_DECL_TEMPLATE % re.escape(short))
-        for candidate in index.get(short, []):
-            if os.path.abspath(candidate) == os.path.abspath(path):
-                continue
-            try:
-                with open(candidate, encoding="utf-8") as fh:
-                    csrc = fh.read()
-            except OSError:
-                continue
-            if not decl_re.search(_strip_strings_and_comments(csrc)):
-                continue
+        for candidate in _collaborator_class_files(short, path, index, decl_re):
             guards |= _collaborator_guard_methods(candidate)
         if guards:
             out.setdefault(prop, set()).update(guards)

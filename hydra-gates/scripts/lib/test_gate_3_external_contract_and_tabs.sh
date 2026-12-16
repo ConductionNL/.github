@@ -56,7 +56,7 @@ _run_gate3_multi() {
 	) >/dev/null 2>&1
 	logdir="$(mktemp -d "${TMPDIR:-/tmp}/g3extlogs.XXXXXX")"
 	out="$(cd "${root}" && HYDRA_GATE_LOG_DIR="${logdir}" bash "${RUNNER}" . 2>&1)"
-	if ! printf '%s\n' "${out}" | grep -qE '^\[gate-3\] stub-scan: (PASS|FAIL)'; then
+	if ! grep -qE '^\[gate-3\] stub-scan: (PASS|FAIL)' < <(printf '%s\n' "${out}"); then
 		echo "NO-GATE-3-VERDICT"
 	fi
 	grep 'caller-identity-ignored' "${logdir}/hydra-gate-stub-scan.log" 2>/dev/null
@@ -69,12 +69,12 @@ _expect() {
 	local label="$1" want="$2" method="$3" out n
 	shift 3
 	out="$(_run_gate3_multi "$@")"
-	if printf '%s' "${out}" | grep -q NO-GATE-3-VERDICT; then
+	if grep -q NO-GATE-3-VERDICT < <(printf '%s' "${out}"); then
 		_bad "${label}: gate-3 printed no PASS/FAIL verdict"
 		return
 	fi
 	n="$(printf '%s' "${out}" | grep -c . || true)"
-	if [ "${n}" -eq "${want}" ] && { [ -z "${method}" ] || printf '%s' "${out}" | grep -q "method=${method} "; }; then
+	if [ "${n}" -eq "${want}" ] && { [ -z "${method}" ] || grep -q "method=${method} " < <(printf '%s' "${out}"); }; then
 		_ok "${label}"
 	else
 		_bad "${label}: expected ${want} finding(s)${method:+ for ${method}}, got ${n}:"

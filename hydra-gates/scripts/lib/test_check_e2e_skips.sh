@@ -119,7 +119,7 @@ expect() {
         return
     fi
 
-    if [ -n "$needle" ] && ! printf '%s' "$out" | grep -qF "$needle"; then
+    if [ -n "$needle" ] && ! grep -qF "$needle" < <(printf '%s' "$out"); then
         no "$label (message)" "expected to find: ${needle}"
         return
     fi

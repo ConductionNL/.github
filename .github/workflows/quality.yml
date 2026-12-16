@@ -759,15 +759,20 @@ on:
         type: boolean
         default: false
       reduce-pr-matrix:
-        description: "On a pull_request event into one of the branches listed in reduce-pr-base-branches (default: development), run PHPUnit on the PRIMARY php-version against the NEWEST declared Nextcloud only, instead of the full php-test-versions x declared-range product. OPT-IN, default false. The full matrix still runs on every push to a default branch, so the declared range is exercised on every merge and on the release PR into beta — breadth moves from per-commit to per-merge, it is not dropped. The reasoning is that version-drift does not appear between two commits an hour apart; it appears when a dependency or a Nextcloud minor moves, and a push-time matrix catches that just as well at a fraction of the queue cost. Measured: 6 legs at ~2.2 min each, of which ~46s is the test suite and ~85s is container init, two checkouts and a Nextcloud install repeated per leg."
+        description: "DEPRECATED, no effect since ADR-142 (16 Dec 2026). The PHPUnit matrix is now reduced BY DEFAULT on every pull request into, and every push on, a base listed in reduce-pr-base-branches (main is always one): the NEWEST php-test-versions entry against the NEWEST declared Nextcloud. Pull requests and pushes towards beta and stable*, workflow_dispatch and schedule run the full product. To force the full product for one app, set full-phpunit-matrix. Kept so existing callers that pass it keep validating."
+        required: false
+        type: boolean
+        default: false
+      full-phpunit-matrix:
+        description: "Opt OUT of the ADR-142 reduction: run the full php-test-versions x declared-Nextcloud product on every event, main included. Default false: a pull request into main (or a reduced base) and a push on it run one pair, the newest PHP against the newest Nextcloud, and the release line (beta, stable*), dispatch and schedule run the full product."
         required: false
         type: boolean
         default: false
       reduce-pr-base-branches:
-        description: "JSON array of base branches whose pull requests reduce-pr-matrix applies to, matched against github.base_ref case-insensitively, as GitHub expressions compare strings; must be a JSON array of branch names, since contains() on a plain string does a substring match. Default '[\"development\"]', the fleet's development line. A repo that develops on another branch lists it here, e.g. '[\"main\"]' for an app whose mainline is main and whose release line is a stableX.Y branch; PRs into the release line keep the full matrix unless that branch is listed too. Has no effect unless reduce-pr-matrix is true."
+        description: "JSON array of mainline branches whose pull requests (base_ref) and pushes (ref) get the reduced PHPUnit matrix (ADR-142): the newest php-test-versions entry against the newest declared Nextcloud. Matched case-insensitively against whole branch names. main is ALWAYS reduced, whether listed or not; the default also lists development for nextcloud-vue, the one repo still on development. Release branches (beta, stable*) must not be listed: they are where the full matrix runs. full-phpunit-matrix overrides this list."
         required: false
         type: string
-        default: '["development"]'
+        default: '["main", "development"]'
 
 concurrency:
   # KEYED BY EVENT AS WELL AS REF, so a deliberately-requested run is not
@@ -3434,6 +3439,11 @@ jobs:
       single-server: ${{ steps.resolve.outputs.single-server }}
       source: ${{ steps.resolve.outputs.source }}
       database-extra-legs: ${{ steps.database-legs.outputs.extra-legs }}
+      # The PHPUnit matrix, sized by the step `phpunit-matrix` (ADR-142).
+      php-versions: ${{ steps.phpunit-matrix.outputs.php-versions }}
+      nextcloud-refs: ${{ steps.phpunit-matrix.outputs.nextcloud-refs }}
+      coverage-php: ${{ steps.phpunit-matrix.outputs.coverage-php }}
+      reduced: ${{ steps.phpunit-matrix.outputs.reduced }}
     steps:
       - name: Checkout the app manifest
         uses: actions/checkout@v4
@@ -3767,8 +3777,9 @@ jobs:
       #
       # database-install-matrix is separate. Each entry becomes exactly one
       # `include:` leg on the primary PHP and the newest Nextcloud branch, on
-      # pull requests and pushes alike. The include legs match the reduced
-      # PR pair, so reduce-pr-matrix keeps them; a broken migration must show
+      # pull requests and pushes alike. The ADR-142 reduction (newest PHP x
+      # newest Nextcloud) leaves them in place beside the reduced pair, as
+      # extra combinations of their own; a broken migration must show
       # on the pull request that brings it. Database portability bugs of the
       # migration kind (a column named with a word one backend reserves) fail
       # `occ app:enable` on any single leg, so the suite is not repeated.
@@ -3855,6 +3866,94 @@ jobs:
           print(f"install-only database legs = {json.dumps(legs)}")
           sys.exit(1 if problems else 0)
           PYEOF
+
+      # ── THE PHPUNIT MATRIX: SMALL ON MAIN, FULL TOWARDS RELEASE (ADR-142) ──
+      #
+      # A pull request into main (or development, nextcloud-vue's mainline, or
+      # any branch the caller adds in reduce-pr-base-branches) and a push on one
+      # of those branches run PHPUnit on ONE pair: the NEWEST php-test-versions
+      # entry against the NEWEST declared Nextcloud (`single-server`, the
+      # numerically highest stable branch above). Everything else, so pull
+      # requests and pushes towards beta and stable*, workflow_dispatch and
+      # schedule, runs the full php-test-versions x declared-range product.
+      # full-phpunit-matrix forces the full product for one caller.
+      #
+      # The coverage leg follows the reduction: on a reduced run it is the
+      # newest PHP, otherwise the primary php-version as before, so the
+      # coverage guard always has its leg (`coverage-php`), and the cached
+      # main baseline and a pull request measure on the same PHP.
+      #
+      # WRITTEN BEFORE ANY NON-ZERO EXIT, like `resolve`: a matrix that cannot
+      # expand deletes its job instead of turning it red.
+      - name: Size the PHPUnit matrix
+        id: phpunit-matrix
+        if: ${{ !cancelled() }}
+        shell: python3 {0}
+        env:
+          PHP_TEST_VERSIONS: ${{ inputs.php-test-versions }}
+          PHP_VERSION: ${{ inputs.php-version }}
+          BRANCHES: ${{ steps.resolve.outputs.branches }}
+          SINGLE: ${{ steps.resolve.outputs.single-server }}
+          FULL_MATRIX: ${{ inputs.full-phpunit-matrix }}
+          REDUCE_BASES: ${{ inputs.reduce-pr-base-branches }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          REF: ${{ github.ref }}
+        run: |
+          import json
+          import os
+          import re
+
+          def version_key(value):
+              return tuple(int(part) for part in re.findall(r"\d+", value))
+
+          problems = []
+          try:
+              versions = json.loads(os.environ["PHP_TEST_VERSIONS"])
+          except ValueError:
+              versions = None
+          if not isinstance(versions, list) or not versions or not all(isinstance(v, str) and version_key(v) for v in versions):
+              problems.append(f"php-test-versions must be a non-empty JSON array of PHP versions, got {os.environ['PHP_TEST_VERSIONS']!r}")
+              versions = [os.environ["PHP_VERSION"]]
+          try:
+              bases = [str(b).lower() for b in json.loads(os.environ["REDUCE_BASES"])]
+          except (ValueError, TypeError):
+              problems.append(f"reduce-pr-base-branches must be a JSON array of branch names, got {os.environ['REDUCE_BASES']!r}")
+              bases = []
+          # main is always a reduced base: Ruben, 16 Dec 2026 (ADR-142).
+          bases = sorted(set(bases) | {"main"})
+          try:
+              branches = json.loads(os.environ.get("BRANCHES") or "[]")
+          except ValueError:
+              branches = []
+          single = os.environ.get("SINGLE", "")
+
+          event = os.environ["EVENT_NAME"]
+          base = os.environ.get("BASE_REF", "").lower()
+          ref = os.environ.get("REF", "")
+          branch = ref[len("refs/heads/"):].lower() if ref.startswith("refs/heads/") else ""
+          towards_mainline = (event == "pull_request" and base in bases) or (event == "push" and branch in bases)
+          reduced = towards_mainline and os.environ.get("FULL_MATRIX", "false") != "true"
+
+          newest = max(versions, key=version_key)
+          php_versions = [newest] if reduced else versions
+          nextcloud_refs = ([single] if single else []) if reduced else branches
+          coverage_php = newest if reduced else os.environ["PHP_VERSION"]
+
+          print(f"event={event} base_ref={base or '-'} ref={ref or '-'} reduced bases={json.dumps(bases)}")
+          print(f"reduced        = {str(reduced).lower()}" + (" (full-phpunit-matrix forces the full product)" if towards_mainline and not reduced else ""))
+          print(f"php-versions   = {json.dumps(php_versions)}")
+          print(f"nextcloud-refs = {json.dumps(nextcloud_refs)}")
+          print(f"coverage-php   = {coverage_php}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"reduced={str(reduced).lower()}\n")
+              fh.write(f"php-versions={json.dumps(php_versions)}\n")
+              fh.write(f"nextcloud-refs={json.dumps(nextcloud_refs)}\n")
+              fh.write(f"coverage-php={coverage_php}\n")
+          for problem in problems:
+              print(f"::error::{problem}")
+          if problems:
+              raise SystemExit(1)
 
   # ── THE SHARD PLAN'S ONE INPUT, READ ONCE (only when phpunit-shards is 2 to 8)
   #
@@ -4067,7 +4166,7 @@ jobs:
     # coverage`). The `phpunit-shards` job writes the sharded form of the same
     # key; scripts/test-phpunit-coverage-merge.py fails when the two differ.
     env:
-      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ inputs.php-version }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}
+      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ needs.nextcloud-matrix.outputs.coverage-php }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}
 
     # A service whose `image` evaluates to an empty string is not started, which
     # is how one job definition serves several backends. All three are keyed off
@@ -4140,18 +4239,13 @@ jobs:
 
     strategy:
       matrix:
-        # REDUCED ON PULL REQUESTS when the caller sets reduce-pr-matrix, and
-        # only on a PR whose base is listed in reduce-pr-base-branches (default
-        # ["development"]; a repo developing on `main` lists "main"). The
-        # full product still runs on every push to a default branch, so the
-        # declared range is exercised on every merge and on the release PR into
-        # beta — breadth moves from per-commit to per-merge, it is not dropped.
-        # `contains()` on an array matches whole elements (case-insensitively,
-        # like every GitHub expression string comparison), never substrings,
-        # which is why the input must be a JSON array: on a plain string it
-        # does a substring match. It is evaluated last: on a push base_ref is empty and the
-        # event_name test has already made the whole condition false.
-        php-version: ${{ (inputs.reduce-pr-matrix && github.event_name == 'pull_request' && contains(fromJSON(inputs.reduce-pr-base-branches), github.base_ref)) && fromJSON(format('["{0}"]', inputs.php-version)) || fromJSON(inputs.php-test-versions) }}
+        # SMALL ON MAIN, FULL TOWARDS RELEASE (ADR-142). The vectors come from
+        # the `nextcloud-matrix` job's `phpunit-matrix` step: a pull request
+        # into main (or another reduced base, see reduce-pr-base-branches) and
+        # a push on it run the NEWEST php-test-versions entry against the NEWEST
+        # declared Nextcloud only; beta, stable*, workflow_dispatch and schedule
+        # run the full product. full-phpunit-matrix opts one caller out.
+        php-version: ${{ fromJSON(needs.nextcloud-matrix.outputs.php-versions) }}
         # DERIVED from appinfo/info.xml by the `nextcloud-matrix` job, not read
         # from an input any more. The `needs:` edge below is what makes this
         # expression resolvable; without it the matrix evaluates to nothing and
@@ -4161,16 +4255,13 @@ jobs:
         # the server the rest of the suite is already using rather than
         # inventing a second opinion about which version matters.
         #
-        # AND IT IS THE ONLY REDUCTION THAT KEEPS THE COVERAGE GUARD ALIVE.
-        # The `Measure merge-base coverage` step below runs on exactly one leg:
-        # `matrix.php-version == inputs.php-version && matrix.nextcloud-ref ==
-        # needs.nextcloud-matrix.outputs.single-server` (per database, and not
-        # on an install-only leg: `matrix.extra-database != true`). The reduced
-        # matrix is that pair and nothing else, so the guard still has its leg. Reducing
-        # to any OTHER combination — the declared floor, say — would have left
-        # that condition unsatisfiable and the coverage ratchet would simply
-        # never have run on a pull request, silently and with nothing red.
-        nextcloud-ref: ${{ (inputs.reduce-pr-matrix && github.event_name == 'pull_request' && contains(fromJSON(inputs.reduce-pr-base-branches), github.base_ref)) && fromJSON(format('["{0}"]', needs.nextcloud-matrix.outputs.single-server)) || fromJSON(needs.nextcloud-matrix.outputs.branches) }}
+        # AND IT KEEPS THE COVERAGE GUARD ALIVE. The coverage steps below run on
+        # exactly one leg: `matrix.php-version == coverage-php &&
+        # matrix.nextcloud-ref == single-server` (per database, and not on an
+        # install-only leg). On a reduced run coverage-php is the newest PHP, so
+        # the reduced pair IS that leg; on a full run it is the primary
+        # php-version, as before.
+        nextcloud-ref: ${{ fromJSON(needs.nextcloud-matrix.outputs.nextcloud-refs) }}
         # An empty database-test-matrix collapses to the single `database`
         # input, which is what every caller uses today — so the matrix keeps
         # exactly its current dimensions until an app opts in. Routed through
@@ -4689,7 +4780,7 @@ jobs:
         env:
           SHARDED: ${{ inputs.phpunit-shards > 1 }}
           SHARD: ${{ matrix.shard }}
-          COVERAGE_LEG: ${{ matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
+          COVERAGE_LEG: ${{ matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           if [ "$SHARDED" = "true" ]; then
@@ -4790,7 +4881,7 @@ jobs:
       #   new logic -> 27027b32  (merge-base of a92d8707 and 986730b8)
       - name: Resolve the merge base
         id: merge-base
-        if: ${{ inputs.enable-coverage-guard && github.event_name == 'pull_request' && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && github.event_name == 'pull_request' && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -5025,7 +5116,7 @@ jobs:
       # ONCE" above). Only a green suite's: this step is skipped after a red one.
       - name: Keep this commit's coverage
         id: head-coverage
-        if: ${{ inputs.enable-coverage-guard && github.event_name == 'push' && inputs.phpunit-shards <= 1 && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && github.event_name == 'push' && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           DATABASE: ${{ matrix.database }}
         run: |
@@ -5060,7 +5151,7 @@ jobs:
       # Sharded, no shard holds the whole report; the guard runs on the merged
       # report in the `phpunit-shards` job instead, with the same rules.
       - name: Guard coverage baseline
-        if: inputs.enable-coverage-guard && inputs.phpunit-shards <= 1 && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: inputs.enable-coverage-guard && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         env:
           # Through `env:`, never interpolated into the script body. A branch
           # name is attacker-controlled text and git permits a double quote in
@@ -5214,7 +5305,7 @@ jobs:
           fi
 
       - name: Upload coverage artifact
-        if: always() && inputs.phpunit-shards <= 1 && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: always() && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -5226,7 +5317,7 @@ jobs:
       # `phpunit-shards` job: this shard's coverage, and on a pull request its
       # part of the merge base and the merge base itself.
       - name: Upload shard coverage
-        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phpunit-coverage-${{ matrix.database }}-shard-${{ matrix.shard }}
@@ -5239,7 +5330,7 @@ jobs:
       # time per test file. Only that leg: on a reduced pull request it is the
       # only leg there is, so every run measures the same configuration.
       - name: Upload shard test report
-        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == inputs.php-version && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         # Feeds the next plan; it must never fail the shard it measured.
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -5289,8 +5380,8 @@ jobs:
         env:
           LEG: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }}"
           GROUP: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}"
-          GROUP_PHP: ${{ toJSON((inputs.reduce-pr-matrix && github.event_name == 'pull_request' && contains(fromJSON(inputs.reduce-pr-base-branches), github.base_ref)) && fromJSON(format('["{0}"]', inputs.php-version)) || fromJSON(inputs.php-test-versions)) }}
-          GROUP_NEXTCLOUD: ${{ toJSON((inputs.reduce-pr-matrix && github.event_name == 'pull_request' && contains(fromJSON(inputs.reduce-pr-base-branches), github.base_ref)) && fromJSON(format('["{0}"]', needs.nextcloud-matrix.outputs.single-server)) || fromJSON(needs.nextcloud-matrix.outputs.branches)) }}
+          GROUP_PHP: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.php-versions)) }}
+          GROUP_NEXTCLOUD: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.nextcloud-refs)) }}
           GROUP_DATABASE: ${{ toJSON(join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
           SHARD: ${{ inputs.phpunit-shards > 1 && matrix.shard || '' }}
           SHARDS: ${{ inputs.phpunit-shards > 1 && inputs.phpunit-shards || '' }}
@@ -5410,7 +5501,7 @@ jobs:
       contents: read
     # The `phpunit` job's COVERAGE_CACHE_KEY, in its sharded form.
     env:
-      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ inputs.php-version }}-${{ needs.nextcloud-matrix.outputs.single-server }}-shards
+      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ needs.nextcloud-matrix.outputs.coverage-php }}-${{ needs.nextcloud-matrix.outputs.single-server }}-shards
     steps:
       - name: Checkout app
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -5533,7 +5624,7 @@ jobs:
           KEEP_COVERAGE: ${{ inputs.enable-coverage-guard && (github.event_name != 'push' || needs.phpunit.result == 'success') }}
           # The phpunit matrix's own `database` and `php-version` expressions.
           EXPECTED_DATABASES: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && toJSON(fromJSON(inputs.database-test-matrix)) || toJSON(fromJSON(format('["{0}"]', inputs.database))) }}
-          COVERAGE_LEG: ${{ (inputs.reduce-pr-matrix && github.event_name == 'pull_request' && contains(fromJSON(inputs.reduce-pr-base-branches), github.base_ref)) || contains(fromJSON(inputs.php-test-versions), inputs.php-version) }}
+          COVERAGE_LEG: ${{ contains(fromJSON(needs.nextcloud-matrix.outputs.php-versions), needs.nextcloud-matrix.outputs.coverage-php) }}
         run: |
           set -euo pipefail
           cd "server/apps/${{ inputs.app-name }}"
@@ -5910,6 +6001,18 @@ jobs:
               exit 1
             fi
           fi
+          # `e2e-additional-apps` is cloned (and its frontend built) above but
+          # was never enabled, so an app listed only there was absent at run
+          # time: larpinq's notification specs got 404 from a notifications app
+          # that sat in apps/ disabled. Enabled here, after `additional-apps`.
+          # A failure only warns: these apps serve individual specs, and the
+          # specs that need one fail on their own when it is missing.
+          if [ '${{ inputs.e2e-additional-apps }}' != '[]' ]; then
+            echo '${{ inputs.e2e-additional-apps }}' | jq -r '.[].app' | while read -r name; do
+              echo "Enabling e2e app: $name"
+              php occ app:enable "$name" || echo "::warning::e2e-additional-apps: '$name' did not enable; the specs that need it will fail."
+            done
+          fi
 
       # Same step as the Playwright job's "Configure the Nextcloud cache
       # backend", without the Redis option: `memcache.local` on APCu, and the
@@ -5972,7 +6075,12 @@ jobs:
       - name: Install and enable app
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev, like the sibling apps above: this server runs the app as
+          # production does. A dev install puts the app's require-dev tree in a
+          # PREPENDED autoloader that occ loads before core builds its console:
+          # opencatalogi's dev symfony/console 6.4 broke every occ call after
+          # app:enable on stable35 (addCommand undefined; opencatalogi#3723).
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
@@ -6842,6 +6950,18 @@ jobs:
               exit 1
             fi
           fi
+          # `e2e-additional-apps` is cloned (and its frontend built) above but
+          # was never enabled, so an app listed only there was absent at run
+          # time: larpinq's notification specs got 404 from a notifications app
+          # that sat in apps/ disabled. Enabled here, after `additional-apps`.
+          # A failure only warns: these apps serve individual specs, and the
+          # specs that need one fail on their own when it is missing.
+          if [ '${{ inputs.e2e-additional-apps }}' != '[]' ]; then
+            echo '${{ inputs.e2e-additional-apps }}' | jq -r '.[].app' | while read -r name; do
+              echo "Enabling e2e app: $name"
+              php occ app:enable "$name" || echo "::warning::e2e-additional-apps: '$name' did not enable; the specs that need it will fail."
+            done
+          fi
 
       # ── Give Nextcloud a cache backend ────────────────────────────────────
       #
@@ -6923,7 +7043,12 @@ jobs:
         if: ${{ inputs.e2e-server != 'none' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev, like the sibling apps above: this server runs the app as
+          # production does. A dev install puts the app's require-dev tree in a
+          # PREPENDED autoloader that occ loads before core builds its console:
+          # opencatalogi's dev symfony/console 6.4 broke every occ call after
+          # app:enable on stable35 (addCommand undefined; opencatalogi#3723).
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
@@ -6987,7 +7112,12 @@ jobs:
             dir="server/apps/$name"
             [ -f "$dir/package.json" ] && [ -f "$dir/package-lock.json" ] || continue
             node -e "const s = require('./$dir/package.json').scripts || {}; process.exit(s.build ? 0 : 1)" || continue
-            [ -z "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] || continue
+            # Same rule as the build step: a tracked file under a gitignored js/
+            # (openregister) is not a committed bundle, so that app is built.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] \
+              && ! git -C "$dir" check-ignore -q --no-index "js/ci-bundle-probe.js"; then
+              continue
+            fi
             IDS="${IDS}${name}@$(git -C "$dir" rev-parse HEAD);"
             PATHS="${PATHS}${dir}/js"$'\n'
           done
@@ -7062,7 +7192,18 @@ jobs:
             # An app that commits its bundle (nextcloud/activity, most upstream
             # Nextcloud apps) ships the frontend it was released with, so it is
             # served as committed and not rebuilt.
-            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ]; then
+            #
+            # A tracked file under a GITIGNORED js/ is not a committed bundle.
+            # openregister ignores `/js/` and force-adds three hand-written
+            # files (push service worker, push client, flow operator), so
+            # `ls-files` alone read it as "commits its js/" and skipped the
+            # build: openregister-main.js and openregister-integration-global.js
+            # were absent, 548 "Could not find resource" errors per run, and
+            # integriq's object-detail Integrations tab never rendered
+            # (integriq main run 49477618709). Its webpack config keeps those
+            # three files through `output.clean`.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] \
+              && ! git -C "$dir" check-ignore -q --no-index "js/ci-bundle-probe.js"; then
               echo "additional-app-frontend: $name commits its js/, so it is not rebuilt."
               SKIPPED=$((SKIPPED + 1))
               continue
@@ -9006,6 +9147,18 @@ jobs:
               exit 1
             fi
           fi
+          # `e2e-additional-apps` is cloned (and its frontend built) above but
+          # was never enabled, so an app listed only there was absent at run
+          # time: larpinq's notification specs got 404 from a notifications app
+          # that sat in apps/ disabled. Enabled here, after `additional-apps`.
+          # A failure only warns: these apps serve individual specs, and the
+          # specs that need one fail on their own when it is missing.
+          if [ '${{ inputs.e2e-additional-apps }}' != '[]' ]; then
+            echo '${{ inputs.e2e-additional-apps }}' | jq -r '.[].app' | while read -r name; do
+              echo "Enabling e2e app: $name"
+              php occ app:enable "$name" || echo "::warning::e2e-additional-apps: '$name' did not enable; the specs that need it will fail."
+            done
+          fi
 
       # ── Composer's DOWNLOAD cache, not `vendor/` ──────────────────────────
       #
@@ -9035,7 +9188,8 @@ jobs:
       - name: Install and enable app
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev: see the same step in the playwright job.
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
@@ -9117,7 +9271,18 @@ jobs:
             # An app that commits its bundle (nextcloud/activity, most upstream
             # Nextcloud apps) ships the frontend it was released with, so it is
             # served as committed and not rebuilt.
-            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ]; then
+            #
+            # A tracked file under a GITIGNORED js/ is not a committed bundle.
+            # openregister ignores `/js/` and force-adds three hand-written
+            # files (push service worker, push client, flow operator), so
+            # `ls-files` alone read it as "commits its js/" and skipped the
+            # build: openregister-main.js and openregister-integration-global.js
+            # were absent, 548 "Could not find resource" errors per run, and
+            # integriq's object-detail Integrations tab never rendered
+            # (integriq main run 49477618709). Its webpack config keeps those
+            # three files through `output.clean`.
+            if [ -n "$(git -C "$dir" ls-files -- 'js/*.js' 'js/*.mjs')" ] \
+              && ! git -C "$dir" check-ignore -q --no-index "js/ci-bundle-probe.js"; then
               echo "additional-app-frontend: $name commits its js/, so it is not rebuilt."
               SKIPPED=$((SKIPPED + 1))
               continue
