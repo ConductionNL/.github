@@ -55,16 +55,25 @@ jobs:
             fi
             git -C "$dir" checkout -q HEAD -- .github 2>/dev/null || true
             cfg="${dir}/.github/workflow-sync.yml"
+            state=current
             if [ ! -f "$cfg" ]; then
-              echo "| ${app} | no .github/workflow-sync.yml yet | |" >> "$GITHUB_STEP_SUMMARY"; continue
+              # No config yet: derive one from the app's own workflows (bootstrap.py), so the
+              # report shows what the first synced PR would change.
+              cfg="rendered/${app}.workflow-sync.yml"
+              mkdir -p rendered
+              if ! python3 scripts/app-workflow-sync/bootstrap.py --app-dir "$dir" --out "$cfg" 2>/dev/null; then
+                echo "| ${app} | no .github/workflow-sync.yml, bootstrap refused | |" >> "$GITHUB_STEP_SUMMARY"; continue
+              fi
+              state=bootstrap
             fi
             out="rendered/${app}"
             dels="$(python3 scripts/app-workflow-sync/render.py --config "$cfg" --pin "$PIN" --out "$out" \
                       --existing "${dir}/.github/workflows" | sed 's/^delete //' | paste -sd' ' -)"
-            state=current
-            for f in ci.yml release.yml mirror.yml; do
-              cmp -s "${out}/${f}" "${dir}/.github/workflows/${f}" || state=differs
-            done
-            [ -n "$dels" ] && state=differs
+            if [ "$state" = current ]; then
+              for f in ci.yml release.yml mirror.yml; do
+                cmp -s "${out}/${f}" "${dir}/.github/workflows/${f}" || state=differs
+              done
+              [ -n "$dels" ] && state=differs
+            fi
             echo "| ${app} | ${state} | ${dels} |" >> "$GITHUB_STEP_SUMMARY"
           done
