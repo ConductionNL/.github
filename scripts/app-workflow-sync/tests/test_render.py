@@ -85,6 +85,10 @@ class RenderTest(unittest.TestCase):
         self.assertIs(w['spec-validation'], True)
         self.assertEqual(w['extra-checks'], '["check:manifest", "check:registers"]')
 
+    def test_checks_get_only_the_docs_secrets(self):
+        # Never `secrets: inherit`: that would hand the signing and appstore keys to every leg.
+        self.assertEqual(sorted(self.ci['jobs']['checks']['secrets']), ['CF_ACCOUNT_ID', 'CF_API_TOKEN'])
+
     def test_rejects_extra_checks_that_are_not_script_names(self):
         cfg = load('dossiq.workflow-sync.yml')
         cfg['checks']['extra-checks'] = ['']

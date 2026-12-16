@@ -27,7 +27,10 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
 CALLERS = ('ci.yml', 'release.yml', 'mirror.yml')
-CHECKS_KEYS = {'php-version', 'codeql-languages', 'l10n', 'spec-validation', 'extra-checks'}
+CHECKS_KEYS = {
+    'php-version', 'codeql-languages', 'l10n', 'spec-validation', 'extra-checks',
+    'scorecard', 'docs-cname', 'docs-hosts', 'docs-worker-name',
+}
 
 
 def with_block(mapping, indent):

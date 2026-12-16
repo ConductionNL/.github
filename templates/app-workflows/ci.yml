@@ -40,10 +40,17 @@ jobs:
       branch-model: main
 
   checks:
+    # The ceiling for the orchestrator's legs; each leg asks for less where it
+    # can. contents/packages write is for the docs deploy, id-token for Scorecard.
     permissions:
-      contents: read
+      contents: write
+      packages: write
       security-events: write
+      id-token: write
       actions: read
     uses: ConductionNL/.github/.github/workflows/ci.yml@@@PIN@@
     with:
 @@CHECKS_WITH@@
+    secrets:
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
