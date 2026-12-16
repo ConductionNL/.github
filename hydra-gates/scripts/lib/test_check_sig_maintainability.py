@@ -245,7 +245,15 @@ class ScopeRules(unittest.TestCase):
 
 
 class Ratchet(unittest.TestCase):
+    """The ratchet's mechanics (new, worse, inherited, duplication) on fixtures sized for the former
+    60 / 10 / 4 bounds, which this class pins through the environment; RatchetFiveStarBounds covers
+    the defaults."""
+
     def setUp(self):
+        env = mock.patch.dict(os.environ, {"HYDRA_GATE_SIG_MAX_NLOC": "60", "HYDRA_GATE_SIG_MAX_CCN": "10",
+                                           "HYDRA_GATE_SIG_MAX_PARAMS": "4"})
+        env.start()
+        self.addCleanup(env.stop)
         self.repo = Repo()
         self.repo.write("lib/Service/Legacy.php", php_class("Legacy", [
             php_method("big", lines=70, tag="a"),
@@ -408,6 +416,61 @@ class Ratchet(unittest.TestCase):
         self.repo.commit("change")
         rc, out = run("ratchet", self.repo.dir, "--base-ref", "other")
         self.assertEqual(rc, 3, out)
+
+
+class RatchetFiveStarBounds(unittest.TestCase):
+    """The default bounds: a new unit over 15 code lines, McCabe 5 or 2 parameters is a finding."""
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {})
+        env.start()
+        self.addCleanup(env.stop)
+        for key in sig.RATCHET_ENV.values():
+            os.environ.pop(key, None)
+        self.repo = Repo()
+        self.repo.write("lib/Service/Legacy.php", php_class("Legacy", [php_method("big", lines=20, tag="a")]))
+        self.repo.write("README.md", "fixture\n")
+        self.repo.commit("base")
+        self.repo.git("branch", "-M", "base")
+        self.repo.git("checkout", "-q", "-b", "change")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def ratchet(self, *flags):
+        self.repo.commit("change")
+        return run("ratchet", self.repo.dir, "--base-ref", "base", *flags)
+
+    def test_a_new_unit_over_each_default_bound_is_a_finding(self):
+        self.repo.write("lib/Service/Fresh.php", php_class("Fresh", [
+            php_method("long", lines=12, tag="e"), php_method("wide", params=3, tag="f"),
+            php_method("branchy", branches=5, tag="g"), php_method("fine", lines=7, params=2, branches=4, tag="h")]))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"Fresh::long: NLOC > 15: {nloc(12)}", out)
+        self.assertIn("Fresh::wide: 3 or more parameters: 3", out)
+        self.assertIn("Fresh::branchy: McCabe > 5: 6", out)
+        self.assertNotIn("Fresh::fine", out)
+        self.assertEqual(nloc(7, 4), 15)
+
+    def test_a_legacy_unit_over_the_bound_not_made_worse_stays_inherited(self):
+        path = os.path.join(self.repo.dir, "lib/Service/Legacy.php")
+        with open(path) as fh:
+            text = fh.read()
+        with open(path, "w") as fh:
+            fh.write(text.replace("$a3 = 3 + strlen('abig');", "$a3 = 4 + strlen('abig');", 1))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("inherited, not counted: 1 finding(s)", out)
+
+    def test_the_environment_and_then_the_flag_override_the_bounds(self):
+        self.repo.write("lib/Service/Fresh.php", php_class("Fresh", [php_method("wide", params=3, tag="f")]))
+        os.environ["HYDRA_GATE_SIG_MAX_PARAMS"] = "3"
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        rc, out = run("ratchet", self.repo.dir, "--base-ref", "base", "--max-params", "2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::wide: 3 or more parameters: 3", out)
 
 
 class Report(unittest.TestCase):
