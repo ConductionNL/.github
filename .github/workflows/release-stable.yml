@@ -11,7 +11,7 @@ on:
         description: "PHP version for building"
         required: false
         type: string
-        default: "8.3"
+        default: "8.4"
       node-version:
         description: "Node.js version for building"
         required: false
