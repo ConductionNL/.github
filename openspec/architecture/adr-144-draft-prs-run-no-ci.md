@@ -18,7 +18,7 @@ Until now a draft ran a quick lane in `quality.yml`: linters, static analysis, u
 
 1. `quality.yml`: the route job gives a draft `run=false`, the same lane a work-branch push gets. Every job, the Quality Report included, reports skipped. Nothing waits on a pending check and no runner time is spent. The draft state is still read live from the API.
 2. The caller template `templates/app-workflows/ci.yml` lists `types: [opened, synchronize, reopened, ready_for_review]`. Leaving draft starts the full run.
-3. In the caller, the jobs that are not `quality` (`branch-protection`, `checks`) skip a draft at job level. `quality` keeps no job-level condition, so its required checks report skipped rather than pending.
+3. In the caller, `checks` skips a draft at job level. `quality` and `branch-protection` keep no draft condition there: their reusable workflows skip a draft themselves, so the required checks report skipped rather than pending.
 4. Every other reusable workflow an app calls on `pull_request` skips drafts the same way.
 
 ## Consequences

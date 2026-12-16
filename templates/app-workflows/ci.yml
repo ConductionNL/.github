@@ -39,8 +39,10 @@ jobs:
 
   # Job id `branch-protection` is load-bearing: the rulesets require
   # `branch-protection / check-branch`.
+  # No draft condition here: the reusable job skips a draft itself, so the
+  # required check reports skipped instead of pending (ADR-144).
   branch-protection:
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    if: github.event_name == 'pull_request'
     uses: ConductionNL/.github/.github/workflows/branch-protection.yml@@@PIN@@
     with:
       branch-model: main
