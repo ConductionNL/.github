@@ -26,26 +26,26 @@ except Exception: print("")' 2>/dev/null || true)"
 deny() { printf 'BLOCKED by the no-polling guard: %s\nPush and move on. For a later event use the Monitor tool or a background command with an until-condition. Read CI once, at the end.\n' "$1" >&2; exit 2; }
 
 # whole-command shapes first (a loop spans segments)
-if printf '%s' "$cmd" | grep -qE '(^|[[:space:];&|(])(while|until)[[:space:]].*sleep[[:space:]]'; then
+if grep -qE '(^|[[:space:];&|(])(while|until)[[:space:]].*sleep[[:space:]]' < <(printf '%s' "$cmd"); then
   deny "a while/until … sleep loop is a poll loop."
 fi
 
 segments="$(printf '%s' "$cmd" | sed -E 's/(\|\||&&|[;&|])/\n/g')"
 while IFS= read -r seg; do
   [ -z "$seg" ] && continue
-  if printf '%s' "$seg" | grep -qE '(^|[[:space:]])gh[[:space:]]+run[[:space:]]+watch([[:space:]]|$)'; then
+  if grep -qE '(^|[[:space:]])gh[[:space:]]+run[[:space:]]+watch([[:space:]]|$)' < <(printf '%s' "$seg"); then
     deny "gh run watch waits on the CI queue (96% of CI wall-clock is queueing)."
   fi
-  if printf '%s' "$seg" | grep -qE '(^|[[:space:]])gh[[:space:]]+pr[[:space:]]+checks[^|;&]*--watch'; then
+  if grep -qE '(^|[[:space:]])gh[[:space:]]+pr[[:space:]]+checks[^|;&]*--watch' < <(printf '%s' "$seg"); then
     deny "gh pr checks --watch waits on the CI queue."
   fi
-  if printf '%s' "$seg" | grep -qE '(^|[[:space:]])sleep[[:space:]]+([6-9][0-9]|[1-9][0-9]{2,})([[:space:]]|$)'; then
+  if grep -qE '(^|[[:space:]])sleep[[:space:]]+([6-9][0-9]|[1-9][0-9]{2,})([[:space:]]|$)' < <(printf '%s' "$seg"); then
     deny "sleep of 60 s or more is a hand-rolled wait."
   fi
-  if printf '%s' "$seg" | grep -qE '(^|[[:space:]])echo[[:space:]]+"?(idle|waiting)"?([[:space:]]|$)'; then
+  if grep -qE '(^|[[:space:]])echo[[:space:]]+"?(idle|waiting)"?([[:space:]]|$)' < <(printf '%s' "$seg"); then
     deny "echo idle / echo waiting is a heartbeat for a wait loop."
   fi
-  if printf '%s' "$seg" | grep -qE 'tail[[:space:]]+-f[[:space:]]+/dev/null'; then
+  if grep -qE 'tail[[:space:]]+-f[[:space:]]+/dev/null' < <(printf '%s' "$seg"); then
     deny "tail -f /dev/null is a sleep in disguise."
   fi
 done <<EOF

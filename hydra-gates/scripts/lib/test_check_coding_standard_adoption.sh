@@ -134,7 +134,7 @@ else
     no "compliant fixture should be clean" "$out"
 fi
 
-if printf '%s' "$out" | grep -q 'checked [0-9]* rule'; then
+if grep -q 'checked [0-9]* rule' < <(printf '%s' "$out"); then
     ok "prints its terminal summary line"
 else
     no "no 'checked N rule(s)' summary — the runner reads its absence as a wiring failure" "$out"
@@ -152,7 +152,7 @@ probe() {
     # only looked array-shaped — SC2294.
     ( cd "$d" && eval "$*" )
     local o; o="$(run "$d")"
-    if printf '%s' "$o" | grep -q "FAIL ${expect}:"; then
+    if grep -q "FAIL ${expect}:" < <(printf '%s' "$o"); then
         ok "detects ${name} (${expect})"
     else
         no "did not detect ${name}; expected 'FAIL ${expect}:'" "$o"
@@ -208,7 +208,7 @@ cat > "$D/package.json" <<'JSON'
 }
 JSON
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL prettier-config-without-prettier:'; then
+if grep -q 'FAIL prettier-config-without-prettier:' < <(printf '%s' "$out"); then
     no "a PROPERLY WIRED prettier config was reported — the rule cannot tell wired from inert" "$out"
 else
     ok "accepts a prettier config that has prettier as a dependency"
@@ -223,7 +223,7 @@ includes:
     - phpstan-baseline.neon
 NEON
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL phpstan-not-centralised:'; then
+if grep -q 'FAIL phpstan-not-centralised:' < <(printf '%s' "$out"); then
     ok "a commented-out phpstan include does not count as centralised"
 else
     no "a COMMENTED-OUT phpstan include was accepted as centralised" "$out"
@@ -246,7 +246,7 @@ cat > "$D/phpmd.xml" <<'XML'
 </ruleset>
 XML
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL phpmd-not-centralised:'; then
+if grep -q 'FAIL phpmd-not-centralised:' < <(printf '%s' "$out"); then
     no "the sanctioned exclude+re-declare divergence was reported as not centralised" "$out"
 else
     ok "accepts a deliberate divergence declared as exclude + re-declare"
@@ -290,7 +290,7 @@ fi
 D="$WORK/matrixdeclared"
 rm -rf "$D"; scaffold "$D"
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL test-matrix-'; then
+if grep -q 'FAIL test-matrix-' < <(printf '%s' "$out"); then
     no "a hand-declared matrix that AGREES with info.xml was reported" "$out"
 else
     ok "an app that hand-declares a matrix agreeing with info.xml is clean"
@@ -305,7 +305,7 @@ sed -i '/nextcloud-test-refs/d' "$D/.github/workflows/code-quality.yml"
 sed -i 's|uses: ConductionNL/.github/.github/workflows/quality.yml@main|uses: ./.github/workflows/local-quality.yml|' \
     "$D/.github/workflows/code-quality.yml"
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL test-matrix-neither-derived-nor-declared:'; then
+if grep -q 'FAIL test-matrix-neither-derived-nor-declared:' < <(printf '%s' "$out"); then
     ok "an app that neither derives nor declares is still a finding"
 else
     no "no matrix, no shared workflow, and no finding — the declared range is connected to nothing" "$out"
@@ -322,7 +322,7 @@ sed -i '/nextcloud-test-refs/d' "$D/.github/workflows/code-quality.yml"
 sed -i 's|    uses: ConductionNL/.github/.github/workflows/quality.yml@main|    # uses: ConductionNL/.github/.github/workflows/quality.yml@main|' \
     "$D/.github/workflows/code-quality.yml"
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL test-matrix-neither-derived-nor-declared:'; then
+if grep -q 'FAIL test-matrix-neither-derived-nor-declared:' < <(printf '%s' "$out"); then
     ok "a commented-out call to the shared workflow does not count as deriving"
 else
     no "a COMMENTED-OUT shared-workflow call was accepted as deriving the matrix" "$out"
@@ -348,7 +348,7 @@ sed -i "s|      nextcloud-test-refs: .*|      # nextcloud-test-refs: '[\"stable2
 # with its VIOLATION COUNT — so `run | grep -q` returns non-zero on a successful
 # match whenever the fixture is dirty, which is every positive control here.
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL test-matrix-'; then
+if grep -q 'FAIL test-matrix-' < <(printf '%s' "$out"); then
     no "a COMMENTED-OUT matrix was graded as this app's declared matrix" "$out"
 else
     ok "a commented-out nextcloud-test-refs is not read as a declaration"
@@ -375,7 +375,7 @@ cat > "$D/appinfo/info.xml" <<'XML'
 </info>
 XML
 out="$(run "$D")"
-if printf '%s' "$out" | grep -qE 'FAIL test-matrix-(misses-declared-versions|tests-unsupported-version):'; then
+if grep -qE 'FAIL test-matrix-(misses-declared-versions|tests-unsupported-version):' < <(printf '%s' "$out"); then
     no "the range was read from a COMMENT, not the live <nextcloud> element" "$out"
 else
     ok "reads the declared range from the element, ignoring a commented-out one"
@@ -399,7 +399,7 @@ cat > "$D/appinfo/info.xml" <<'XML'
 XML
 sed -i "s|      nextcloud-test-refs: .*|      nextcloud-test-refs: '[\"stable28\", \"stable29\", \"stable30\"]'|" "$D/.github/workflows/code-quality.yml"
 out="$(run "$D")"
-if printf '%s' "$out" | grep -q 'FAIL test-matrix-misses-declared-versions:'; then
+if grep -q 'FAIL test-matrix-misses-declared-versions:' < <(printf '%s' "$out"); then
     ok "a matrix matching only the commented-out range is still a finding"
 else
     no "matrix covering the commented range was accepted" "$out"
@@ -410,7 +410,7 @@ fi
 # it fires on every compliant app and gets switched off.
 D="$WORK/caret"
 rm -rf "$D"; scaffold "$D"
-if run "$D" | grep -q 'FAIL shared-package-pinned:'; then
+if grep -q 'FAIL shared-package-pinned:' < <(run "$D"); then
     no "^1.0 was reported as a pin — the rule cannot tell floating from frozen"
 else
     ok "treats ^1.0 as floating, not pinned"
@@ -420,7 +420,7 @@ fi
 D="$WORK/refmain"
 rm -rf "$D"; scaffold "$D"
 printf '      hydra-gates-ref: main\n' >> "$D/.github/workflows/code-quality.yml"
-if run "$D" | grep -q 'FAIL gates-ref-pinned:'; then
+if grep -q 'FAIL gates-ref-pinned:' < <(run "$D"); then
     no "hydra-gates-ref: main was reported as a pin"
 else
     ok "accepts an explicit hydra-gates-ref: main"
@@ -430,7 +430,7 @@ fi
 D="$WORK/commentedpin"
 rm -rf "$D"; scaffold "$D"
 printf '      # hydra-gates-ref: v1.3.0\n' >> "$D/.github/workflows/code-quality.yml"
-if run "$D" | grep -q 'FAIL gates-ref-pinned:'; then
+if grep -q 'FAIL gates-ref-pinned:' < <(run "$D"); then
     no "a commented-out hydra-gates-ref was reported as a live pin"
 else
     ok "ignores a commented-out hydra-gates-ref"
@@ -441,7 +441,7 @@ fi
 D="$WORK/commented"
 rm -rf "$D"; scaffold "$D"
 sed -i 's|</ruleset>|<!-- <rule ref="Generic.WhiteSpace.ScopeIndent"/> --></ruleset>|' "$D/phpcs.xml"
-if run "$D" | grep -q 'FAIL phpcs-declares-formatting-sniffs:'; then
+if grep -q 'FAIL phpcs-declares-formatting-sniffs:' < <(run "$D"); then
     no "a COMMENTED-OUT formatting sniff was reported as live"
 else
     ok "ignores a commented-out formatting sniff"
@@ -451,7 +451,7 @@ fi
 D="$WORK/devmaster"
 rm -rf "$D"; scaffold "$D"
 sed -i 's|"nextcloud/ocp": "\^34.0"|"nextcloud/ocp": "dev-master"|' "$D/composer.json"
-if run "$D" | grep -q 'FAIL ocp-below-declared-minimum:'; then
+if grep -q 'FAIL ocp-below-declared-minimum:' < <(run "$D"); then
     no "nextcloud/ocp:dev-master reported as below the declared minimum"
 else
     ok "treats nextcloud/ocp:dev-master as tracking the tip, not as stale"
@@ -480,8 +480,8 @@ $config = new PhpCsFixer\Config();
 return $config;
 PHP
 _out="$(run "$D")"
-if printf '%s' "$_out" | grep -q 'FAIL fixer-config-missing-autoloader:' \
-   && printf '%s' "$_out" | grep -q 'FAIL wrong-fixer-config:'; then
+if grep -q 'FAIL fixer-config-missing-autoloader:' < <(printf '%s' "$_out") \
+   && grep -q 'FAIL wrong-fixer-config:' < <(printf '%s' "$_out"); then
     ok "a TODO naming the autoloader and the shared Config satisfies neither rule"
 else
     no "a TODO naming the missing lines silenced the fixer rules" "$_out"
@@ -497,7 +497,7 @@ and instantiate Conduction\CodingStandard\Config. It no longer does.
 return new PhpCsFixer\Config();
 PHP
 _out="$(run "$D")"
-if printf '%s' "$_out" | grep -q 'FAIL fixer-config-missing-autoloader:'; then
+if grep -q 'FAIL fixer-config-missing-autoloader:' < <(printf '%s' "$_out"); then
     ok "a block comment describing what was REMOVED does not stand in for it"
 else
     no "a removal note satisfied the autoloader rule" "$_out"
@@ -519,7 +519,7 @@ $config->getFinder()->in(__DIR__ . '/lib');
 return $config;
 PHP
 _out="$(run "$D")"
-if printf '%s' "$_out" | grep -qE 'FAIL (fixer-config-missing-autoloader|wrong-fixer-config):'; then
+if grep -qE 'FAIL (fixer-config-missing-autoloader|wrong-fixer-config):' < <(printf '%s' "$_out"); then
     no "a real config below a block comment was reported as missing its lines" "$_out"
 else
     ok "a real require of a STRING path, below a block comment, still counts"

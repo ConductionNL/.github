@@ -185,7 +185,7 @@ fi
 # but a real body that never touches it: decidesk#45's unfinished stub.
 _out="$(_run_gate3 "lib/Service/PresenceService.php" "${_STUB_CLASS}" 2>/dev/null)"
 _n="$(printf '%s' "${_out}" | grep -c . || true)"
-if [ "${_n}" -eq 1 ] && printf '%s' "${_out}" | grep -q 'method=subscribeToPresence'; then
+if [ "${_n}" -eq 1 ] && grep -q 'method=subscribeToPresence' < <(printf '%s' "${_out}"); then
 	_ok "arm 2: a real method body that ignores \$userId is STILL reported"
 else
 	_bad "arm 2: expected exactly 1 finding for subscribeToPresence, got ${_n}:"

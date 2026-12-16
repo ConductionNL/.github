@@ -73,7 +73,7 @@ else
 fi
 # NAME the plants — a count alone would be satisfied by flagging everything.
 for _m in show update archive; do
-    if printf '%s' "${_planted_out}" | grep -q "method=${_m}\b"; then
+    if grep -q "method=${_m}\b" < <(printf '%s' "${_planted_out}"); then
         _ok "planted/ names method=${_m}"
     else
         _bad "planted/ never named method=${_m} — a bare count is not a finding"
@@ -81,7 +81,7 @@ for _m in show update archive; do
 done
 # ...and must NOT flag the one method that kept its guard, or the gate is just
 # reporting every #[NoAdminRequired] method it can see.
-if printf '%s' "${_planted_out}" | grep -q 'method=diff\b'; then
+if grep -q 'method=diff\b' < <(printf '%s' "${_planted_out}"); then
     _bad "planted/ flagged method=diff, which KEEPS its verb-object guard through loadAccessibleAgent() — the gate is flagging attributes, not missing guards"
 else
     _ok "planted/ leaves method=diff alone — the guarded transitive path is still recognised"

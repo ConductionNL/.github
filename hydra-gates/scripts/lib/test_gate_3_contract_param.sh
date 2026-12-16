@@ -202,7 +202,7 @@ _out="$(_run_gate3_multi \
 	"lib/Service/Transitions/GuardEvaluatorInterface.php=${_INTERFACE}" \
 	"lib/Service/Transitions/RequiredFieldGuard.php=${_GUARD_UNMARKED}" 2>/dev/null)"
 _n="$(printf '%s' "${_out}" | grep -c . || true)"
-if [ "${_n}" -eq 1 ] && printf '%s' "${_out}" | grep -q 'method=evaluate'; then
+if [ "${_n}" -eq 1 ] && grep -q 'method=evaluate' < <(printf '%s' "${_out}"); then
 	_ok "arm 2 CONTROL: contract WITHOUT the unused marker is STILL reported"
 else
 	_bad "arm 2 CONTROL: expected exactly 1 finding for evaluate, got ${_n}:"
@@ -215,7 +215,7 @@ fi
 _out="$(_run_gate3_multi \
 	"lib/Service/PermissionService.php=${_FREESTANDING_MARKED}" 2>/dev/null)"
 _n="$(printf '%s' "${_out}" | grep -c . || true)"
-if [ "${_n}" -eq 1 ] && printf '%s' "${_out}" | grep -q 'method=authorizeTransition'; then
+if [ "${_n}" -eq 1 ] && grep -q 'method=authorizeTransition' < <(printf '%s' "${_out}"); then
 	_ok "arm 3 CONTROL: the unused marker WITHOUT a contract is STILL reported"
 else
 	_bad "arm 3 CONTROL: expected exactly 1 finding for authorizeTransition, got ${_n}:"
@@ -228,7 +228,7 @@ fi
 _out="$(_run_gate3_multi \
 	"lib/Service/Transitions/RequiredFieldGuard.php=${_GUARD_MARKED}" 2>/dev/null)"
 _n="$(printf '%s' "${_out}" | grep -c . || true)"
-if [ "${_n}" -eq 1 ] && printf '%s' "${_out}" | grep -q 'method=evaluate'; then
+if [ "${_n}" -eq 1 ] && grep -q 'method=evaluate' < <(printf '%s' "${_out}"); then
 	_ok "arm 4 CONTROL: an UNRESOLVABLE supertype is not an exemption (fail-closed)"
 else
 	_bad "arm 4 CONTROL: expected exactly 1 finding for evaluate, got ${_n}:"
@@ -251,7 +251,7 @@ interface GuardEvaluatorInterface
 ')" \
 	"lib/Service/Transitions/RequiredFieldGuard.php=${_GUARD_MARKED}" 2>/dev/null)"
 _n="$(printf '%s' "${_out}" | grep -c . || true)"
-if [ "${_n}" -eq 1 ] && printf '%s' "${_out}" | grep -q 'method=evaluate'; then
+if [ "${_n}" -eq 1 ] && grep -q 'method=evaluate' < <(printf '%s' "${_out}"); then
 	_ok "arm 5 CONTROL: a supertype that does NOT declare the param is not an exemption"
 else
 	_bad "arm 5 CONTROL: expected exactly 1 finding for evaluate, got ${_n}:"

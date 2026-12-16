@@ -82,7 +82,7 @@ echo "== positive control: the legacy debt IS findable in this tree =="
 # measurement: 0 / 185 / 1466.)
 _pc="$(cd "${WORK}/inherited" && python3 "${CHECKER}" . --mode report 2>&1)"
 _pc_count="$(printf '%s\n' "${_pc}" | grep -oE '"uncovered_count": [0-9]+' | grep -oE '[0-9]+' | tail -1)"
-if printf '%s' "${_pc}" | grep -qF 'LegacyDebtController.php'; then
+if grep -qF 'LegacyDebtController.php' < <(printf '%s' "${_pc}"); then
     _ok "positive control: the checker NAMES lib/Controller/LegacyDebtController.php when it is not diff-scoped"
 else
     echo "FAIL — the positive control did not fire: check_spec_coverage.py named no"
@@ -173,12 +173,12 @@ gf_commit_paths "${WORK}/inherited-nobase" "docs: unrelated change" docs/CHANGEL
 
 _outf="$(gf_run_wrapper "${WORK}/inherited-nobase" "${WORK}/log-full" --full)"
 
-if printf '%s' "${_outf}" | grep -qF 'SCOPE-MODE: full'; then
+if grep -qF 'SCOPE-MODE: full' < <(printf '%s' "${_outf}"); then
     _ok "the run announces its file scope in one machine-readable line"
 else
     _bad "the run printed no 'SCOPE-MODE: full' line; the rest of this arm is unsafe to interpret because nothing states which scope produced it"
 fi
-if printf '%s' "${_outf}" | grep -qF 'Delta base: NONE'; then
+if grep -qF 'Delta base: NONE' < <(printf '%s' "${_outf}"); then
     _ok "the run states it resolved NO delta base"
 else
     _bad "the run did not state that it has no delta base — a delta gate's NOT APPLICABLE below would then be unattributable to any input"
@@ -209,7 +209,7 @@ case "${_vf}" in
         _ok "gate-16's --full reason does not blame a diff the run never computed"
         ;;
 esac
-if printf '%s' "${_vf}" | grep -qE 'NOT APPLICABLE (—|-) .{20,}'; then
+if grep -qE 'NOT APPLICABLE (—|-) .{20,}' < <(printf '%s' "${_vf}"); then
     _ok "gate-16's --full NOT APPLICABLE carries a stated reason"
 else
     _bad "gate-16's --full verdict is not a reason-bearing NOT APPLICABLE (a bare skip is unfalsifiable, and so is a PASS). Got: ${_vf:0:140}"
@@ -226,14 +226,14 @@ fi
 # NOT APPLICABLE must not be a FAIL in disguise. `_skip` turns an unrecognised
 # category into `FAIL — internal error`, which is how a category such as `scope`
 # would have reddened the whole fleet.
-if printf '%s' "${_outf}" | grep -E '^\[gate-16\]' | grep -qF 'internal error'; then
+if grep -qF 'internal error' < <(printf '%s' "${_outf}" | grep -E '^\[gate-16\]'); then
     _bad "gate-16's skip used a category outside na|structural|wiring — _skip turned it into an internal-error FAIL, which is a fleet-wide false RED"
 else
     _ok "gate-16's skip category is accepted by _skip (no internal-error FAIL)"
 fi
 
 # And it must be counted as not-applicable, not as a silent no-show.
-if printf '%s' "${_outf}" | grep -qE '^\[hydra-gates\] NOT APPLICABLE: .*\b16\b'; then
+if grep -qE '^\[hydra-gates\] NOT APPLICABLE: .*\b16\b' < <(printf '%s' "${_outf}"); then
     _ok "gate-16 is named in the NOT APPLICABLE block of the coverage summary"
 else
     _bad "gate-16 did not appear in the coverage summary's NOT APPLICABLE block — it is being counted as a gate that simply did not run, which --require-full-coverage would fail on"
@@ -262,7 +262,7 @@ echo "== arm 3b — FULL file scope WITH a delta base (the ADR-020 reversal) =="
 # default any more, because the default changed.
 _outfb="$(gf_run_wrapper "${WORK}/newwork" "${WORK}/log-full-base" --full)"
 
-if printf '%s' "${_outfb}" | grep -qE '^\[hydra-gates\] Delta base: [^N]'; then
+if grep -qE '^\[hydra-gates\] Delta base: [^N]' < <(printf '%s' "${_outfb}"); then
     _ok "the full-scope run resolved a delta base and named it"
 else
     _bad "the full-scope run resolved NO delta base though the fixture has refs/remotes/origin/development — arm 3b would then be measuring arm 3a again and proving nothing"
@@ -341,7 +341,7 @@ fi
 # public, in lib/Controller, non-accessor and untagged; if they were not, a
 # silent gate-16 in 4a would be silence about nothing.
 _pc4="$(cd "${WORK}/reformat" && python3 "${CHECKER}" . --mode report 2>&1)"
-if printf '%s' "${_pc4}" | grep -qF 'ReformattedController.php::totalRowWeights'; then
+if grep -qF 'ReformattedController.php::totalRowWeights' < <(printf '%s' "${_pc4}"); then
     _ok "pre-condition: the checker's own report mode names ReformattedController::totalRowWeights as untagged — it IS in scope and IS uncovered"
 else
     _bad "pre-condition: report mode does not name ReformattedController::totalRowWeights, so arms 4a/4b are not measuring an in-scope untagged method at all"
@@ -430,7 +430,7 @@ fi
 
 # PRE-CONDITION 2 — the methods must be findable subject matter.
 _pc5="$(cd "${WORK}/prettier" && python3 "${CHECKER}" . --mode report 2>&1)"
-if printf '%s' "${_pc5}" | grep -qF 'ReflowedView.vue::totalWeights'; then
+if grep -qF 'ReflowedView.vue::totalWeights' < <(printf '%s' "${_pc5}"); then
     _ok "pre-condition: report mode names ReflowedView::totalWeights as untagged — it IS in scope and IS uncovered"
 else
     _bad "pre-condition: report mode does not name ReflowedView::totalWeights, so arms 5a/5b are not measuring an in-scope untagged frontend method at all"
