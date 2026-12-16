@@ -163,6 +163,14 @@ jobs:
       - name: "Assert the trigger filter and the report census agree"
         run: python3 scripts/test-e2e-trigger-filter.py .github/workflows/quality.yml
 
+      # ADR-145 item 4: pull requests into main run PHP and frontend jobs by
+      # changed paths; every other shape and every error runs both.
+      - name: "Positive control — a broken stacks fail-safe must fail the suite"
+        run: python3 scripts/test-stacks-filter.py --positive-control .github/workflows/quality.yml
+
+      - name: "Assert the stacks filter answers per stack only for pull requests into main"
+        run: python3 scripts/test-stacks-filter.py .github/workflows/quality.yml
+
   consolidated-tool-legs:
     name: "A consolidated tool family cannot swallow a failure"
     runs-on: ubuntu-latest
