@@ -259,12 +259,12 @@ if [ "${APP_ID}" != "openconnector" ] && [ "${APP_ID}" != "integriq" ]; then
         [ -z "${_pf}" ] && continue
         _pf_code="$(_code_lines "${_pf}")"
         # (a) host mentioned only in prose → not a call site.
-        if ! printf '%s\n' "${_pf_code}" | grep -q "api\\.pdok\\.nl"; then
+        if ! grep -q "api\\.pdok\\.nl" < <(printf '%s\n' "${_pf_code}"); then
             _pdok_prose="${_pdok_prose}${_pf}"$'\n'
             continue
         fi
         # (b) own transport alongside the host → direct call.
-        if printf '%s\n' "${_pf_code}" | grep -qE "${_PDOK_DIRECT_TRANSPORT}"; then
+        if grep -qE "${_PDOK_DIRECT_TRANSPORT}" < <(printf '%s\n' "${_pf_code}"); then
             _pdok_direct="${_pdok_direct}${_pf}"$'\n'
             continue
         fi
@@ -272,7 +272,7 @@ if [ "${APP_ID}" != "openconnector" ] && [ "${APP_ID}" != "integriq" ]; then
         # BOTH provider ids: a leaf app repointed at `/apps/integriq/api/pdok`
         # after the rename is routing correctly, and matching only the old name
         # would read that as a direct call and flag it.
-        if printf '%s\n' "${_pf_code}" | grep -qiE 'openconnector|integriq'; then
+        if grep -qiE 'openconnector|integriq' < <(printf '%s\n' "${_pf_code}"); then
             _pdok_routed="${_pdok_routed}${_pf}"$'\n'
             continue
         fi
@@ -661,7 +661,7 @@ _filter_exceptions() {  # <rule-key> <file-list>
 # PRINTED, never silently dropped, and the question is asked of CODE lines, so
 # a docblock naming the mapper buys nothing.
 _or_audit_consumer() {  # <path> -> 0 when the file writes through OR's audit trail
-    _code_lines "$1" | grep -qE 'AuditTrailMapper|createAuditTrailEntry'
+    grep -qE 'AuditTrailMapper|createAuditTrailEntry' < <(_code_lines "$1")
 }
 
 if [ "${IS_OR}" -eq 0 ]; then
@@ -828,7 +828,7 @@ if [ "${IS_OR}" -eq 0 ]; then
                 _cap_matches=""
                 while IFS= read -r _cap_cand; do
                     [ -z "${_cap_cand}" ] && continue
-                    if _code_lines "${_cap_cand}" | grep -q -e "${_cap_pattern}"; then
+                    if grep -q -e "${_cap_pattern}" < <(_code_lines "${_cap_cand}"); then
                         _cap_matches="${_cap_matches}${_cap_cand}"$'\n'
                     fi
                 done <<< "${_cap_raw}"

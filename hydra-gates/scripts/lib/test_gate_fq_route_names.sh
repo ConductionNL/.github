@@ -74,7 +74,7 @@ _run() {
     _RRLOG="$(cat "${_logdir}/hydra-gate-route-reachability.log" 2>/dev/null || true)"
     _UNRES="$(cat "${_logdir}/hydra-gate-route-auth-unresolved.log" 2>/dev/null || true)"
     rm -rf "${_logdir}"
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_dir} ABORTED before the summary — verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -20 | sed 's/^/       /'
         return 1
@@ -99,12 +99,12 @@ _expect_gate() {
 }
 
 _expect_log() {   # <log-contents> <fixed-string> <description>
-    if printf '%s' "$1" | grep -qF "$2"; then _ok "$3"; else
+    if grep -qF "$2" < <(printf '%s' "$1"); then _ok "$3"; else
         _bad "$3 — no log line containing '$2'; log was: $(printf '%s' "$1" | tr '\n' '|')"
     fi
 }
 _expect_not_log() { # <log-contents> <fixed-string> <description>
-    if printf '%s' "$1" | grep -qF "$2"; then
+    if grep -qF "$2" < <(printf '%s' "$1"); then
         _bad "$3 — unexpected log line: $(printf '%s' "$1" | grep -F "$2" | head -1)"
     else _ok "$3"; fi
 }
@@ -132,7 +132,7 @@ if _run "${FIXTURES}/fq-bound"; then
     # The flattening is the root cause; assert it is gone by name. A resolver
     # that starts stripping backslashes again produces this token and nothing
     # else in this suite would necessarily notice.
-    if printf '%s' "${_OUT}${_RRLOG}${_UNRES}" | grep -qF 'OCAFixture'; then
+    if grep -qF 'OCAFixture' < <(printf '%s' "${_OUT}${_RRLOG}${_UNRES}"); then
         _bad "fq-bound: a FLATTENED route name (OCAFixture…) reappeared — read -r regressed"
     else
         _ok "fq-bound: no flattened route name anywhere in the run"

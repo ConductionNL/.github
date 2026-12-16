@@ -149,7 +149,7 @@ _run() {  # <fixture-dir> [runner args...]
     fi
     # An abort before the summary leaves per-gate PASS lines on stdout and
     # reads exactly like a clean run. Refuse to grade a run that did not finish.
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_dir} ABORTED before the summary — the verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -20 | sed 's/^/       /'
         return 1
@@ -241,7 +241,7 @@ _grade() {
     # A gate that reports NOT APPLICABLE over a fixture authored to trigger it
     # is the gate-61 defect. Name it as such rather than as a generic mismatch.
     if { [ "${_want}" = "FAIL" ] || [ "${_want}" = "WARNING" ]; } \
-        && printf '%s' "${_line}" | grep -q 'NOT APPLICABLE'; then
+        && grep -q 'NOT APPLICABLE' < <(printf '%s' "${_line}"); then
         _bad "[${_bundle}/${_arm}] gate-${_g} reported NOT APPLICABLE over a fixture built to TRIGGER it — this is the gate-61 shape (a gate with nothing in scope prints the same word as a gate that looked and found nothing). Line: ${_line}"
         return 1
     fi
@@ -257,7 +257,7 @@ _names() {
     local _g="$1" _log="$2" _subject="$3" _bundle="$4"
     # "-" means: the subject is stated on stdout rather than in a side log.
     if [ "${_log}" = "-" ]; then
-        if printf '%s' "${_OUT}" | grep -qF -- "${_subject}"; then
+        if grep -qF -- "${_subject}" < <(printf '%s' "${_OUT}"); then
             _ok "[${_bundle}/planted] gate-${_g} NAMES '${_subject}' on stdout"
         else
             _bad "[${_bundle}/planted] gate-${_g} failed but never NAMED '${_subject}' on stdout — a bare count is not a finding"

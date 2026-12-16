@@ -102,14 +102,30 @@ jobs:
             exit 1
           fi
 
-          LIB=$(npm view @conduction/nextcloud-vue version)
+          # Follow the NEWER schema of the `latest` and `dev` dist-tags. Fleet
+          # apps install the -dev line (integriq 2.312.0-dev.118, 15 Dec), whose
+          # schema (2.249.0) had `connectors` while `latest` (2.312.2) still
+          # shipped 2.219.0 without it, so following `latest` alone left gates
+          # 22/53 rejecting a key the installed library accepts, in every app.
+          LIB=""
+          BEST="0.0.0"
+          for TAG in latest dev; do
+            CAND=$(npm view "@conduction/nextcloud-vue@${TAG}" version 2>/dev/null || true)
+            [ -n "${CAND}" ] || continue
+            mkdir -p "cand-${TAG}"
+            ( cd "cand-${TAG}" && npm pack "@conduction/nextcloud-vue@${CAND}" >/dev/null && tar xzf ./*.tgz )
+            SV=$(node -p "try { require('./cand-${TAG}/package/src/schemas/app-manifest-v2.schema.json').version || '' } catch (e) { '' }")
+            [ -n "${SV}" ] || continue
+            echo "dist-tag ${TAG}: @conduction/nextcloud-vue ${CAND} ships schema ${SV}"
+            if [ "$(printf '%s\n%s\n' "${BEST}" "${SV}" | sort -V | tail -1)" = "${SV}" ] && [ "${SV}" != "${BEST}" ]; then
+              BEST="${SV}"; LIB="${CAND}"; rm -rf package; cp -r "cand-${TAG}/package" package
+            fi
+          done
           if [ -z "${LIB}" ]; then
             echo "::error::Could not resolve @conduction/nextcloud-vue from the registry. Refusing to compare against a blank: every comparison below would read 'already current'."
             exit 1
           fi
 
-          npm pack "@conduction/nextcloud-vue@${LIB}" >/dev/null
-          tar xzf "conduction-nextcloud-vue-${LIB}.tgz"
           PUBLISHED=package/src/schemas/app-manifest-v2.schema.json
           if [ ! -f "${PUBLISHED}" ]; then
             echo "::error::@conduction/nextcloud-vue ${LIB} does not ship src/schemas/app-manifest-v2.schema.json. The vendored copy has no source to follow any more, so this workflow is the thing that needs changing."

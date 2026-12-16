@@ -104,7 +104,7 @@ _run() {
     _PMNOTES="$(cat "${_logdir}/hydra-gate-public-monitoring-notes.log" 2>/dev/null || true)"
     # A run that aborts before its summary leaves the per-gate PASS lines on
     # stdout and reads exactly like a clean run.
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_dir} ABORTED before the summary — verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -20 | sed 's/^/       /'
         return 1
@@ -125,8 +125,8 @@ _expect_gate() {  # <n> <verdict-substring> <description>
     esac
 }
 
-_expect_log()     { if printf '%s' "$1" | grep -qE "$2"; then _ok "$3"; else _bad "$3 — no log line matching /$2/. Log was: $(printf '%s' "$1" | tr '\n' '|')"; fi; }
-_expect_not_log() { if printf '%s' "$1" | grep -qE "$2"; then _bad "$3 — unexpected: $(printf '%s' "$1" | grep -E "$2" | head -1)"; else _ok "$3"; fi; }
+_expect_log()     { if grep -qE "$2" < <(printf '%s' "$1"); then _ok "$3"; else _bad "$3 — no log line matching /$2/. Log was: $(printf '%s' "$1" | tr '\n' '|')"; fi; }
+_expect_not_log() { if grep -qE "$2" < <(printf '%s' "$1"); then _bad "$3 — unexpected: $(printf '%s' "$1" | grep -E "$2" | head -1)"; else _ok "$3"; fi; }
 _expect_lines()   { local _n; _n=$(printf '%s' "$1" | grep -c . ); if [ "${_n}" -eq "$2" ]; then _ok "$3"; else _bad "$3 — expected $2 line(s), got ${_n}: $(printf '%s' "$1" | tr '\n' '|')"; fi; }
 
 echo "== gate-5 / gate-14 / gate-30 route + registration detection =="

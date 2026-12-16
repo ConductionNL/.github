@@ -137,7 +137,7 @@ expect_rc "$?" 1 "unresolvable base fails closed"
 # WIRING: the terminal summary line the runner greps for must be printed, or
 # the runner cannot tell a clean run from a crashed one.
 out="$(python3 "${CHECKER}" "${TMP}/a" --base HEAD~1 2>&1 || true)"
-if printf '%s' "${out}" | grep -qE '^checked [0-9]+ contract '; then
+if grep -qE '^checked [0-9]+ contract ' < <(printf '%s' "${out}"); then
     ok "prints the terminal summary the runner asserts on"
 else
     no "prints the terminal summary the runner asserts on" "got: ${out}"
