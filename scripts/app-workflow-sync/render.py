@@ -29,7 +29,7 @@ TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
 CALLERS = ('ci.yml', 'release.yml', 'mirror.yml')
 CHECKS_KEYS = {
     'php-version', 'codeql-languages', 'l10n', 'spec-validation', 'extra-checks',
-    'scorecard', 'docs-cname', 'docs-hosts', 'docs-worker-name',
+    'scorecard', 'docs-cname', 'docs-hosts', 'docs-worker-name', 'issue-triage',
 }
 
 

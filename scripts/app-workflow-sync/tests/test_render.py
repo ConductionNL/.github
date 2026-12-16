@@ -85,6 +85,11 @@ class RenderTest(unittest.TestCase):
         self.assertIs(w['spec-validation'], True)
         self.assertEqual(w['extra-checks'], '["check:manifest", "check:registers"]')
 
+    def test_issue_events_run_no_quality_and_cancel_nothing(self):
+        self.assertEqual(self.ci[True]['issues']['types'], ['opened', 'labeled'])
+        self.assertEqual(self.ci['jobs']['quality']['if'], "github.event_name != 'issues'")
+        self.assertIn("github.event_name != 'issues'", self.ci['concurrency']['cancel-in-progress'])
+
     def test_checks_get_only_the_docs_secrets(self):
         # Never `secrets: inherit`: that would hand the signing and appstore keys to every leg.
         self.assertEqual(sorted(self.ci['jobs']['checks']['secrets']), ['CF_ACCOUNT_ID', 'CF_API_TOKEN'])

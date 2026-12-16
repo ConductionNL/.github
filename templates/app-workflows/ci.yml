@@ -11,10 +11,13 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '@@CRON@@'
+  # Event-only leg routed by the orchestrator (issue triage); it checks out no code.
+  issues:
+    types: [opened, labeled]
 
 concurrency:
-  group: ci-${{ github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: ci-${{ github.event.issue.number && format('issue-{0}', github.event.issue.number) || github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'issues' }}
 
 permissions:
   contents: read
@@ -22,6 +25,7 @@ permissions:
 jobs:
   # Job id `quality` is load-bearing: the rulesets require `quality / ...`.
   quality:
+    if: github.event_name != 'issues'
     permissions:
       contents: write
       actions: write
@@ -47,6 +51,7 @@ jobs:
       packages: write
       security-events: write
       id-token: write
+      issues: write
       actions: read
     uses: ConductionNL/.github/.github/workflows/ci.yml@@@PIN@@
     with:
