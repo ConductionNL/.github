@@ -17,7 +17,7 @@ on:
         description: "PHP used by the merge-hygiene syntax check"
         required: false
         type: string
-        default: "8.3"
+        default: "8.4"
       codeql-languages:
         description: 'JSON array of CodeQL languages, e.g. ["javascript-typescript","actions"]; [] switches CodeQL off'
         required: false

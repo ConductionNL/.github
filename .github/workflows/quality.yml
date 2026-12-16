@@ -11,12 +11,12 @@ on:
         description: "Primary PHP version for linting"
         required: false
         type: string
-        default: "8.3"
+        default: "8.4"
       php-test-versions:
         description: "JSON array of PHP versions for PHPUnit matrix"
         required: false
         type: string
-        default: '["8.3", "8.4"]'
+        default: '["8.4"]'
       nextcloud-test-refs:
         # ── AN OVERRIDE NOW, NOT THE SOURCE OF TRUTH ──────────────────────
         #
