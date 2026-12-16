@@ -120,7 +120,7 @@ _run() {
     _OUT="$(HYDRA_GATE_LOG_DIR="${_logdir}" bash "${RUNNER}" "${APP}" 2>&1 || true)"
     # A run that aborts before its summary leaves the per-gate PASS lines on
     # stdout and reads exactly like a clean run (.github#374).
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "the run ABORTED before its summary — the verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -20 | sed 's/^/       /'
         return 1
@@ -329,7 +329,7 @@ _scaffold
 _PKG_NOMASK="${WORK}/pkg-nomask"
 rm -rf "${_PKG_NOMASK}"
 mkdir -p "${_PKG_NOMASK}"
-cp -r "${PKG_ROOT}/scripts" "${_PKG_NOMASK}/scripts"
+cp -R "${PKG_ROOT}/scripts" "${_PKG_NOMASK}/scripts"
 rm -f "${_PKG_NOMASK}/scripts/lib/source_scope.py"
 _logdir="$(mktemp -d "${WORK}/logs.XXXXXXXX")"
 _OUT="$(HYDRA_GATE_LOG_DIR="${_logdir}" bash "${_PKG_NOMASK}/scripts/run-hydra-gates.sh" "${APP}" 2>&1 || true)"

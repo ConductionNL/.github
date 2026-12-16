@@ -53,7 +53,7 @@ Every app calls one shared workflow, `quality.yml` in [ConductionNL/.github](htt
 | Pull request ready for review | Full | Everything the app enables, including PHPUnit, Newman, Playwright and the Hydra gates. |
 | Push to an integration branch | Full | The same, with the complete PHP and Nextcloud matrix. |
 
-Two options make a ready pull request cheaper, and apps may switch them on. Path filtering skips PHPUnit and Playwright when the diff touches no code. Matrix reduction runs PHPUnit on one PHP version and the newest Nextcloud only, for pull requests into the app's development branch (`development` unless the app lists another in `reduce-pr-base-branches`). Both apply to pull requests, never to the push after the merge.
+Path filtering makes a ready pull request cheaper, and apps may switch it on: it skips PHPUnit and Playwright when the diff touches no code. The PHPUnit matrix is small on main by default ([ADR-142](../../openspec/architecture/adr-142-ci-matrix-small-on-main-full-towards-release.md)): a pull request into main and a push on main run the newest PHP version against the newest declared Nextcloud only. Pull requests and pushes towards beta and stable*, dispatch and the weekly schedule run the full matrix. An app opts out with `full-phpunit-matrix`.
 
 The Hydra gates judge only the lines the pull request changed (ADR-020).
 

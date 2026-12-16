@@ -109,7 +109,7 @@ if [ "$UP_RC" -ne 0 ]; then
   # have no access". On 2026-08-27 that single expired token stopped the entire
   # stack from starting; `docker logout ghcr.io` was the whole fix. Retry once
   # anonymously before believing the denial.
-  if printf '%s' "$UP_OUT" | grep -qE 'ghcr\.io.*denied'; then
+  if grep -qE 'ghcr\.io.*denied' < <(printf '%s' "$UP_OUT"); then
     echo "  ghcr.io denied a pull -- logging out (credentials may be stale) and retrying once"
     docker logout ghcr.io >/dev/null 2>&1 || true
     UP_OUT="$(compose_up)"; UP_RC=$?
@@ -260,7 +260,7 @@ echo "==> Clearing maintenance mode"
 occ maintenance:mode --off >/dev/null 2>&1 || true
 
 echo "==> Reconciling pending app upgrades (only if needed)"
-if occ status 2>/dev/null | grep -q 'needsDbUpgrade: true'; then
+if grep -q 'needsDbUpgrade: true' < <(occ status 2>/dev/null); then
   echo "  needsDbUpgrade=true → running occ upgrade"
   occ upgrade --no-interaction 2>&1 | grep -iE 'updated|successful|maintenance mode' | sed 's/^/    /'
   occ maintenance:mode --off >/dev/null 2>&1 || true
@@ -279,7 +279,7 @@ FIX_IMAGE="$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/nul
 heal_ownership() {
   local target="$1"
   [ -e "$target" ] || return 0
-  find "$target" ! -user "$HOST_UID" -print -quit 2>/dev/null | grep -q . || return 0
+  grep -q . < <(find "$target" ! -user "$HOST_UID" -print -quit 2>/dev/null) || return 0
   echo "    healing root-owned files under ${target##*/}"
   docker run --rm -v "$target":/x "$FIX_IMAGE" chown -R "$HOST_UID:$HOST_GID" /x >/dev/null 2>&1
 }
@@ -348,7 +348,7 @@ echo "==> Re-reconciling upgrades (enabling an app can register a migration)"
 # that gets enabled here can register its own pending migration, so the script
 # used to sign off with `needsDbUpgrade: true` -- an instance that occ considers
 # mid-upgrade and that serves a 503 the moment anything trips maintenance mode.
-if occ status 2>/dev/null | grep -q 'needsDbUpgrade: true'; then
+if grep -q 'needsDbUpgrade: true' < <(occ status 2>/dev/null); then
   echo "  needsDbUpgrade=true → running occ upgrade"
   occ upgrade --no-interaction 2>&1 | grep -iE 'updated|successful|maintenance mode' | sed 's/^/    /'
   occ maintenance:mode --off >/dev/null 2>&1 || true
