@@ -670,8 +670,22 @@ def check_page(path, page, page_ids, findings):
         # a band entry naming no declared widget renders nothing.
         band = _band_widget_ids(cfg)
         band_count = Counter(band)
+        # THE HEADER IS A PLACEMENT TOO. `config.headerWidget` names one page
+        # widget that CnDetailPage renders inside the header, under the title,
+        # and the schema says "the widget leaves the body grid" — so it is
+        # correctly absent from `layout` (learniq's CourseParticipantDetail
+        # stages bars, reported as "maps to 0 layout cell(s)" while rendered).
+        header = cfg.get("headerWidget") if isinstance(cfg.get("headerWidget"), str) else ""
         for wid in sorted(set(widget_ids)):
             n = lc.get(wid, 0)
+            if header and wid == header:
+                if n:
+                    findings.append(
+                        f"{path}: page '{pid}' — widget '{wid}' is "
+                        f"config.headerWidget AND has {n} layout cell(s), so "
+                        f"it renders twice (ADR-062 rule 8)"
+                    )
+                continue
             if wid in band_count:
                 if n:
                     findings.append(
@@ -743,6 +757,12 @@ def check_page(path, page, page_ids, findings):
                     f"'{sid}' with no matching config.widgets[].id, so the "
                     f"card is never rendered"
                 )
+        if header and wc.get(header, 0) == 0:
+            findings.append(
+                f"{path}: page '{pid}' — config.headerWidget names widget "
+                f"'{header}' with no matching config.widgets[].id, so it is "
+                f"never rendered"
+            )
         for bid in sorted(set(band)):
             if wc.get(bid, 0) == 0:
                 findings.append(
