@@ -3950,7 +3950,7 @@ jobs:
       # expand deletes its job instead of turning it red.
       #
       # LIGHT LANE (ADR-143). When the `route` job says full=false (a pull
-      # request that is ready for review, whatever its base), the matrix is
+      # request into main that is ready for review), the matrix is
       # ONE cell: the newest PHP against the newest declared Nextcloud, on the
       # single `database` input, with no install-only database legs. The full
       # breadth runs on the push to main, on release and on the schedule.
