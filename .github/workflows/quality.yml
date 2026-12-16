@@ -5465,7 +5465,7 @@ jobs:
           GROUP: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}"
           GROUP_PHP: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.php-versions)) }}
           GROUP_NEXTCLOUD: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.nextcloud-refs)) }}
-          GROUP_DATABASE: ${{ needs.nextcloud-matrix.outputs.databases || toJSON(join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
+          GROUP_DATABASE: ${{ toJSON(needs.nextcloud-matrix.outputs.databases && fromJSON(needs.nextcloud-matrix.outputs.databases) || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)))) }}
           SHARD: ${{ inputs.phpunit-shards > 1 && matrix.shard || '' }}
           SHARDS: ${{ inputs.phpunit-shards > 1 && inputs.phpunit-shards || '' }}
           TOTAL: ${{ strategy.job-total }}
