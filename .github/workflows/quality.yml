@@ -849,6 +849,22 @@ jobs:
   #                  (see its draft gate), so a quick-lane verdict can never
   #                  be the one a PR merges on.
   #
+  #   full   false = LIGHT LANE (Ruben, 16 Dec 2026: "PRs light, main full";
+  #                  ADR-143). A pull request that is ready for review runs
+  #                  the fast checks: linters, static analysis, unit tests,
+  #                  hydra gates, l10n and frontend checks, and PHPUnit on ONE
+  #                  cell (newest php-test-versions entry x newest declared
+  #                  Nextcloud x the single `database` input, no install-only
+  #                  database legs). Newman, Playwright, journeydoc capture
+  #                  and Hydra Gates (axe) do not run. Pushes on main, master,
+  #                  beta, development, stable* and tags, release, schedule
+  #                  and workflow_dispatch run the FULL lane as before. A pull
+  #                  request carrying the label `ci:full` runs the full lane
+  #                  too, and so does a workflow_dispatch of the caller on the
+  #                  pull request's branch: the two ways to ask for the full
+  #                  matrix on a pull request by hand. A draft is quick, which
+  #                  is lighter still, so `full` is false there as well.
+  #
   # The draft state is read LIVE from the API, not from the event payload. A
   # re-run replays the original payload, so a PR marked ready for review
   # would otherwise re-run as a draft forever. Reading it live means "Re-run
@@ -866,6 +882,7 @@ jobs:
     outputs:
       run: ${{ steps.lane.outputs.run }}
       heavy: ${{ steps.lane.outputs.heavy }}
+      full: ${{ steps.lane.outputs.full }}
       reason: ${{ steps.lane.outputs.reason }}
     steps:
       - name: Decide which lane this event runs
@@ -876,13 +893,17 @@ jobs:
           REF: ${{ github.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           set -uo pipefail
 
+          # $1 run, $2 heavy, $3 reason, $4 lane name, $5 full (defaults to
+          # $2: the none and quick lanes are not full, the full lane is).
           lane() {
             {
               echo "run=$1"
               echo "heavy=$2"
+              echo "full=${5:-$2}"
               echo "reason=$3"
             } >> "$GITHUB_OUTPUT"
             {
@@ -898,7 +919,7 @@ jobs:
           case "$EVENT" in
             push)
               case "$REF" in
-                refs/heads/main|refs/heads/master|refs/heads/beta|refs/heads/development|refs/tags/*)
+                refs/heads/main|refs/heads/master|refs/heads/beta|refs/heads/development|refs/heads/stable*|refs/tags/*)
                   lane true true "a push to \`${REF#refs/*/}\` is a merge landing on an integration branch." full
                   ;;
                 *)
@@ -906,16 +927,25 @@ jobs:
                   ;;
               esac
               ;;
-            pull_request)
-              LIVE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .draft 2>/dev/null || true)"
+            pull_request|pull_request_target)
+              # One live read: "<draft> <has ci:full>", e.g. "false true".
+              PR_STATE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '"\(.draft) \([.labels[].name] | index("ci:full") != null)"' 2>/dev/null || true)"
+              LIVE="${PR_STATE%% *}"
+              FULL_LABEL="${PR_STATE##* }"
               if [ -z "$LIVE" ]; then
                 echo "::warning::Could not read the live draft state of #${PR_NUMBER}; using the event payload (draft=${PR_DRAFT:-unknown})."
                 LIVE="$PR_DRAFT"
               fi
-              if [ "$LIVE" = "true" ]; then
-                lane true false "#${PR_NUMBER} is a draft, so it runs the quick checks only. Mark it ready for review, then push or re-run all jobs for the full verdict." quick
+              if [ -z "$FULL_LABEL" ]; then
+                FULL_LABEL="$PR_FULL_LABEL"
               fi
-              lane true true "#${PR_NUMBER} is ready for review." full
+              if [ "$LIVE" = "true" ]; then
+                lane true false "#${PR_NUMBER} is a draft, so it runs the quick checks only. Mark it ready for review, then push or re-run all jobs for the light verdict." quick
+              fi
+              if [ "$FULL_LABEL" = "true" ]; then
+                lane true true "#${PR_NUMBER} carries the label ci:full, so it runs the full matrix like a push on main." full true
+              fi
+              lane true true "#${PR_NUMBER} is ready for review. Pull requests run the fast checks and PHPUnit on one cell; the full matrix (PHPUnit x Nextcloud x database, Newman, Playwright, journeydoc) runs on the push to main, on release and nightly. Add the label ci:full, or dispatch the workflow on this branch, for the full matrix now." light false
               ;;
             *)
               lane true true "event '${EVENT}' is neither a push nor a pull request, so it runs in full." full
@@ -3438,7 +3468,15 @@ jobs:
       branches: ${{ steps.resolve.outputs.branches }}
       single-server: ${{ steps.resolve.outputs.single-server }}
       source: ${{ steps.resolve.outputs.source }}
-      database-extra-legs: ${{ steps.database-legs.outputs.extra-legs }}
+      # Install-only database legs. The `phpunit-matrix` step passes the
+      # `database-legs` result through, or "[]" on the light lane (ADR-143);
+      # the `|| ` keeps the legs when that step wrote nothing.
+      database-extra-legs: ${{ steps.phpunit-matrix.outputs.extra-legs || steps.database-legs.outputs.extra-legs }}
+      # The PHPUnit database dimension as a JSON array (ADR-143): the single
+      # `database` input on the light lane, otherwise database-test-matrix (or
+      # the `database` input when that is empty). Consumers fall back to their
+      # own expression when this is empty.
+      databases: ${{ steps.phpunit-matrix.outputs.databases }}
       # The PHPUnit matrix, sized by the step `phpunit-matrix` (ADR-142).
       php-versions: ${{ steps.phpunit-matrix.outputs.php-versions }}
       nextcloud-refs: ${{ steps.phpunit-matrix.outputs.nextcloud-refs }}
@@ -3885,6 +3923,12 @@ jobs:
       #
       # WRITTEN BEFORE ANY NON-ZERO EXIT, like `resolve`: a matrix that cannot
       # expand deletes its job instead of turning it red.
+      #
+      # LIGHT LANE (ADR-143). When the `route` job says full=false (a pull
+      # request that is ready for review, whatever its base), the matrix is
+      # ONE cell: the newest PHP against the newest declared Nextcloud, on the
+      # single `database` input, with no install-only database legs. The full
+      # breadth runs on the push to main, on release and on the schedule.
       - name: Size the PHPUnit matrix
         id: phpunit-matrix
         if: ${{ !cancelled() }}
@@ -3896,6 +3940,10 @@ jobs:
           SINGLE: ${{ steps.resolve.outputs.single-server }}
           FULL_MATRIX: ${{ inputs.full-phpunit-matrix }}
           REDUCE_BASES: ${{ inputs.reduce-pr-base-branches }}
+          ROUTE_FULL: ${{ needs.route.outputs.full }}
+          DATABASE: ${{ inputs.database }}
+          DATABASE_TEST_MATRIX: ${{ inputs.database-test-matrix }}
+          EXTRA_LEGS: ${{ steps.database-legs.outputs.extra-legs }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           REF: ${{ github.ref }}
@@ -3933,7 +3981,21 @@ jobs:
           ref = os.environ.get("REF", "")
           branch = ref[len("refs/heads/"):].lower() if ref.startswith("refs/heads/") else ""
           towards_mainline = (event == "pull_request" and base in bases) or (event == "push" and branch in bases)
-          reduced = towards_mainline and os.environ.get("FULL_MATRIX", "false") != "true"
+          # Only a declared "false" is the light lane; an empty output (route
+          # skipped or failed) keeps today's sizing, like every other consumer.
+          light = os.environ.get("ROUTE_FULL", "") == "false"
+          reduced = light or (towards_mainline and os.environ.get("FULL_MATRIX", "false") != "true")
+
+          try:
+              test_dbs = json.loads(os.environ.get("DATABASE_TEST_MATRIX") or "[]")
+          except ValueError:
+              test_dbs = []
+          if not isinstance(test_dbs, list):
+              test_dbs = []
+          test_dbs = [str(d) for d in test_dbs if str(d)]
+          single_db = os.environ.get("DATABASE", "")
+          databases = [single_db] if (light or not test_dbs) else test_dbs
+          extra_legs = "[]" if light else (os.environ.get("EXTRA_LEGS") or "[]")
 
           newest = max(versions, key=version_key)
           php_versions = [newest] if reduced else versions
@@ -3945,7 +4007,12 @@ jobs:
           print(f"php-versions   = {json.dumps(php_versions)}")
           print(f"nextcloud-refs = {json.dumps(nextcloud_refs)}")
           print(f"coverage-php   = {coverage_php}")
+          print(f"light lane     = {str(light).lower()}")
+          print(f"databases      = {json.dumps(databases)}")
+          print(f"install legs   = {extra_legs}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"databases={json.dumps(databases)}\n")
+              fh.write(f"extra-legs={extra_legs}\n")
               fh.write(f"reduced={str(reduced).lower()}\n")
               fh.write(f"php-versions={json.dumps(php_versions)}\n")
               fh.write(f"nextcloud-refs={json.dumps(nextcloud_refs)}\n")
@@ -4270,7 +4337,10 @@ jobs:
         # and an empty vector does not skip a job — it DELETES it from the run,
         # with no row, no annotation and no trace. Measured on this repo's
         # self-test for frontend-checks: 19 jobs instead of 21.
-        database: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)) }}
+        # The nextcloud-matrix job sizes it (ADR-143: the single `database`
+        # on the light lane); an empty output falls back to the expression
+        # this line carried before.
+        database: ${{ needs.nextcloud-matrix.outputs.databases && fromJSON(needs.nextcloud-matrix.outputs.databases) || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
         # One install-only leg per database-install-matrix entry, built by the
         # nextcloud-matrix job (INSTALL ONLY, at the top of this job). Each
         # leg's php-version and nextcloud-ref are the reduced PR pair, so these
@@ -5382,7 +5452,7 @@ jobs:
           GROUP: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}"
           GROUP_PHP: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.php-versions)) }}
           GROUP_NEXTCLOUD: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.nextcloud-refs)) }}
-          GROUP_DATABASE: ${{ toJSON(join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
+          GROUP_DATABASE: ${{ needs.nextcloud-matrix.outputs.databases || toJSON(join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
           SHARD: ${{ inputs.phpunit-shards > 1 && matrix.shard || '' }}
           SHARDS: ${{ inputs.phpunit-shards > 1 && inputs.phpunit-shards || '' }}
           TOTAL: ${{ strategy.job-total }}
@@ -5623,7 +5693,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           KEEP_COVERAGE: ${{ inputs.enable-coverage-guard && (github.event_name != 'push' || needs.phpunit.result == 'success') }}
           # The phpunit matrix's own `database` and `php-version` expressions.
-          EXPECTED_DATABASES: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && toJSON(fromJSON(inputs.database-test-matrix)) || toJSON(fromJSON(format('["{0}"]', inputs.database))) }}
+          EXPECTED_DATABASES: ${{ needs.nextcloud-matrix.outputs.databases || (join(fromJSON(inputs.database-test-matrix), ',') != '' && toJSON(fromJSON(inputs.database-test-matrix)) || toJSON(fromJSON(format('["{0}"]', inputs.database)))) }}
           COVERAGE_LEG: ${{ contains(fromJSON(needs.nextcloud-matrix.outputs.php-versions), needs.nextcloud-matrix.outputs.coverage-php) }}
         run: |
           set -euo pipefail
@@ -5850,7 +5920,7 @@ jobs:
     # reads no result from it) and only delayed the start; security resolves in
     # seconds, so keeping it costs no measurable time. No step here reads
     # `needs.*`.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && needs.route.outputs.full != 'false' && inputs.enable-newman }}
     runs-on: ubuntu-latest
     name: "Integration Tests (Newman)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
@@ -6649,7 +6719,7 @@ jobs:
     # `!= 'false'` for the same reason as `code` above: a `changes` job that
     # fails, is cancelled or is deleted publishes the EMPTY STRING, and the
     # suite must run rather than vanish.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && needs.route.outputs.full != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     # The name carries a matrix expression on purpose. A matrix job whose name
     # does not mention `matrix` gets its values appended by GitHub, and the
@@ -8988,7 +9058,7 @@ jobs:
     # result from it) and security resolves in seconds, so it costs no
     # measurable time. Unlike php-quality on the phpunit/newman/playwright jobs,
     # there was nothing here worth removing.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && needs.route.outputs.full != 'false' && inputs.enable-journeydoc-capture }}
     runs-on: ubuntu-latest
     name: "Journeydoc Capture (screenshots)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
@@ -10606,7 +10676,7 @@ jobs:
     # Do not "simplify" this to a bare `inputs.enable-axe`: that restores the
     # implicit `success()` and deletes the job with no red, no skip and no
     # trace whenever Playwright does not succeed.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && inputs.enable-axe }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && needs.route.outputs.full != 'false' && inputs.enable-hydra-gates && inputs.enable-axe }}
     runs-on: ubuntu-latest
     name: "Hydra Gates (axe)"
     # `changes` is here for its `e2e` output ONLY — the producer probe below
