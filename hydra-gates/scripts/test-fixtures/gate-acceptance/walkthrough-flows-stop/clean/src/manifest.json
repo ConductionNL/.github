@@ -176,6 +176,23 @@
 						}
 					}
 				]
+			},
+			{
+				"id": "wfsfx:admin",
+				"title": "Admin",
+				"trigger": "manual",
+				"x-flows-stop": "not-applicable",
+				"x-flows-stop-reason": "Runs on the admin settings page, where the app navigation does not exist.",
+				"steps": [
+					{
+						"id": "admin-intro",
+						"target": {
+							"kind": "center"
+						},
+						"title": "Admin",
+						"body": "Admin settings"
+					}
+				]
 			}
 		]
 	}
