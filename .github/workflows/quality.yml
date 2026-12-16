@@ -1045,6 +1045,11 @@ jobs:
       # job" — a promise nothing checked.
       e2e: ${{ steps.e2e-trigger.outputs.e2e }}
       e2e_reason: ${{ steps.e2e-trigger.outputs.e2e_reason }}
+      # Which stacks a pull request into main changed (ADR-145 item 4). Read
+      # with `!= 'false'` like every output here: empty means run.
+      php: ${{ steps.stacks.outputs.php }}
+      frontend: ${{ steps.stacks.outputs.frontend }}
+      stacks_reason: ${{ steps.stacks.outputs.reason }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1054,6 +1059,58 @@ jobs:
           # here would make every diff unreadable, which fails safe (runs
           # everything) but would make the whole filter inert and silent.
           fetch-depth: 0
+
+      # ── Which stacks does a pull request into main change? (ADR-145) ────
+      #
+      # Pull requests into main run the PHP jobs only when PHP, composer,
+      # appinfo or lib files changed, and the frontend jobs only when src,
+      # package files, js/css or bundler/linter config changed. Pushes, release
+      # lines, dispatch and schedule always run both. FAIL-SAFE: only a
+      # readable diff of a pull request into main can answer `false`; every
+      # other shape, and every error, answers `true`. A change to workflows or
+      # to this repository's CI configuration runs both.
+      - name: Which stacks did this pull request change?
+        id: stacks
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          both() {
+            {
+              echo "php=true"
+              echo "frontend=true"
+              echo "reason=$1"
+            } >> "$GITHUB_OUTPUT"
+            echo "::notice::PHP and frontend jobs run — $1"
+            exit 0
+          }
+          [ "$EVENT" = "pull_request" ] || both "event '${EVENT}' is not a pull request; it runs every job."
+          [ "$BASE_REF" = "main" ] || both "this pull request targets \`${BASE_REF}\`; only pull requests into main run jobs by changed paths."
+          [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] || both "the event carried no base or head SHA."
+          FILES="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null)" || both "git diff over the pull request failed."
+          [ -n "$FILES" ] || both "the diff listed no files."
+          if printf '%s\n' "$FILES" | grep -qE '^\.github/|^\.gitlab-ci|^Makefile$|^docker'; then
+            both "the diff touches CI or build configuration."
+          fi
+          PHP=false
+          FE=false
+          printf '%s\n' "$FILES" | grep -qE '\.php$|^composer\.(json|lock)$|^appinfo/|^lib/|^templates/|^(psalm|phpcs|phpmd|phpunit[^/]*)\.xml(\.dist)?$|^phpstan[^/]*\.neon(\.dist)?$|^\.php-cs-fixer' && PHP=true
+          printf '%s\n' "$FILES" | grep -qE '\.(vue|js|mjs|cjs|ts|tsx|css|scss)$|^src/|^js/|^css/|^l10n/|^package(-lock)?\.json$|^(webpack|vite|vitest|jest|babel|tsconfig|eslint|stylelint|postcss)[^/]*|^\.(eslintrc|stylelintrc|prettierrc|browserslistrc|nvmrc)' && FE=true
+          {
+            echo "php=$PHP"
+            echo "frontend=$FE"
+            echo "reason=pull request into main: PHP files changed=$PHP, frontend files changed=$FE (ADR-145)."
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Stacks (ADR-145)"
+            echo ""
+            echo "- PHP jobs: **$([ "$PHP" = true ] && echo RUN || echo 'SKIPPED (no PHP change)')**"
+            echo "- Frontend jobs: **$([ "$FE" = true ] && echo RUN || echo 'SKIPPED (no frontend change)')**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::PHP jobs run: $PHP; frontend jobs run: $FE"
 
       - name: Decide whether the heavy tier has anything to say about this diff
         id: decide
@@ -1300,8 +1357,8 @@ jobs:
 
   # ── Group 1: PHP Quality ────────────────────────
   php-quality:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && needs.changes.outputs.php != 'false' }}
     runs-on: ubuntu-latest
     name: "PHP Quality (${{ matrix.tool }})"
     # Observed across 1497 executions fleet-wide: median 0.5 min, p95 1.5 min,
@@ -1650,8 +1707,8 @@ jobs:
   # `check-code-blocking` input flips it to a hard failure per app when that app
   # is ready.
   app-check-code:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-check-code }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-check-code && needs.changes.outputs.php != 'false' }}
     runs-on: ubuntu-latest
     name: "Nextcloud API check (app:check-code)"
     timeout-minutes: 20
@@ -1944,8 +2001,8 @@ jobs:
 
   # ── Group 2: Vue Quality ────────────────────────
   vue-quality:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     name: "Vue Quality (${{ matrix.tool }})"
     # Observed across 494 executions: median 0.6 min, p95 1.2 min, max 2.1 min
@@ -2113,8 +2170,8 @@ jobs:
   # that gets switched off. Those are reported as inconclusive and never fail,
   # even when blocking is on.
   lockfile-sync:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     name: "Lockfile Sync"
     # Seconds in the normal case. 10 min is a hang-breaker, not a budget.
@@ -2290,8 +2347,8 @@ jobs:
   # spelling of empty now yields a visible skip, and malformed JSON fails the
   # run loudly in the `if:` instead of silently voiding the job.
   frontend-checks:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && join(fromJSON(inputs.frontend-checks), ',') != '' }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && join(fromJSON(inputs.frontend-checks), ',') != '' && needs.changes.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     name: "Frontend Check (${{ matrix.script }})"
     # Observed across 102 executions: median 0.6 min, p95 1.4 min, max 2.1 min
@@ -2387,8 +2444,8 @@ jobs:
   # full fallback, never a replacement, so a bad hand-off costs time, not a
   # verdict.
   frontend-build:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     name: "Frontend Build"
     # UNMEASURED as a standalone job — it has never existed. The best proxy is
@@ -2574,8 +2631,8 @@ jobs:
   # exits 0 with no output when it finds no matching config, which is how
   # doriath's "passing" unit gate was running nothing at all.
   frontend-tests:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     name: "Frontend Tests (unit)"
     # Observed across 232 executions: median 0.6 min, p95 1.5 min, max 2.0 min
