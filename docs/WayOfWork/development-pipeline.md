@@ -50,13 +50,13 @@ Every app calls one shared workflow, `quality.yml` in [ConductionNL/.github](htt
 | Event | Lane | What runs |
 | --- | --- | --- |
 | Draft pull request | Quick | Lint, static analysis, frontend lint, build and unit tests, dependency and licence checks. |
-| Pull request ready for review | Light | The quick checks, the Hydra gates, `app:check-code` and PHPUnit on one cell (newest PHP, newest Nextcloud, one database). |
-| Pull request labelled `ci:full`, or a dispatch | Full | Everything the app enables, including Newman, Playwright and journeydoc capture. |
-| Push to main, stable*, a release, the nightly schedule | Full | The same, with the complete PHP and Nextcloud matrix. Never cancelled by a newer run. |
+| Pull request into main, ready for review | Light | The quick checks, the Hydra gates, `app:check-code` and PHPUnit on one cell (newest PHP, newest Nextcloud, one database). |
+| Pull request into beta or stable*, labelled `ci:full`, or a dispatch | Full | Everything the app enables, including Newman, Playwright and journeydoc capture; the full PHPUnit matrix towards beta and stable*. |
+| Push to main, stable*, a release, the nightly schedule | Full | The same. PHPUnit is the small matrix on main and the complete PHP and Nextcloud matrix on stable* and the schedule (ADR-142). Never cancelled by a newer run. |
 
 Path filtering makes a ready pull request cheaper, and apps may switch it on: it skips PHPUnit and Playwright when the diff touches no code. The PHPUnit matrix is small on main by default ([ADR-142](../../openspec/architecture/adr-142-ci-matrix-small-on-main-full-towards-release.md)): a pull request into main and a push on main run the newest PHP version against the newest declared Nextcloud only. Pull requests and pushes towards beta and stable*, dispatch and the weekly schedule run the full matrix. An app opts out with `full-phpunit-matrix`.
 
-Since [ADR-143](../../openspec/architecture/adr-143-ci-light-on-pull-requests-full-on-main.md) pull requests run light, whatever their base: the full matrix runs on the push after the merge. A newer push to a pull request cancels its older run.
+Since [ADR-143](../../openspec/architecture/adr-143-ci-light-pull-requests-into-main.md) pull requests into main run light; the push after the merge runs the full lane with ADR-142's PHPUnit sizing, and pull requests into beta and stable* keep the full matrix. A newer push to a pull request cancels its older run.
 
 The Hydra gates judge only the lines the pull request changed (ADR-020).
 

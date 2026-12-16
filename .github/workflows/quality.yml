@@ -867,9 +867,12 @@ jobs:
   #                  cell (newest php-test-versions entry x newest declared
   #                  Nextcloud x the single `database` input, no install-only
   #                  database legs). Newman, Playwright, journeydoc capture
-  #                  and Hydra Gates (axe) do not run. Pushes on main, master,
-  #                  beta, development, stable* and tags, release, schedule
-  #                  and workflow_dispatch run the FULL lane as before. A pull
+  #                  and Hydra Gates (axe) do not run. A pull request into
+  #                  beta or stable* is NOT light: the release line keeps the
+  #                  full matrix (ADR-142). Pushes on main, master, beta,
+  #                  development, stable* and tags, release, schedule and
+  #                  workflow_dispatch run the FULL lane as before (PHPUnit on
+  #                  a push to main stays ADR-142's small matrix). A pull
   #                  request carrying the label `ci:full` runs the full lane
   #                  too, and so does a workflow_dispatch of the caller on the
   #                  pull request's branch: the two ways to ask for the full
@@ -905,6 +908,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           PR_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -uo pipefail
 
@@ -953,10 +957,18 @@ jobs:
               if [ "$LIVE" = "true" ]; then
                 lane true false "#${PR_NUMBER} is a draft, so it runs the quick checks only. Mark it ready for review, then push or re-run all jobs for the light verdict." quick
               fi
+              # Towards release (Ruben, 16 Dec 12:00 CET: ADR-142 stands): a
+              # ready pull request into beta or stable* runs the full lane, so
+              # the full PHPUnit matrix runs before the release line moves.
+              case "${BASE_REF:-}" in
+                beta|stable*)
+                  lane true true "#${PR_NUMBER} targets \`${BASE_REF}\`, the release line, so it runs the full matrix (ADR-142)." full true
+                  ;;
+              esac
               if [ "$FULL_LABEL" = "true" ]; then
                 lane true true "#${PR_NUMBER} carries the label ci:full, so it runs the full matrix like a push on main." full true
               fi
-              lane true true "#${PR_NUMBER} is ready for review. Pull requests run the fast checks and PHPUnit on one cell; the full matrix (PHPUnit x Nextcloud x database, Newman, Playwright, journeydoc) runs on the push to main, on release and nightly. Add the label ci:full, or dispatch the workflow on this branch, for the full matrix now." light false
+              lane true true "#${PR_NUMBER} is ready for review. Pull requests run the fast checks and PHPUnit on one cell; the full matrix (PHPUnit x Nextcloud x database, Newman, Playwright, journeydoc) runs on the push to main (PHPUnit sized by ADR-142), towards beta and stable*, on release and nightly. Add the label ci:full, or dispatch the workflow on this branch, for the full matrix now." light false
               ;;
             *)
               lane true true "event '${EVENT}' is neither a push nor a pull request, so it runs in full." full

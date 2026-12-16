@@ -1,8 +1,8 @@
-# ADR-143: Pull requests run light, main runs the full matrix
+# ADR-143: Pull requests into main run light
 
 ## Status
 
-Proposed. Numbered after ADR-142 (16 Dec 2026). Narrows ADR-142 for pull requests: ADR-142's sizing still decides pushes, and a pull request now runs one PHPUnit cell whatever its base.
+Proposed. Numbered after ADR-142 (16 Dec 2026). Narrows ADR-142 for pull requests into main only. ADR-142 stands (Ruben, 16 Dec 12:00 CET): a push on main runs the small PHPUnit matrix, and the full matrix runs towards beta and stable*.
 
 ## Date
 
@@ -24,10 +24,13 @@ The `route` job of `quality.yml` decides the lane once, for every caller. It now
 | --- | --- | --- | --- | --- |
 | Push on a work branch | none | false | false | false |
 | Draft pull request | quick | true | false | false |
-| Pull request ready for review (`pull_request`, `pull_request_target`), any base | light | true | true | false |
+| Pull request ready for review (`pull_request`, `pull_request_target`) into main or development | light | true | true | false |
+| Pull request ready for review into beta or stable* | full | true | true | true |
 | Pull request labelled `ci:full` | full | true | true | true |
 | Push on main, master, beta, development, stable*, a tag | full | true | true | true |
 | `release`, `schedule`, `workflow_dispatch`, any other event | full | true | true | true |
+
+On the full lane PHPUnit keeps ADR-142's sizing: newest PHP x newest Nextcloud on a push to main, the full product towards beta and stable*, on dispatch and on schedule. Newman, Playwright and journeydoc run on every full-lane event as before.
 
 ### 2. What the light lane runs
 
@@ -56,7 +59,7 @@ Nothing in this change touches `release.yml`, `release-beta.yml` or `release-sta
 
 ## Consequences
 
-- A pull request run drops from 30 to 40 jobs to the fast checks plus one PHPUnit cell (per shard). It finishes in minutes when runners are free, and a newer push cancels it.
-- Integration and browser regressions surface on the push to main, not on the pull request. A pull request can merge green and turn main red; the full run on main is the verdict on what landed, and it is never cancelled. ADR-142's weekly full run and the release line catch version drift.
-- Release-line pull requests (into beta or stable*) are light too. Their push after the merge runs the full product, and `ci:full` gives the full run before merging when a release manager wants it.
+- A pull request into main drops from 30 to 40 jobs to the fast checks plus one PHPUnit cell (per shard). It finishes in minutes when runners are free, and a newer push cancels it.
+- Integration and browser regressions surface on the push to main, not on the pull request. A pull request can merge green and turn main red; the run on main is the verdict on what landed, and it is never cancelled. ADR-142's release line and weekly full run catch version drift.
+- Release-line pull requests (into beta or stable*) are not light: they run the full matrix before the release line moves, as ADR-142 decided.
 - No caller has to change: the lanes are decided in the shared workflow. `reduce-pr-matrix` stays deprecated and without effect.

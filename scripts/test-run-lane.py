@@ -64,7 +64,7 @@ def read_outputs(path):
 
 
 def run_lane(name, event, ref="", pr_state="false false", payload_draft="false",
-             payload_label="false", expect=None):
+             payload_label="false", base_ref="main", expect=None):
     d = tempfile.mkdtemp()
     try:
         bin_d = os.path.join(d, "bin")
@@ -84,6 +84,7 @@ def run_lane(name, event, ref="", pr_state="false false", payload_draft="false",
             "GH_TOKEN": "x",
             "EVENT": event, "REF": ref, "PR_NUMBER": "7",
             "PR_DRAFT": payload_draft, "PR_FULL_LABEL": payload_label,
+            "BASE_REF": base_ref if event.startswith("pull_request") else "",
         })
         r = subprocess.run(["bash", "-c", lane_script()], cwd=d, env=env,
                            capture_output=True, text=True)
@@ -180,6 +181,10 @@ results += [
     run_lane("ready pull_request_target -> light", "pull_request_target", pr_state="false false", expect=L("true", "true", "false")),
     run_lane("draft pull request -> quick", "pull_request", pr_state="true false", expect=L("true", "false", "false")),
     run_lane("draft with ci:full stays quick", "pull_request", pr_state="true true", expect=L("true", "false", "false")),
+    run_lane("ready pull request into beta -> full (ADR-142)", "pull_request", base_ref="beta", expect=L("true", "true", "true")),
+    run_lane("ready pull request into stable2.1 -> full (ADR-142)", "pull_request", base_ref="stable2.1", expect=L("true", "true", "true")),
+    run_lane("draft pull request into beta stays quick", "pull_request", base_ref="beta", pr_state="true false", expect=L("true", "false", "false")),
+    run_lane("ready pull request into development -> light", "pull_request", base_ref="development", expect=L("true", "true", "false")),
     run_lane("ready pull request labelled ci:full -> full", "pull_request", pr_state="false true", expect=L("true", "true", "true")),
     run_lane("lookup fails, payload ready -> light", "pull_request", pr_state=None, expect=L("true", "true", "false")),
     run_lane("lookup fails, payload ci:full -> full", "pull_request", pr_state=None, payload_label="true", expect=L("true", "true", "true")),
@@ -199,7 +204,7 @@ LEGS = '[{"php-version": "8.3", "nextcloud-ref": "stable34", "database": "mariad
 results += [
     run_matrix("light PR into main: one cell, one db, no legs", "false", "pull_request", base_ref="main",
                test_matrix='["pgsql", "mysql"]', extra_legs=LEGS, expect=M(["8.4"], ["stable34"], ["pgsql"], [])),
-    run_matrix("light PR into stable2.1: one cell too", "false", "pull_request", base_ref="stable2.1",
+    run_matrix("light lane sizing ignores the base", "false", "pull_request", base_ref="stable2.1",
                expect=M(["8.4"], ["stable34"], ["pgsql"], [])),
     run_matrix("push on main (full lane): reduced per ADR-142, all dbs", "true", "push", ref="refs/heads/main",
                test_matrix='["pgsql", "mysql"]', extra_legs=LEGS,
