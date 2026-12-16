@@ -4,6 +4,8 @@
 
 Proposed. Numbered after ADR-141 (14 Dec 2026), so the citation key stays unique across the fleet (gate 95). Builds on ADR-141, whose `ci.yml` caller triggers on `main`/`stable*` and carries the weekly `schedule`.
 
+Narrowed by [ADR-143](adr-143-ci-light-on-pull-requests-full-on-main.md) (16 Dec 2026): a pull request ready for review now runs one PHPUnit cell whatever its base. The table below still decides pushes, dispatch and schedule.
+
 ## Date
 
 2026-12-16
