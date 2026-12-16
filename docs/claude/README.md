@@ -124,6 +124,10 @@ Setup guide for the Playwright MCP browsers: `browser-1` by default, the opt-in 
 
 Real-time Claude token usage monitoring in VS Code — color-coded status, threshold notifications, and multi-model support (Haiku, Sonnet, Opus). Reads Claude Code session files directly; no log configuration needed. Run `bash usage-tracker/install.sh` to get started.
 
+### [Pool merge](./pool-merge.md)
+
+The scheduled workflow that merges the pool's ready pull requests: what it merges, the `POOL_MERGE_TOKEN` it needs, and how to pause it.
+
 ### [End-to-End Walkthrough](./walkthrough.md)
 
 A complete worked example showing every phase of the flow on a realistic feature (adding a search endpoint to OpenCatalogi). Shows exactly what you type and what happens.

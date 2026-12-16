@@ -40,7 +40,7 @@
 gf_build_repo() {
     local _dest="$1" _src="$2"
     rm -rf "${_dest}"; mkdir -p "${_dest}"
-    cp -r "${_src}/." "${_dest}/"
+    cp -R "${_src}/." "${_dest}/"
     (
         cd "${_dest}" || exit 1
         git init -q . || exit 1

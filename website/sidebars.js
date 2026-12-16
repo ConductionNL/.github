@@ -144,6 +144,7 @@ const sidebars = {
                 'claude/testing',
                 'claude/parallel-agents',
                 'claude/frontend-standards',
+                'claude/pool-merge',
               ],
             },
 

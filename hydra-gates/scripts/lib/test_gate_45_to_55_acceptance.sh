@@ -1469,7 +1469,7 @@ _expect "${_outK1}" 53 "PASS" "accepts the full open-form option set on a header
 
 # K2 — ANTI-WIDENING. Two independently fatal defects in that same action.
 _appK2="${_tmp}/appK2"
-cp -r "${_appK}" "${_appK2}"
+cp -R "${_appK}" "${_appK2}"
 python3 - "${_appK2}/src/manifest.json" <<'PY'
 import json, sys
 p = sys.argv[1]

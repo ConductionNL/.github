@@ -36,8 +36,8 @@ echo "-- ARM 2: 🔴 the state that actually reached main is caught --"
 # manifest-l10n-coverage=102. Moving demo-data onto 102 recreates it.
 sed 's/_pass 101 "demo-data-coverage"/_pass 102 "demo-data-coverage"/' "${RUNNER}" > "${TMP}/dupe.sh"
 out="$(bash "${CHECK}" "${TMP}/dupe.sh" 2>&1)"; rc=$?
-if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'gate-102 is claimed by'; then
-	if printf '%s' "$out" | grep -q 'demo-data-coverage' && printf '%s' "$out" | grep -q 'manifest-l10n-coverage'; then
+if [ "$rc" -eq 1 ] && grep -q 'gate-102 is claimed by' < <(printf '%s' "$out"); then
+	if grep -q 'demo-data-coverage' < <(printf '%s' "$out") && grep -q 'manifest-l10n-coverage' < <(printf '%s' "$out"); then
 		_ok "a duplicate is reported, naming BOTH gates"
 	else
 		_bad "reported a duplicate without naming both gates: ${out}"

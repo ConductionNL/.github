@@ -1,0 +1,70 @@
+# ADR-141 Decision 4: render the canonical callers (templates/app-workflows/)
+# for every `main-branch` app in fleet-apps.json and report which apps differ.
+#
+# Step 1 of the sync is REPORT-ONLY: it renders, diffs and writes the job
+# summary, and opens no pull request. Opening `feature/workflow-sync` PRs is the
+# next change, once the orchestrator (ci.yml) has run green on one app.
+name: App workflow sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'templates/app-workflows/**'
+      - 'scripts/app-workflow-sync/**'
+      - 'fleet-apps.json'
+      - '.github/workflows/app-workflow-sync.yml'
+  pull_request:
+    paths:
+      - 'templates/app-workflows/**'
+      - 'scripts/app-workflow-sync/**'
+      - '.github/workflows/app-workflow-sync.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render the synced callers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Renderer self-test
+        run: python3 -m unittest discover -s scripts/app-workflow-sync/tests -v
+      - name: Render and diff every main-branch app
+        env:
+          PIN: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## App workflow sync (report only)"
+            echo
+            echo "Pin: \`${PIN}\`"
+            echo
+            echo "| app | state | would delete |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for app in $(jq -r '."main-branch"[]' fleet-apps.json); do
+            dir="work/${app}"
+            if ! git clone -q --depth 1 --filter=blob:none --no-checkout "https://github.com/ConductionNL/${app}.git" "$dir" 2>/dev/null; then
+              echo "| ${app} | clone failed | |" >> "$GITHUB_STEP_SUMMARY"; continue
+            fi
+            git -C "$dir" checkout -q HEAD -- .github 2>/dev/null || true
+            cfg="${dir}/.github/workflow-sync.yml"
+            if [ ! -f "$cfg" ]; then
+              echo "| ${app} | no .github/workflow-sync.yml yet | |" >> "$GITHUB_STEP_SUMMARY"; continue
+            fi
+            out="rendered/${app}"
+            dels="$(python3 scripts/app-workflow-sync/render.py --config "$cfg" --pin "$PIN" --out "$out" \
+                      --existing "${dir}/.github/workflows" | sed 's/^delete //' | paste -sd' ' -)"
+            state=current
+            for f in ci.yml release.yml mirror.yml; do
+              cmp -s "${out}/${f}" "${dir}/.github/workflows/${f}" || state=differs
+            done
+            [ -n "$dels" ] && state=differs
+            echo "| ${app} | ${state} | ${dels} |" >> "$GITHUB_STEP_SUMMARY"
+          done

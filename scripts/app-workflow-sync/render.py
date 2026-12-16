@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Render an app's synced workflow callers (ADR-141 Decision 4).
+
+    render.py --app <id> --config <app>/.github/workflow-sync.yml --pin <sha>
+              --out <dir> [--existing <app>/.github/workflows]
+
+Writes ci.yml, release.yml and mirror.yml into --out. With --existing, prints
+one line per workflow file the sync would delete there (every file that is not
+one of the three callers and not on the config's `keep:` list), and exits 0.
+
+The config (the app's .github/workflow-sync.yml) holds facts only:
+
+    quality:   {...}   # the `with:` of quality.yml, verbatim; app-name required
+    checks:    {...}   # the `with:` of the orchestrator ci.yml (optional keys)
+    release:   {...}   # extra `with:` for release.yml (e.g. previous-app-id)
+    keep:      [...]   # workflow file names the sync leaves alone
+"""
+import argparse
+import hashlib
+import os
+import re
+import sys
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
+CALLERS = ('ci.yml', 'release.yml', 'mirror.yml')
+CHECKS_KEYS = {'php-version', 'codeql-languages', 'l10n'}
+
+
+def with_block(mapping, indent):
+    """A YAML mapping as the body of a `with:` key, at the given indent."""
+    if not mapping:
+        raise ValueError('empty with: block')
+    text = yaml.safe_dump(mapping, sort_keys=False, default_flow_style=False, width=1000, allow_unicode=True)
+    return '\n'.join((' ' * indent + line) if line else line for line in text.rstrip('\n').split('\n'))
+
+
+def weekly_cron(app):
+    """A stable weekly slot per app, so 20 apps do not start at the same minute."""
+    h = int(hashlib.sha1(app.encode()).hexdigest(), 16)
+    return f'{h % 60} {1 + (h // 60) % 5} * * {(h // 300) % 7}'
+
+
+def render(config, pin):
+    if not re.fullmatch(r'[0-9a-f]{40}', pin):
+        raise ValueError('--pin must be a full 40-character commit sha')
+    quality = dict(config.get('quality') or {})
+    app = quality.get('app-name')
+    if not app:
+        raise ValueError('quality.app-name is required')
+    checks = {'app-name': app}
+    extra = dict(config.get('checks') or {})
+    unknown = set(extra) - CHECKS_KEYS
+    if unknown:
+        raise ValueError(f'unknown checks keys: {sorted(unknown)}')
+    checks.update(extra)
+    release = {'branch-model': 'main', 'app-name': app}
+    release.update(config.get('release') or {})
+
+    values = {
+        '@@QUALITY_WITH@@': with_block(quality, 6),
+        '@@CHECKS_WITH@@': with_block(checks, 6),
+        '@@RELEASE_WITH@@': with_block(release, 6),
+        '@@CRON@@': weekly_cron(app),
+        '@@PIN@@': pin,
+    }
+    out = {}
+    for name in CALLERS:
+        with open(os.path.join(TEMPLATES, name), encoding='utf-8') as fh:
+            text = fh.read()
+        for key, value in values.items():
+            text = text.replace(key, value)
+        left = re.findall(r'@@[A-Z_]+@@', text)
+        if left:
+            raise ValueError(f'{name}: unfilled placeholders {left}')
+        yaml.safe_load(text)  # must parse
+        out[name] = text
+    return out
+
+
+def deletions(existing_dir, keep):
+    keep = set(keep or [])
+    names = sorted(n for n in os.listdir(existing_dir) if n.endswith(('.yml', '.yaml')))
+    return [n for n in names if n not in CALLERS and n not in keep]
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument('--config', required=True)
+    p.add_argument('--pin', required=True)
+    p.add_argument('--out', required=True)
+    p.add_argument('--existing')
+    a = p.parse_args(argv)
+    with open(a.config, encoding='utf-8') as fh:
+        config = yaml.safe_load(fh) or {}
+    files = render(config, a.pin)
+    os.makedirs(a.out, exist_ok=True)
+    for name, text in files.items():
+        with open(os.path.join(a.out, name), 'w', encoding='utf-8') as fh:
+            fh.write(text)
+    if a.existing:
+        for name in deletions(a.existing, config.get('keep')):
+            print(f'delete {name}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

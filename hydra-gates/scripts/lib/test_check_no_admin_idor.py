@@ -1517,11 +1517,13 @@ def _scan_app(controller_src: str, collaborators: dict) -> list[str]:
         # but clear anyway so a reused inode can never leak a stale answer.
         cni._CLASS_INDEX_CACHE.clear()
         cni._COLLABORATOR_GUARD_CACHE.clear()
+        cni._IMPLEMENTERS_CACHE.clear()
         buf = io.StringIO()
         with redirect_stdout(buf):
             cni.scan_file(str(ctl))
         cni._CLASS_INDEX_CACHE.clear()
         cni._COLLABORATOR_GUARD_CACHE.clear()
+        cni._IMPLEMENTERS_CACHE.clear()
     return [ln for ln in buf.getvalue().splitlines() if ln.strip()]
 
 
@@ -1684,6 +1686,110 @@ class TestController {
 }
 """
         self.assertEqual(_scan_app(src, {"ParticipationResponder": _RESPONDER}), [])
+
+
+class InterfaceTypedCollaboratorTest(unittest.TestCase):
+    """Pattern 4a through an interface-typed collaborator.
+
+    decidiq main (15 Dec 2026) types its guards and responders by
+    ``Kernel/Contracts`` interface (``ParticipationResponderInterface
+    $responder``, ``TranscriptionStaffGuardInterface $guard``). The resolver
+    found no ``class <Interface>`` and reported all 20 routed methods, every
+    one guarded in the implementation. The interface now resolves to its
+    implementation, but only when exactly ONE class implements it.
+    """
+
+    _IFACE = """\
+<?php
+namespace OCA\\Decidesk\\Service;
+
+interface ParticipationResponderInterface {
+    public function staffAction(callable $operation, ?string $key = null, int $status = 200);
+}
+"""
+
+    _CTL = """\
+<?php
+namespace OCA\\Decidesk\\Controller;
+
+class TestController {
+    public function __construct(
+        private readonly ParticipationResponderInterface $responder,
+    ) {
+    }
+
+    /**
+     * @NoAdminRequired
+     */
+    public function transitionBudgetRound(string $budgetId, string $status) {
+        return $this->responder->staffAction(
+            operation: fn (): array => $this->lifecycleService->transitionBudgetRound($budgetId, $status),
+            key: 'budgetRound'
+        );
+    }
+}
+"""
+
+    @staticmethod
+    def _implementing(src: str, name: str) -> str:
+        return src.replace(
+            "class ParticipationResponder {",
+            "class " + name + " implements ParticipationResponderInterface {",
+        )
+
+    def test_sole_implementer_guard_clears(self):
+        """One guarded implementer -> the interface call is guarded."""
+        found = _scan_app(self._CTL, {
+            "ParticipationResponderInterface": self._IFACE,
+            "ParticipationResponder": self._implementing(
+                _RESPONDER, "ParticipationResponder"),
+        })
+        self.assertEqual(found, [])
+
+    def test_two_implementers_resolve_to_nothing(self):
+        """Ambiguous binding: the gate cannot tell which one is injected."""
+        unguarded = """\
+<?php
+namespace OCA\\Decidesk\\Service;
+
+class LaxResponder implements ParticipationResponderInterface {
+    public function staffAction(callable $operation, ?string $key = null, int $status = 200) {
+        return new JSONResponse($operation(), $status);
+    }
+}
+"""
+        found = _scan_app(self._CTL, {
+            "ParticipationResponderInterface": self._IFACE,
+            "ParticipationResponder": self._implementing(
+                _RESPONDER, "ParticipationResponder"),
+            "LaxResponder": unguarded,
+        })
+        self.assertEqual(len(found), 1)
+        self.assertIn("method=transitionBudgetRound", found[0])
+
+    def test_sole_unguarded_implementer_still_flagged(self):
+        """Resolving the interface is not a clear: the implementation must guard."""
+        unguarded = """\
+<?php
+namespace OCA\\Decidesk\\Service;
+
+class ParticipationResponder implements ParticipationResponderInterface {
+    public function staffAction(callable $operation, ?string $key = null, int $status = 200) {
+        return new JSONResponse($operation(), $status);
+    }
+}
+"""
+        found = _scan_app(self._CTL, {
+            "ParticipationResponderInterface": self._IFACE,
+            "ParticipationResponder": unguarded,
+        })
+        self.assertEqual(len(found), 1)
+
+    def test_interface_without_implementer_still_flagged(self):
+        found = _scan_app(self._CTL, {
+            "ParticipationResponderInterface": self._IFACE,
+        })
+        self.assertEqual(len(found), 1)
 
 
 class CollaboratorGuardStillCatchesRealIdorTest(unittest.TestCase):

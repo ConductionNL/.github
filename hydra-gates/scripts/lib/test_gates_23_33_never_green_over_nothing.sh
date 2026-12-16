@@ -80,7 +80,7 @@ _run() {  # <fixture-dir> [runner args...]
         bash "${RUNNER}" "$@" "${_dir}" 2>&1 || true)"
     # An abort before the summary leaves per-gate PASS lines on stdout and
     # reads exactly like a clean run.
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_dir} ABORTED before the summary — the verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -25 | sed 's/^/       /'
         return 1
@@ -119,7 +119,7 @@ _expect_log() {  # <log-basename> <substring> <description>
 }
 
 _expect_stdout() {  # <substring> <description>
-    if printf '%s' "${_OUT}" | grep -qF -- "$1"; then
+    if grep -qF -- "$1" < <(printf '%s' "${_OUT}"); then
         _ok "$2"
     else
         _bad "$2 — '$1' not on stdout"
@@ -237,7 +237,7 @@ echo "== gate-24: BOTH registration APIs count as having leaves (.github#349) ==
 # gate-24 structural everywhere would pass a one-armed version of this test and
 # would be a false gap in every repo in the fleet.
 _DIRECT="$(mktemp -d "${TMPDIR:-/tmp}/hydra-gate-24-direct.XXXXXXXX")"
-cp -r "${FIXTURES}/clean/." "${_DIRECT}/"
+cp -R "${FIXTURES}/clean/." "${_DIRECT}/"
 cp "${FIXTURES}/direct-registry-overlay/src/integration-leaf-direct.js" "${_DIRECT}/src/"
 if [ ! -f "${_DIRECT}/src/integration-leaf-direct.js" ]; then
     _bad "the direct-registry overlay did not land — every assertion in this arm would be vacuous"
@@ -279,7 +279,7 @@ echo "== gate-24: a COMMENT is not a registration (.github#415/#423) =="
 # STILL be structural. A mask that over-blanked would make every repo `na`,
 # which is the same gate switched off from the other side.
 _CMT="$(mktemp -d "${TMPDIR:-/tmp}/hydra-gate-24-comment.XXXXXXXX")"
-cp -r "${FIXTURES}/clean/." "${_CMT}/"
+cp -R "${FIXTURES}/clean/." "${_CMT}/"
 mkdir -p "${_CMT}/lib/Service" "${_CMT}/src"
 cat > "${_CMT}/lib/Service/LeafNotes.php" <<'PHPEOF'
 <?php
@@ -346,14 +346,14 @@ echo "== a CRASHED checker is not a clean tree (gate-27) =="
 # doriath with an injected import-time error: 404 files in scope, none judged,
 # verdict PASS.
 _CRASHPKG="$(mktemp -d "${TMPDIR:-/tmp}/hydra-gate-2333-crash.XXXXXXXX")"
-cp -r "${PKG_ROOT}/scripts" "${_CRASHPKG}/scripts" 2>/dev/null
+cp -R "${PKG_ROOT}/scripts" "${_CRASHPKG}/scripts" 2>/dev/null
 cat > "${_CRASHPKG}/scripts/lib/check_phantom_cross_app_rpc.py" <<'PYCRASH'
 raise RuntimeError("injected: the checker died before judging anything")
 PYCRASH
 _CRASHLOG="$(mktemp -d "${TMPDIR:-/tmp}/hydra-gate-2333-crashlog.XXXXXXXX")"
 _OUT="$(HYDRA_GATE_LOG_DIR="${_CRASHLOG}" HYDRA_OR_GATE_BLOCK_AFTER_EPOCH=0 \
     bash "${_CRASHPKG}/scripts/run-hydra-gates.sh" "${FIXTURES}/clean" 2>&1 || true)"
-if printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+if grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
     _expect 27 "SKIPPED (wiring)" "gate-27 with a crashing checker is a wiring skip, never a PASS"
     _expect 27 "NONE were judged" "gate-27 says how many files it failed to judge"
 else
