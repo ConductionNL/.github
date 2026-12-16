@@ -799,7 +799,13 @@ concurrency:
   # and a separate decision (#526). It only stops one lane cancelling the
   # other. Runs in different lanes are independent: each gets its own
   # ephemeral server and database, so nothing is shared to contend over.
-  group: quality-${{ github.ref }}-${{ github.event_name }}
+  #
+  # ONLY PULL REQUESTS SHARE A GROUP (Ruben, 16 Dec 2026; ADR-143). A newer
+  # push to the same pull request cancels the older pull-request run. A push
+  # on main or stable*, a release, a schedule or a dispatch gets a group of
+  # its own (the run id), so nothing ever cancels it or holds it pending:
+  # every merge on main gets its full verdict.
+  group: quality-${{ github.ref }}-${{ github.event_name }}${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && '' || format('-{0}', github.run_id) }}
 
   # EVERY SUPERSEDED RUN IS CANCELLED, PUSHES TO `development` INCLUDED.
   #
@@ -821,7 +827,12 @@ concurrency:
   # does not cancel pushes holds the newer run as pending before it ever
   # reaches this setting. The `supersede-watch` job covers those callers: a
   # superseded push run cancels itself.
-  cancel-in-progress: true
+  #
+  # SUPERSEDED 16 Dec 2026 (Ruben: "PRs light, main full"; ADR-143). Pull
+  # request runs are light now, so a merge on main can afford its full run,
+  # and a cancelled main run is no verdict on what landed. Cancelling is for
+  # pull requests only; the per-run group above keeps everything else apart.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
 
 jobs:
   # ── STAGE -1 — which lane does this event run? ────────────────────────────
@@ -982,7 +993,9 @@ jobs:
   # permissions against the caller's ceiling at startup.
   supersede-watch:
     needs: [route]
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.route.outputs.run != 'false' }}
+    # Only on development (nextcloud-vue's mainline) since ADR-143: a push on
+    # main, master, beta or stable* is never cancelled, by this job either.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/development' && needs.route.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     name: "Supersession watch"
     # Bounded above the longest run the report waits on (Playwright, 45 min).
@@ -11424,6 +11437,10 @@ jobs:
           # of one rule. It is now decided once and read, so the table, the
           # gate and the axe job cannot classify one skip three ways.
           E2E_TRIGGER: ${{ needs.changes.outputs.e2e }}
+          # Light / quick lane (ADR-143): declared skips for Newman, Playwright
+          # and journeydoc in the table, mirroring the census below.
+          ROUTE_HEAVY: ${{ needs.route.outputs.heavy }}
+          ROUTE_FULL: ${{ needs.route.outputs.full }}
           E2E_TRIGGER_REASON: ${{ needs.changes.outputs.e2e_reason }}
         run: |
           set -euo pipefail
@@ -11506,7 +11523,14 @@ jobs:
           # from the gate.
           PHPUNIT_SKIP_REASON=""
           PLAYWRIGHT_SKIP_REASON=""
-          if [ "$E2E_TRIGGER" = "false" ]; then
+          LANE_SKIP_REASON=""
+          if [ "${ROUTE_HEAVY:-}" = "false" ]; then
+            LANE_SKIP_REASON="quick lane (draft pull request)"
+          elif [ "${ROUTE_FULL:-}" = "false" ]; then
+            LANE_SKIP_REASON="light lane: runs on the push to main, release and nightly (ADR-143)"
+          fi
+          PLAYWRIGHT_SKIP_REASON="$LANE_SKIP_REASON"
+          if [ -z "$PLAYWRIGHT_SKIP_REASON" ] && [ "$E2E_TRIGGER" = "false" ]; then
             PLAYWRIGHT_SKIP_REASON="deferred: ${E2E_TRIGGER_REASON}"
           fi
           if [ "$PATH_FILTER_CODE" = "false" ]; then
@@ -11611,7 +11635,7 @@ jobs:
             # The *_COUNTS tallies come from the "Compute test counts" step and
             # are empty when the job left none.
             echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
-            echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}')${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
+            echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}' "$LANE_SKIP_REASON")${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
             # A green job whose suite failed under `e2e-blocking: false` is not
             # a ✅: `Compute test counts` sets PLAYWRIGHT_NONBLOCKING for it.
             if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
@@ -11620,7 +11644,7 @@ jobs:
               echo "| Playwright | | | | | $(test_icon '${{ needs.playwright.result }}' '${{ inputs.enable-playwright }}' "$PLAYWRIGHT_SKIP_REASON")${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
             fi
             if [ '${{ inputs.enable-journeydoc-capture }}' = 'true' ]; then
-              echo "| Journeydoc capture | | | | | $(test_icon '${{ needs.journeydoc-capture.result }}' 'true') |"
+              echo "| Journeydoc capture | | | | | $(test_icon '${{ needs.journeydoc-capture.result }}' 'true' "$LANE_SKIP_REASON") |"
             fi
             # The Hydra gates were in this job's `needs:` and in its failure
             # gate below, so a red gates job did red the Quality Report — but
@@ -11852,6 +11876,10 @@ jobs:
           # as "NO VERDICT EXISTS"; the draft gate below is what fails the
           # report, with a message that says why.
           ROUTE_HEAVY: ${{ needs.route.outputs.heavy }}
+          # The light lane of a ready pull request (ADR-143) skips Newman,
+          # Playwright and journeydoc capture by design, and runs PHPUnit on
+          # one cell. Those skips are declared too; PHPUnit is still expected.
+          ROUTE_FULL: ${{ needs.route.outputs.full }}
           ROUTE_REASON: ${{ needs.route.outputs.reason }}
         run: |
           set -uo pipefail
@@ -11860,8 +11888,12 @@ jobs:
           # only a declared `false` downgrades the census, like every other
           # `!= 'false'` consumer of the route job.
           QUICK_LANE_REASON=""
+          LIGHT_LANE_REASON=""
           if [ "${ROUTE_HEAVY:-}" = "false" ]; then
             QUICK_LANE_REASON="quick lane — ${ROUTE_REASON:-draft pull request}"
+            LIGHT_LANE_REASON="$QUICK_LANE_REASON"
+          elif [ "${ROUTE_FULL:-}" = "false" ]; then
+            LIGHT_LANE_REASON="light lane — pull requests run the fast checks; this suite runs on the push to main, on release and nightly (ADR-143). Add the label ci:full to run it on this pull request."
           fi
 
           MISSING=""
@@ -11910,8 +11942,8 @@ jobs:
 
           echo "Test-tier verdict census:"
           classify "PHPUnit"            "$PHPUNIT_ENABLED"    "$PHPUNIT_RESULT"    true "$QUICK_LANE_REASON"
-          classify "Newman"             "$NEWMAN_ENABLED"     "$NEWMAN_RESULT"     false "$QUICK_LANE_REASON"
-          E2E_REASON="$QUICK_LANE_REASON"
+          classify "Newman"             "$NEWMAN_ENABLED"     "$NEWMAN_RESULT"     false "$LIGHT_LANE_REASON"
+          E2E_REASON="$LIGHT_LANE_REASON"
           if [ -z "$E2E_REASON" ] && [ "$E2E_TRIGGER" = "false" ]; then
             E2E_REASON="$E2E_TRIGGER_REASON"
           fi
@@ -11920,27 +11952,34 @@ jobs:
             PLAYWRIGHT_RESULT="suite failed, not blocking (e2e-blocking: false)"
           fi
           classify "Playwright"         "$PLAYWRIGHT_ENABLED" "$PLAYWRIGHT_RESULT" true "$E2E_REASON"
-          classify "Journeydoc capture" "$JOURNEYDOC_ENABLED" "$JOURNEYDOC_RESULT" false "$QUICK_LANE_REASON"
+          classify "Journeydoc capture" "$JOURNEYDOC_ENABLED" "$JOURNEYDOC_RESULT" false "$LIGHT_LANE_REASON"
 
           # A filtered run is a pass ABOUT THE DIFF IT EXAMINED, and it must not
           # be readable as a pass about the code. Say which families did not
           # run, in the report body, every time. (A quick-lane run is reported
           # by the draft gate instead, which also fails it.)
           if [ -n "$FILTERED" ] && [ -z "$QUICK_LANE_REASON" ]; then
+            if [ -n "$LIGHT_LANE_REASON" ]; then
+              FILTER_WHO="The light lane of this pull request did not run them"
+              FILTER_WHY="$LIGHT_LANE_REASON"
+            else
+              FILTER_WHO="The changed-path filter decided this diff could not change their verdict"
+              FILTER_WHY="$PATH_FILTER_REASON"
+            fi
             {
               echo ""
               echo "### ⚠️ Partial run — the heavy test tier did not execute"
               echo ""
-              echo "The changed-path filter decided this diff could not change their verdict:"
+              echo "${FILTER_WHO}:"
               echo ""
               printf '%s' "$FILTERED" | sed 's/^/- /'
               echo ""
-              echo "Reason: $PATH_FILTER_REASON"
+              echo "Reason: $FILTER_WHY"
               echo ""
               echo "This run is green **about the files it examined**. It is not"
               echo "evidence that the test suite passes — no test suite ran."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::notice::Partial run — $(printf '%s' "$FILTERED" | tr '\n' ' ')did not execute because the changed-path filter found nothing for them to decide. This run is green about the files it examined, not about the test suite."
+            echo "::notice::Partial run — $(printf '%s' "$FILTERED" | tr '\n' ' ')did not execute. ${FILTER_WHY} This run is green about the checks it ran, not about the whole test suite."
           fi
 
           if [ -z "$MISSING" ]; then
