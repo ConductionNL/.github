@@ -116,12 +116,12 @@ case "${_v}" in
     *)      _bad "expected PASS (report-only), got: ${_v:-<no verdict>}" ;;
 esac
 if [ -s "${REPORTS}/sig-profile.json" ] && [ -s "${REPORTS}/sig-profile.md" ] \
-    && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["languages"]["php"]["units"] == 2 else 1)' "${REPORTS}/sig-profile.json"; then
-    _ok "sig-profile.json (2 php units) and sig-profile.md are written to HYDRA_GATE_SIG_REPORT_DIR"
+    && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["languages"]["php"]["units"] == 4 else 1)' "${REPORTS}/sig-profile.json"; then
+    _ok "sig-profile.json (4 php units: 2 methods, 2 file-level) and sig-profile.md are written to HYDRA_GATE_SIG_REPORT_DIR"
 else
-    _bad "the report files are missing or do not count the 2 php units"
+    _bad "the report files are missing or do not count the 4 php units (2 methods, 2 file-level)"
 fi
-if printf '%s\n' "${_out}" | grep -q '^\[gate-122\] sig-maintainability: report: 2 unit(s) in 2 file(s)'; then
+if printf '%s\n' "${_out}" | grep -q '^\[gate-122\] sig-maintainability: report: 4 unit(s) in 2 file(s)'; then
     _ok "the report census line reaches the run's output"
 else
     _bad "no report census line in the run's output"

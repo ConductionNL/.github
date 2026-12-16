@@ -80,6 +80,12 @@ def nloc(lines, branches=0):
     return lines + branches + 4
 
 
+# The report counts a PHP file's code outside its methods as one more unit
+# (ScanUnitReader): php_class() leaves `<?php`, `namespace`, `class` and the two
+# class braces, five code lines.
+FILE_UNIT = 5
+
+
 def php_class(name, methods):
     return f"<?php\nnamespace OCA\\Fx\\Service;\n\nclass {name}\n{{\n" + "".join(methods) + "}\n"
 
@@ -492,15 +498,15 @@ class Report(unittest.TestCase):
             report = json.load(fh)
         os.unlink(out_json)
         php = report["languages"]["php"]
-        self.assertEqual(php["units"], 2)
+        self.assertEqual(php["units"], 3)
         total = php["unit_loc"]
         size = {r["above"]: r for r in php["unit_size"]}
-        self.assertEqual(total, nloc(40) + nloc(5))
+        self.assertEqual(total, nloc(40) + nloc(5) + FILE_UNIT)
         self.assertAlmostEqual(size[30]["share"], round(nloc(40) / total, 4))
         self.assertFalse(size[30]["ok"])
         self.assertEqual(size[60]["share"], 0)
-        self.assertIn("[gate-122] sig-maintainability: report: 2 unit(s) in 1 file(s), languages php", out)
-        self.assertIn("| php | 2 |", out)
+        self.assertIn("[gate-122] sig-maintainability: report: 3 unit(s) in 1 file(s), languages php", out)
+        self.assertIn("| php | 3 |", out)
 
     def test_jscpd_runs_with_a_raised_node_heap(self):
         with mock.patch.dict(os.environ, {"NODE_OPTIONS": "--no-warnings"}):
@@ -628,7 +634,7 @@ class Profiles(unittest.TestCase):
         report, out = self.report()
         self.assertEqual(report["profile"], "four-star")
         row = self.above_30(report)
-        self.assertAlmostEqual(row["share"], round(nloc(40) / (nloc(40) + 22 * nloc(5)), 4))
+        self.assertAlmostEqual(row["share"], round(nloc(40) / (nloc(40) + 22 * nloc(5) + FILE_UNIT), 4))
         self.assertEqual(row["limit"], .242)
         self.assertTrue(row["ok"])
         self.assertEqual(report["languages"]["php"]["duplication"]["limit"], .058)
