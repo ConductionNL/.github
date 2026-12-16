@@ -1248,40 +1248,27 @@ jobs:
           case "$EVENT" in
             pull_request)
               case "$BASE_REF" in
-                beta|main)
-                  emit_e2e true "this pull request targets \`${BASE_REF}\`, which is on the promotion path."
+                beta|stable*)
+                  emit_e2e true "this pull request targets \`${BASE_REF}\`, which is on the release path (ADR-145)."
                   ;;
                 *)
-                  emit_e2e false "E2E runs locally and on the promotion path only. This pull request targets \`${BASE_REF:-an unnamed branch}\`, so the suite is asked once per promotion into \`beta\` and \`main\` rather than once per push per open pull request. Run it locally with npx playwright test, or from the Actions tab on a branch with no open pull request into \`development\`."
+                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This pull request targets \`${BASE_REF:-an unnamed branch}\`, so they run on the way into \`beta\` and \`stable*\`. Run them locally (npx playwright test, npm run test:newman) or dispatch Code Quality from the Actions tab."
                   ;;
               esac
               ;;
             push)
               case "$REF" in
-                refs/heads/beta|refs/heads/main)
-                  emit_e2e true "this push is to \`${REF#refs/heads/}\`, which is on the promotion path."
+                refs/heads/beta|refs/heads/stable*|refs/tags/*)
+                  emit_e2e true "this push is to \`${REF#refs/*/}\`, which is on the release path (ADR-145)."
                   ;;
                 *)
-                  emit_e2e false "E2E runs locally and on the promotion path only. This is a push to \`${REF#refs/heads/}\`, which is ordinary development traffic, so the suite runs on the promotions into \`beta\` and \`main\`. Run it locally with npx playwright test, or from the Actions tab on a branch with no open pull request into \`development\`."
+                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This is a push to \`${REF#refs/heads/}\`, which is development traffic, so they run on the way into \`beta\` and \`stable*\`. Run them locally or dispatch Code Quality from the Actions tab."
                   ;;
               esac
               ;;
             workflow_dispatch)
-              BRANCH="${REF#refs/heads/}"
-              if ! BASES="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" --jq '.[].base.ref' 2>/dev/null)"; then
-                echo "::warning::Could not look up the open pull requests for ${BRANCH}; running E2E rather than guessing."
-                emit_e2e true "a manual run, and the open pull requests for \`${BRANCH}\` could not be looked up. Running the suite."
-              fi
-              # `|| true`: grep exits 1 when no base matches, and under `bash -e`
-              # with pipefail that ended the step red before any verdict.
-              PROMOTION_BASE="$(printf '%s\n' "$BASES" | grep -xE 'beta|main' | head -1)" || true
-              if [ -n "$PROMOTION_BASE" ]; then
-                emit_e2e true "a manual run on \`${BRANCH}\`, which has an open pull request into \`${PROMOTION_BASE}\` — the promotion path."
-              fi
-              if printf '%s\n' "$BASES" | grep -qx 'development'; then
-                emit_e2e false "E2E runs locally and on the promotion path only. This manual run is on \`${BRANCH}\`, whose open pull request targets \`development\`, so it is development traffic like the pull request itself. Run it locally with npx playwright test."
-              fi
-              emit_e2e true "a manual run on \`${BRANCH}\`, which has no open pull request into \`development\` — the deliberate ask. Running the suite."
+              # A manual run is the deliberate ask (ADR-145): it always runs.
+              emit_e2e true "a manual run on \`${REF#refs/*/}\`, the deliberate ask. Running the release-bound tier."
               ;;
             *)
               emit_e2e true "event '${EVENT}' is neither a push nor a pull request, so it is not ordinary development traffic. Running the suite."
@@ -5855,11 +5842,12 @@ jobs:
     # reads no result from it) and only delayed the start; security resolves in
     # seconds, so keeping it costs no measurable time. No step here reads
     # `needs.*`.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman }}
+    # Release-bound (ADR-145): the `changes` job's release-path verdict.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     name: "Integration Tests (Newman)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix]
+    needs: [route, security, nextcloud-matrix, changes]
     # Observed across 39 executions: median 1.9 min, max 7.5 min (launchpad).
     # Also installs a full Nextcloud server first, so 30 min — 4x the worst run.
     timeout-minutes: 30
@@ -8993,11 +8981,12 @@ jobs:
     # result from it) and security resolves in seconds, so it costs no
     # measurable time. Unlike php-quality on the phpunit/newman/playwright jobs,
     # there was nothing here worth removing.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture }}
+    # Release-bound (ADR-145): the `changes` job's release-path verdict.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     name: "Journeydoc Capture (screenshots)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix]
+    needs: [route, security, nextcloud-matrix, changes]
     # UNMEASURED: no caller in the fleet currently sets
     # `enable-journeydoc-capture: true`, so this job has never executed (312
     # skipped records, 0 executions, across 15 repos). Its step list is a
@@ -11541,12 +11530,11 @@ jobs:
             # an enabled-but-skipped test job is the absence of a verdict and
             # says so in words.
             # PHPUnit and Playwright carry a declared-skip reason; Newman is
-            # not gated by the changed-path filter or the promotion rule, so a
-            # skipped-while-enabled Newman really is a missing verdict.
+            # release-bound like Playwright (ADR-145), so it shares that reason.
             # The *_COUNTS tallies come from the "Compute test counts" step and
             # are empty when the job left none.
             echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
-            echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}')${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
+            echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}' "$PLAYWRIGHT_SKIP_REASON")${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
             # A green job whose suite failed under `e2e-blocking: false` is not
             # a ✅: `Compute test counts` sets PLAYWRIGHT_NONBLOCKING for it.
             if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
@@ -11845,17 +11833,18 @@ jobs:
 
           echo "Test-tier verdict census:"
           classify "PHPUnit"            "$PHPUNIT_ENABLED"    "$PHPUNIT_RESULT"    true "$QUICK_LANE_REASON"
-          classify "Newman"             "$NEWMAN_ENABLED"     "$NEWMAN_RESULT"     false "$QUICK_LANE_REASON"
           E2E_REASON="$QUICK_LANE_REASON"
           if [ -z "$E2E_REASON" ] && [ "$E2E_TRIGGER" = "false" ]; then
             E2E_REASON="$E2E_TRIGGER_REASON"
           fi
+          # Newman and journeydoc capture are release-bound too (ADR-145).
+          classify "Newman"             "$NEWMAN_ENABLED"     "$NEWMAN_RESULT"     false "$E2E_REASON"
           # Set by `Compute test counts`: the job is green, the suite is not.
           if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
             PLAYWRIGHT_RESULT="suite failed, not blocking (e2e-blocking: false)"
           fi
           classify "Playwright"         "$PLAYWRIGHT_ENABLED" "$PLAYWRIGHT_RESULT" true "$E2E_REASON"
-          classify "Journeydoc capture" "$JOURNEYDOC_ENABLED" "$JOURNEYDOC_RESULT" false "$QUICK_LANE_REASON"
+          classify "Journeydoc capture" "$JOURNEYDOC_ENABLED" "$JOURNEYDOC_RESULT" false "$E2E_REASON"
 
           # A filtered run is a pass ABOUT THE DIFF IT EXAMINED, and it must not
           # be readable as a pass about the code. Say which families did not
