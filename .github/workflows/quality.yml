@@ -840,14 +840,19 @@ jobs:
   #                  an open PR twice, in two concurrency groups that never
   #                  cancelled each other; that second run is now a no-op.
   #
-  #   heavy  false = QUICK LANE. A DRAFT pull request runs everything that
-  #                  finishes in about two minutes (linters, static analysis,
-  #                  unit tests, audits) and skips the jobs that boot a
-  #                  Nextcloud server or a browser: PHPUnit, Newman,
-  #                  Playwright, journeydoc capture, Hydra Gates (and axe),
-  #                  app:check-code. The Quality Report then FAILS on purpose
-  #                  (see its draft gate), so a quick-lane verdict can never
-  #                  be the one a PR merges on.
+  #   DRAFT        = NO CI (ADR-144, Ruben 16 Dec 2026). A draft pull
+  #                  request gets run=false like a work-branch push: every
+  #                  job, the Quality Report included, reports skipped, so
+  #                  nothing waits and no runner time is spent. Leaving draft
+  #                  starts the full run through the caller's
+  #                  `ready_for_review` trigger (templates/app-workflows).
+  #                  A caller WITHOUT that trigger keeps the skipped report
+  #                  after "Ready for review" until the next push, so the
+  #                  callers must carry it before this lands.
+  #   heavy  false = QUICK LANE (no longer chosen for drafts; kept for any
+  #                  future light lane). It skips the jobs that boot a
+  #                  Nextcloud server or a browser, and the Quality Report
+  #                  then FAILS on purpose (see its draft gate).
   #
   # The draft state is read LIVE from the API, not from the event payload. A
   # re-run replays the original payload, so a PR marked ready for review
@@ -913,7 +918,7 @@ jobs:
                 LIVE="$PR_DRAFT"
               fi
               if [ "$LIVE" = "true" ]; then
-                lane true false "#${PR_NUMBER} is a draft, so it runs the quick checks only. Mark it ready for review, then push or re-run all jobs for the full verdict." quick
+                lane false false "#${PR_NUMBER} is a draft, so it runs no CI (ADR-144). Mark it ready for review; the caller's ready_for_review trigger starts the full run." draft
               fi
               lane true true "#${PR_NUMBER} is ready for review." full
               ;;
@@ -6075,7 +6080,12 @@ jobs:
       - name: Install and enable app
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev, like the sibling apps above: this server runs the app as
+          # production does. A dev install puts the app's require-dev tree in a
+          # PREPENDED autoloader that occ loads before core builds its console:
+          # opencatalogi's dev symfony/console 6.4 broke every occ call after
+          # app:enable on stable35 (addCommand undefined; opencatalogi#3723).
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
@@ -7038,7 +7048,12 @@ jobs:
         if: ${{ inputs.e2e-server != 'none' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev, like the sibling apps above: this server runs the app as
+          # production does. A dev install puts the app's require-dev tree in a
+          # PREPENDED autoloader that occ loads before core builds its console:
+          # opencatalogi's dev symfony/console 6.4 broke every occ call after
+          # app:enable on stable35 (addCommand undefined; opencatalogi#3723).
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 
@@ -9178,7 +9193,8 @@ jobs:
       - name: Install and enable app
         run: |
           cd server/apps/${{ inputs.app-name }}
-          composer install --no-progress --prefer-dist --optimize-autoloader
+          # --no-dev: see the same step in the playwright job.
+          composer install --no-progress --prefer-dist --optimize-autoloader --no-dev
           cd ../../
           php occ app:enable ${{ inputs.app-name }}
 

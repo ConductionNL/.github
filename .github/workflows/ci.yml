@@ -75,7 +75,8 @@ permissions:
 jobs:
   hygiene:
     name: Conflict markers and PHP syntax
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    # A draft pull request runs no CI (ADR-144).
+    if: (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -121,7 +122,8 @@ jobs:
 
   l10n:
     name: l10n coverage (en.json)
-    if: inputs.l10n && (github.event_name == 'push' || github.event_name == 'pull_request')
+    # A draft pull request runs no CI (ADR-144).
+    if: (inputs.l10n && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -136,7 +138,8 @@ jobs:
 
   spec-validation:
     name: Spec validation
-    if: inputs.spec-validation && (github.event_name == 'push' || github.event_name == 'pull_request')
+    # A draft pull request runs no CI (ADR-144).
+    if: (inputs.spec-validation && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -151,7 +154,8 @@ jobs:
 
   extra-checks:
     name: App check (${{ matrix.script }})
-    if: inputs.extra-checks != '[]' && (github.event_name == 'push' || github.event_name == 'pull_request')
+    # A draft pull request runs no CI (ADR-144).
+    if: (inputs.extra-checks != '[]' && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -173,7 +177,8 @@ jobs:
 
   codeql:
     name: Analyze (${{ matrix.language }})
-    if: inputs.codeql-languages != '[]' && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule')
+    # A draft pull request runs no CI (ADR-144).
+    if: (inputs.codeql-languages != '[]' && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     permissions:
       security-events: write
@@ -232,6 +237,7 @@ jobs:
   documentation:
     if: >-
       inputs.docs-cname != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
       && (github.event_name == 'pull_request'
           || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
               && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))

@@ -45,7 +45,7 @@ const { spawnSync } = require('child_process')
 
 const DECLARATION = 'lib/Settings/connections.json'
 const SCHEMA_PATH = path.resolve(__dirname, '..', 'schemas', 'connections.schema.json')
-const SOURCE_COMMIT = '64b437fc2df24827985ce6e919fe5e47c5205617'
+const SOURCE_COMMIT = '9b78159b98e1c1665a969fe465535d16ca7f7dfc'
 const ANCHOR_DIRS = ['src', 'templates']
 const SKIP_DIRS = new Set(['node_modules', 'vendor', 'dist', 'build', 'custom_apps', '.git'])
 const TEXT_FILE = /\.(vue|js|mjs|cjs|ts|tsx|jsx|php|html|json|md|twig)$/
