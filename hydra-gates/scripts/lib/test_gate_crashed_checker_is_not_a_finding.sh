@@ -578,7 +578,7 @@ class SettingsInitializer {
     }
 }
 PHP
-# gate-64: an AppHost adoption with no OpenRegister autoload prelude (ADR-040).
+# gate-64: an AppHost adoption with no OpenRegister autoload prelude (ADR-129 decision 1).
 cat > "${_hi_app}/lib/AppInfo/Application.php" <<'PHP'
 <?php
 namespace OCA\Hg\AppInfo;
