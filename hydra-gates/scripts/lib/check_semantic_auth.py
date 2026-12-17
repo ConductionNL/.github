@@ -29,12 +29,28 @@ This module:
       ``_SELF_AUTH_RE``; the exemption is matched against the
       comment-stripped source, so only code can earn it.
 
+The ADR-132 missing action gate (Decision 2 and 3): a ``#[NoAdminRequired]``
+method reached by POST, PUT, PATCH or DELETE carries a recognised guard in its
+body or in a same-class helper one call down:
+
+    - ``requireAction()``, the action matrix;
+    - an ``authorize<Thing>()`` per-object check;
+    - a tenant scope, a call whose name carries ``Tenant`` or ``Organisation``;
+    - an admin check, ``isAdmin*()`` or ``requireAdmin()``.
+
+A write with none of the four prints
+``rule=no-admin-required-write-without-action-gate``. The verbs come from
+``appinfo/routes.php`` and the route attributes (``controller_routes.py``),
+so the rule only runs when ``--routes-root`` names the app. A redundant
+``requireAction()`` under ``#[AuthorizedAdminSetting]`` prints a line that
+starts with ``NOTE``; it is not a finding.
+
 Prints one line per violation in the same format as the bash gate so
 ``run-hydra-gates.sh`` can consume it unchanged.
 
 Usage::
 
-    python3 scripts/lib/check_semantic_auth.py <php-file> [<php-file> ...]
+    python3 scripts/lib/check_semantic_auth.py [--routes-root <app>] <php-file> [<php-file> ...]
 
 Exits 0 always; the bash gate counts the printed lines.
 """
@@ -45,6 +61,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import controller_routes  # noqa: E402
 from source_scope import php_mask  # noqa: E402
 
 
@@ -622,6 +639,48 @@ def _has_admin_if_with_throw(body: str) -> bool:
     return False
 
 
+# The four guards ADR-132 Decision 2 accepts on a `#[NoAdminRequired]` write.
+_ACTION_GATE_RE = re.compile(
+    r"\brequireAction\s*\(|"
+    r"\bauthorize\w*\s*\(|"
+    r"(?:->|::)\s*\w*(?:[Tt]enant|[Oo]rgani[sz]ation)\w*\s*\(|"
+    r"\bisAdmin\w*\s*\(|"
+    r"\brequireAdmin\s*\(",
+)
+_REQUIRE_ACTION_RE = re.compile(r"\brequireAction\s*\(")
+
+
+def scan_writes(path: str, routes: dict) -> int:
+    """The missing action gate and the redundant-`requireAction()` note."""
+    cls, routed, by_name = controller_routes.routed_methods(path, routes)
+    findings = 0
+    for meth, verbs in routed:
+        if not controller_routes.is_write(verbs):
+            continue
+        reach = controller_routes.surface(meth, by_name)
+        if meth.has("NoAdminRequired") and not meth.has("PublicPage"):
+            if not _ACTION_GATE_RE.search(reach):
+                print(
+                    f"{path}:{meth.line} method={meth.name} "
+                    f"rule=no-admin-required-write-without-action-gate — "
+                    f"{'/'.join(sorted(verbs))} reaches this #[NoAdminRequired] method and "
+                    f"nothing in it, or in a helper it calls, checks the caller: no "
+                    f"requireAction(), no authorize<Thing>(), no tenant scope, no admin "
+                    f"check. Add $this->actionAuth->requireAction($user, '<domain>.<verb>') "
+                    f"for an action, or an authorize<Thing>() per-object check (ADR-132 "
+                    f"Decisions 2-4)."
+                )
+                findings += 1
+        elif meth.has("AuthorizedAdminSetting") and _REQUIRE_ACTION_RE.search(meth.body):
+            print(
+                f"NOTE {path}:{meth.line} method={meth.name} "
+                f"rule=redundant-require-action-under-admin-setting — "
+                f"#[AuthorizedAdminSetting] already admits only admins and delegated "
+                f"admins, so requireAction() here adds nothing (ADR-132 Decision 12)."
+            )
+    return findings
+
+
 def scan_file(path: str) -> int:
     try:
         with open(path, encoding="utf-8") as f:
@@ -671,7 +730,8 @@ def scan_file(path: str) -> int:
                     f"{path}:{line_no} method={name} "
                     f"rule=no-admin-required-annotation-with-admin-body — "
                     f"remove @NoAdminRequired (if REST endpoint) or use "
-                    f"#[AuthorizedAdminSetting(Application::APP_ID)] (if settings panel)"
+                    f"#[AuthorizedAdminSetting(<AdminSettingsClass>::class)] (if settings "
+                    f"panel; never Application::APP_ID, ADR-132 Decision 2)"
                 )
                 violations += 1
         if _PUBLIC_PAGE_HEAD_RE.search(head):
@@ -715,9 +775,16 @@ def scan_file(path: str) -> int:
 
 
 def main(argv: list[str]) -> int:
+    args = argv[1:]
+    routes = None
+    if len(args) >= 2 and args[0] == "--routes-root":
+        routes = controller_routes.route_verbs(args[1])
+        args = args[2:]
     total = 0
-    for path in argv[1:]:
+    for path in args:
         total += scan_file(path)
+        if routes is not None:
+            total += scan_writes(path, routes)
     return 0  # exit 0 always — caller counts printed lines
 
 

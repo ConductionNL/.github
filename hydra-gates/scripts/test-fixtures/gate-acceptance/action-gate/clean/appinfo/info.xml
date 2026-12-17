@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<id>actiongatefx</id>
+	<name>Action Gate Fixture</name>
+	<summary>Fixture app for the gate-9 missing action gate. Not a real app.</summary>
+	<description>Exists so the gate suite can drive an unguarded write through the real wrapper.</description>
+	<version>1.0.0</version>
+	<licence>agpl</licence>
+	<author>Conduction</author>
+	<namespace>ActionGateFx</namespace>
+	<category>tools</category>
+	<dependencies><nextcloud min-version="30" max-version="32"/></dependencies>
+</info>
