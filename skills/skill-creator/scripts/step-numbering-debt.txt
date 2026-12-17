@@ -1,0 +1,44 @@
+# step-numbering-debt.txt — skills whose step numbering pre-dates the rule.
+#
+# check_step_numbering.py reports these as WARN instead of FAIL, so the debt
+# cannot block an unrelated PR while it is worked off. This is a RATCHET:
+#
+#   - fix a skill with skill-creator/scripts/renumber_steps.py → remove it here
+#     in the same PR (the lint then enforces it);
+#   - never add a skill: a new or renumbered skill must simply pass;
+#   - `check_step_numbering.py --strict` ignores this file.
+#
+# Snapshot 2026-09-21 on development: 25 of 121 skills. Tracked in
+# https://github.com/ConductionNL/hydra/issues/685 — one PR per skill, remove
+# the name here in that PR. One name per line, `#` comments.
+#
+# Keep this list honest with `check_step_numbering.py --audit-allowlist`, which
+# reports entries that no longer fail, entries whose skill is gone, and skills
+# that fail without being listed. The first snapshot was generated without it
+# and missed opsx-plan-to-issues.
+
+blog-write
+create-pr
+feature-counsel
+journeydoc-add-story
+journeydoc-init
+opsx-apply-loop
+opsx-plan-to-issues
+report-out
+sync-docs
+team-architect
+team-backend
+team-frontend
+test-app
+test-counsel
+test-persona-annemarie
+test-persona-fatima
+test-persona-henk
+test-persona-janwillem
+test-persona-mark
+test-persona-noor
+test-persona-priya
+test-persona-sem
+test-scenario-run
+tutorial-write
+verify-global-settings-version

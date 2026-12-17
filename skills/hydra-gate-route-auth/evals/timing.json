@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-route-auth",
+  "run_at": "2026-06-11T09:22:55+00:00",
+  "scenarios": [
+    {
+      "id": "missing-auth-attribute",
+      "duration_s": 0.344
+    },
+    {
+      "id": "auth-attribute-present",
+      "duration_s": 0.359
+    },
+    {
+      "id": "public-page-attribute",
+      "duration_s": 0.342
+    }
+  ]
+}

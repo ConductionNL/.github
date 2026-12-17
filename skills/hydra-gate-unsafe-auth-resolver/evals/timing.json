@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-unsafe-auth-resolver",
+  "run_at": "2026-06-11T09:22:58+00:00",
+  "scenarios": [
+    {
+      "id": "fail-open-throwable",
+      "duration_s": 0.269
+    },
+    {
+      "id": "safe-resolver-throws",
+      "duration_s": 0.267
+    },
+    {
+      "id": "non-auth-method-throwable-allowed",
+      "duration_s": 0.265
+    }
+  ]
+}

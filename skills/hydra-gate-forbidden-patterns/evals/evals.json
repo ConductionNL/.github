@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-forbidden-patterns",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 2,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "var-dump-detected",
+      "description": "Positive \u2014 lib/Service/Foo.php contains var_dump \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\nclass Foo { public function debug() { var_dump('here'); } }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-debug",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "die-statement-detected",
+      "description": "Positive \u2014 lib/Service/Foo.php contains die() \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\nclass Foo { public function abort() { die('stop'); } }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-die",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "clean-implementation",
+      "description": "Negative \u2014 lib/Service/Foo.php has no forbidden patterns \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\nclass Foo { public function compute(): int { return 42; } }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m clean-add",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "var_dump($obj) left in lib/Service/Foo.php",
+      "die('something') guard in lib/Db/Mapper.php",
+      "error_log('debug') in lib/Controller/Bar.php",
+      "print_r($data) for inspection in lib/Service/Sync.php",
+      "dd() helper accidentally committed",
+      "dump() call from a dev environment",
+      "var_dump inside a service method",
+      "die statement guarding a missing dep",
+      "print_r in a BackgroundJob run() body",
+      "error_log used as a logger replacement"
+    ],
+    "should_not_trigger": [
+      "No forbidden helpers anywhere in lib/",
+      "var_dump only in tests/ (out of scope)",
+      "die only in scripts/ (out of scope)",
+      "error_log inside vendor/ (out of scope)",
+      "Code uses Psr\\Log\\LoggerInterface for logging",
+      "Comments mentioning var_dump (not code)",
+      "Variable named $dump (not a function call)",
+      "PR adds new lib/ file with clean code",
+      "PR only changes Vue files",
+      "PR docs-only"
+    ]
+  }
+}

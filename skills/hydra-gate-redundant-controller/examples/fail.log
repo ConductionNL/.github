@@ -1,0 +1,2 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-redundant-controller.log
+[gate-17] redundant-controller: FAIL — 4 pass-through method(s) — see /tmp/hydra-gate-redundant-controller.log

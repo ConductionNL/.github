@@ -1,0 +1,16 @@
+---
+name: app-versions-app
+description: "App Versions (id app_versions) — own Codeberg repo, reuses NC installer internals, psalm-stub + deploy gotchas"
+metadata:
+  node_type: memory
+  type: reference
+  originSessionId: 5fed6dfa-7629-4d60-a7cc-615bd9a3c291
+  hub: hub_platform
+  visibility: public
+---
+
+App Versions = roll back / install specific versions of installed NC apps. Lives at `apps-extra/app-versions/` (own git repo → `codeberg.org/Conduction/app-versions`, **development not protected** — direct push works). App **id is `app_versions`** (underscore) while the **dir is `app-versions`** (hyphen) — to deploy you MUST place it in the container as `custom_apps/app_versions` (dir name must match the id) or NC won't load it. NC range min 31 / max 33 (dev container is 32.0.5 → OK). `js/`+`css/` are gitignored build artifacts → `npm ci && npm run build` before deploy. Migration creates `oc_app_versions_pats` (PAT storage). Tests: `php vendor/bin/phpunit -c tests/phpunit-unit-only.xml` (119 tests; the default `tests/phpunit.xml` needs a live NC and fails with "Not installed").
+
+**2026-06-12 consolidation: app is ADMIN-SETTINGS-ONLY** — no `<navigation>` entry, no PageController/routes.php; UI at `/settings/admin/app_versions` (IIconSection "App Versions" + `Settings\Admin` renders the SPA via `TemplateResponse(..., renderAs: '')`; `/apps/app_versions/` correctly 404s). All outstanding work merged to development: PRs #14 install-diagnostics, #15 move-to-admin-settings, #16 Codeberg forge, #17 sources/tokens/trusted-sources admin UI, + union-merge of main (store notice, icons, community files; dev's docs scaffold beats main's un-renamed app-template docs — main's CNAME was still `app-template.conduction.nl`). Remaining branches (dependabot ×6, chore/composer-platform-8.3, secure/wip-2026-06-08c, feature/docs-site, beta) verified stale/superseded — no unmerged code anywhere. API routes via `#[ApiRoute]` attributes.
+
+**Psalm (errorLevel=1 + findUnusedCode) driven to 0 on 2026-06-08.** Key: the app deliberately reuses NC server-internal classes (`OC`, `OC_App`, `OC\Archive\TAR/ZIP`, `OC\Files\FilenameValidator`, `OC\AppFramework\Bootstrap\Coordinator`, `OC\DB\Connection`+`MigrationService`, `phpseclib\File\X509`, `PEAR_Error`, `Doctrine\DBAL\Schema\Table`) because OCP has no public API to install a *specific* app version. These aren't in `nextcloud/ocp`, so they're stubbed in `tests/stubs/server-internals.php` (wired via psalm.xml `<stubs>`; excluded from php-cs-fixer). `findUnusedCode` false-flags NC route/event/DI entry points → use class-level `@psalm-api` (controllers already used `@psalm-suppress UnusedClass`). Deprecations migrated: IConfig get/set/deleteAppValue→IAppConfig, Util::getVersion()→ServerVersion::getVersionString(), IAppManager::getInstalledApps()→getEnabledApps(), OCP\Files::rmdirr()→private recursive helper. Real bug fixed: 3-arg `version_compare()` returns **bool** not -1/0/1, so `=== 0/1/-1` checks in InstallerService were always-false dead code (broke already-installed early-return + upgrade/downgrade labels). See [[always-fix-preexisting]]. CI gate = org reusable `quality.yml` (enable-psalm/phpstan/newman) which runs against a full NC tree (so OC\ internals resolve there too).

@@ -12,6 +12,12 @@ driven by known numbers on real git histories:
      the head no longer rates FAILS; --base-ref measures the merge base, not
      the base branch tip; a change that lowers or deletes the committed floor
      file FAILS even when the measurement holds.
+  1b. COMPARE AGAINST THE COMMITTED FLOOR: a head that stays within the
+     tolerance of its base but ends below the floor FAILS (the slide that
+     merge-base comparisons let through one 0.01 at a time); a head above the
+     floor PASSES; where the base is already below the floor, a head equal to
+     the base PASSES and a head below the base FAILS with no tolerance; the
+     floor is read from the head clone, or from --floor for JSON trees.
   2. AGAINST-FLOOR: below the floor FAILS, at the floor PASSES, no floor file
      is exit 4.
   3. RAISE: no floor writes the first one; every value higher or equal with
@@ -195,6 +201,64 @@ class FloorTest(unittest.TestCase):
         rc, out = run("compare", base, head)
         self.assertEqual(rc, 1)
         self.assertIn("deletes", out)
+
+    # 1b. compare against the committed floor
+    def floor_file(self, **props):
+        path = os.path.join(self.root, "floor.json")
+        with open(path, "w") as fh:
+            json.dump({"overall": None, "properties": props}, fh)
+        return path
+
+    def test_slide_within_tolerance_but_below_the_floor_fails(self):
+        floor = self.floor_file(unit_size=3.25)
+        rc, out = run("compare", self.json_tree("b", ratings(unit_size=3.24)),
+                      self.json_tree("h", ratings(unit_size=3.23)), "--floor", floor)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("below the committed floor: unit_size 3.23 (floor 3.25)", out)
+
+    def test_same_slide_without_a_floor_passes(self):
+        rc, out = run("compare", self.json_tree("b", ratings(unit_size=3.24)),
+                      self.json_tree("h", ratings(unit_size=3.23)))
+        self.assertEqual(rc, 0, out)
+
+    def test_above_the_floor_passes(self):
+        floor = self.floor_file(unit_size=3.00, unit_interfacing=2.90)
+        rc, out = run("compare", self.json_tree("b", BASE),
+                      self.json_tree("h", ratings(unit_size=3.19)), "--floor", floor)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("none ends below the committed floor", out)
+
+    def test_base_below_the_floor_may_hold_but_not_slide(self):
+        floor = self.floor_file(unit_interfacing=3.20)
+        rc, out = run("compare", self.json_tree("b", BASE), self.json_tree("h", BASE), "--floor", floor)
+        self.assertEqual(rc, 0, out)
+        rc, out = run("compare", self.json_tree("b", BASE),
+                      self.json_tree("h", ratings(unit_interfacing=2.89)), "--floor", floor)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("already under it: unit_interfacing 2.90 -> 2.89 (floor 3.20)", out)
+
+    def test_base_below_the_floor_may_rise(self):
+        floor = self.floor_file(unit_interfacing=3.20)
+        rc, out = run("compare", self.json_tree("b", BASE),
+                      self.json_tree("h", ratings(unit_interfacing=3.00)), "--floor", floor)
+        self.assertEqual(rc, 0, out)
+
+    def test_base_ref_reads_the_committed_floor_of_the_head(self):
+        repo = self.repo("app", BASE)
+        self.commit(repo, ratings(module_coupling=4.05), floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        self.git(repo, "checkout", "-q", "-b", "feature")
+        self.commit(repo, ratings(module_coupling=4.04), floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        rc, out = run("compare", repo, "--base-ref", "development")
+        self.assertEqual(rc, 0, out)
+        self.commit(repo, ratings(module_coupling=4.03), floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        self.git(repo, "checkout", "-q", "development")
+        self.commit(repo, ratings(module_coupling=4.04), "development slid within tolerance",
+                    floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        self.git(repo, "checkout", "-q", "feature")
+        self.git(repo, "merge", "-q", "-X", "ours", "--no-edit", "development")
+        rc, out = run("compare", repo, "--base-ref", "development")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("module_coupling 4.03 (floor 4.05)", out)
 
     # 2. against-floor
     def test_below_the_floor_fails(self):

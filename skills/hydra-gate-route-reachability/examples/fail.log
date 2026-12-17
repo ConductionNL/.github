@@ -1,0 +1,2 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-route-reachability.log
+[gate-14] route-reachability: FAIL — 3 unrouted method(s) or wrong-target route(s) — see /tmp/hydra-gate-route-reachability.log

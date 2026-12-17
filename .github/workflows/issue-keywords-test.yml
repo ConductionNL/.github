@@ -1,0 +1,21 @@
+name: Issue keywords self-test
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/check-issue-keywords.py'
+      - 'scripts/test-check-issue-keywords.py'
+      - '.github/workflows/issue-keywords*.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    # One stdlib Python script, no network; seconds.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/test-check-issue-keywords.py

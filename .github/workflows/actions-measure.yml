@@ -1,0 +1,80 @@
+# Actions measurement: the previous 24 hours of GitHub Actions across the
+# ConductionNL organisation, once a day.
+#
+# What it records (scripts/actions-measure.py): runs per workflow, by outcome
+# and trigger; the cancelled share; the runs queued at measurement and the
+# age of the oldest; runner-minutes per workflow, sampled (10 runs per
+# workflow and outcome, jobs' completed_at minus started_at, the mean times
+# the run count); and the release queue wait (run created to first job
+# started, from the release runs in the sample). The result is the job
+# summary plus one JSON artifact, with the targets beside the figures:
+# under 350 runner-hours a day, under 20% cancelled, release queue wait
+# under 5 minutes.
+#
+# It reads the REST API only. The token is FLEET_DISPATCH_TOKEN, an existing
+# organisation secret that can see every repository; without it the run falls
+# back to GITHUB_TOKEN, which sees the public repositories only. No new secret.
+#
+# The script's own tests run first, on every run and on a pull request that
+# changes it, so a broken estimate cannot publish a figure.
+name: Actions measurement
+
+on:
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: 'Window in hours, ending now'
+        required: false
+        default: '24'
+      sample:
+        description: 'Runs sampled per workflow and outcome'
+        required: false
+        default: '10'
+  pull_request:
+    paths:
+      - scripts/actions-measure.py
+      - scripts/test-actions-measure.py
+      - .github/workflows/actions-measure.yml
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: actions-measure-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Measure the last 24 hours of Actions
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test the script
+        run: |
+          python3 scripts/test-actions-measure.py
+          python3 scripts/test-actions-measure.py --positive-control
+
+      - name: Measure
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN || github.token }}
+          HOURS: ${{ inputs.hours || '24' }}
+          SAMPLE: ${{ inputs.sample || '10' }}
+        run: |
+          python3 scripts/actions-measure.py --org "${{ github.repository_owner }}" \
+            --hours "$HOURS" --sample "$SAMPLE" --out actions-measure.json
+
+      - name: Upload the measurement
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: actions-measure-${{ github.run_id }}
+          path: actions-measure.json
+          retention-days: 90

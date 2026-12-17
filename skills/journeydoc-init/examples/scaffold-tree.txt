@@ -1,0 +1,29 @@
+# Sample scaffold dropped by /journeydoc-init on a Conduction app.
+# The skill opens a PR that adds these 8 artifacts and wires the domain
+# across CNAME + Docusaurus url + the docs-deploy workflow. See ADR-030.
+
+tutorials/
+├── user/
+│   ├── intro.md                 # generated page-1 stub
+│   └── _category_.json          # sidebar config (label, position)
+├── admin/
+│   ├── intro.md
+│   └── _category_.json
+└── _meta.json                   # global tutorials meta
+
+docs-capture/
+├── docs-screenshots.spec.ts     # Playwright capture spec (one
+│                                # describe()/test() block per page)
+└── output/                      # generated PNGs land here (git-ignored)
+
+playwright.config.ts             # +docs-capture project block
+
+docusaurus.config.js             # +tutorials sidebar + url + favicon
+
+CNAME                            # docs.<app-slug>.conduction.nl
+
+.github/workflows/
+└── deploy-docs.yml              # build docusaurus + push to gh-pages
+
+# After the PR merges the docs site is reachable at the CNAME domain,
+# and /journeydoc-add-story / /journeydoc-instrument extend it from there.

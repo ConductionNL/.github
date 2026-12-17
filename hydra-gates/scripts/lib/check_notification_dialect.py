@@ -194,13 +194,22 @@ def scheduled_filter_problems(filter_):
 
 
 def created_filter_problems(filter_):
-    """(field, reason) when a created filter is not the {field, operator, value|values} object createdFilterMatches() reads."""
-    if not isinstance(filter_, dict):
-        return [("filter", "a created filter must be one {field, operator, value|values} object")]
+    """(field, reason) for a created filter the engine cannot run.
+
+    OpenRegister's NotificationTriggerMatcher::createdTriggerMatches() reads two
+    shapes: the single {field, operator, value|values} object, and, when the
+    filter has no "field" key (isClauseFilter), the scheduled grammar (a map of
+    field to condition whose entries are ANDed, or all/any), evaluated by the
+    same ScheduledFilterEvaluator the scheduled path uses (openregister #12241).
+    A map-shaped created filter is therefore checked as a scheduled one.
+    """
+    if not isinstance(filter_, dict) or filter_ == {}:
+        return [("filter", "a created filter must be one {field, operator, value|values} object or a scheduled-grammar map")]
+    if "field" not in filter_:
+        return scheduled_filter_problems(filter_)
     field = filter_.get("field")
     if not isinstance(field, str) or field == "":
-        keys = ", ".join(sorted(str(key) for key in filter_)) or "nothing"
-        return [("filter", f'a created filter is one {{field, operator, value|values}} object; this one names {keys}')]
+        return [("filter", 'a created filter\'s "field" must be a non-empty string')]
     operator = filter_.get("operator", "equals")
     if operator not in GRAMMAR["createdOperators"]:
         return [(field, f'a created filter knows {", ".join(GRAMMAR["createdOperators"])}; {operator!r} is read as equals')]

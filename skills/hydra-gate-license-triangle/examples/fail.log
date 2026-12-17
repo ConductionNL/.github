@@ -1,0 +1,4 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-license-triangle.log
+[gate-28] license-triangle: FAIL — 1 file(s) with @license != composer.json — see /tmp/hydra-gate-license-triangle.log
+# /tmp/hydra-gate-license-triangle.log content:
+#   lib/Controller/PageController.php file_license=MIT composer_license=EUPL-1.2 rule=license-triangle-drift

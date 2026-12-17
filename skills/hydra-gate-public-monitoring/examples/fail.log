@@ -1,0 +1,4 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-public-monitoring.log
+[gate-30] public-monitoring: FAIL — 1 monitoring endpoint(s) missing @PublicPage — see /tmp/hydra-gate-public-monitoring.log
+# /tmp/hydra-gate-public-monitoring.log content:
+#   lib/Controller/HealthController.php:8 method=index rule=monitoring-endpoint-missing-public-page

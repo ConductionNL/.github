@@ -1,0 +1,45 @@
+name: Issue keywords
+
+# Fails a pull request whose body or commit messages close an issue that
+# someone else opened (Ruben, 17 Dec 2026). Use `Refs #N` there; the reporter
+# closes it after checking. Our own tracking issues keep `Closes #N`.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: reusable-issue-keywords-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # A draft pull request runs no CI (ADR-144); leaving draft runs this check.
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    # A few API calls and one small script; no checkout of the caller.
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the checker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/ConductionNL/.github/contents/scripts/check-issue-keywords.py \
+            -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/check-issue-keywords.py"
+      - name: Check closing keywords
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" --jq '.[].commit.message' > "$RUNNER_TEMP/commits.txt"
+          python3 - <<'PY' > "$RUNNER_TEMP/texts.json"
+          import json, os
+          print(json.dumps([os.environ.get("PR_BODY", ""), open(os.environ["RUNNER_TEMP"] + "/commits.txt").read()]))
+          PY
+          python3 "$RUNNER_TEMP/check-issue-keywords.py" "$PR_AUTHOR" "$REPO" "$RUNNER_TEMP/texts.json"

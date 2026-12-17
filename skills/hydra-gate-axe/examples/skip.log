@@ -1,0 +1,4 @@
+# Sample output when the gate is silently skipped — tests/axe/report.json was not produced.
+# The gate prints nothing in this case. No PASS, no FAIL line. This matches gate-4 (composer-audit)
+# behavior when composer.json is absent. To activate the gate, wire axe-core into the browser-tests
+# step per the canonical Playwright snippet in this skill's SKILL.md.

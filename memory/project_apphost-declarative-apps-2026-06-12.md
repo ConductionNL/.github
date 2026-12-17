@@ -1,0 +1,20 @@
+---
+name: apphost-declarative-apps-2026-06-12
+description: AppHost programme — 22 chained OpenSpecs authored (hydra ADR-040 → OR engine+boilerplate → 16 apps + 2 demo); declarative observability via manifest block; key per-app findings
+metadata:
+  node_type: memory
+  type: project
+  originSessionId: fb3da10c-19f0-4dff-80ac-232efe74a52f
+  hub: hub_programmes
+  visibility: public
+---
+
+2026-06-12: authored the full **OpenRegister AppHost** spec programme (NOT yet implemented, NOT committed). Goal: fleet boilerplate (~180 near-dup PHP files: Health/Metrics/Dashboard/Preferences/Settings controllers, SettingsService, InitializeSettings, DeepLink listener, AdminSettings/Section, ActionAuth) moves to `OCA\OpenRegister\AppHost\`; health/metrics become a declarative `observability` block in src/manifest.json (5 check types: database/filesystem/appEnabled/appConfig/orAvailable; 6 metric kinds: objectCount/objectSum/tableCount/appConfig/provider + implicit info/up). Composer-package option REJECTED (vendor/ class-collision in NC shared process). Minimal app target = info.xml + routes.php stub (`Routes::standard()`) + Application.php stub (`Bootstrap::register()`) + manifest + register JSON + SVGs.
+
+**Chain (depends_on slugs)**: hydra `adr-040-declarative-observability` (next free ADR number is 040; two ADR-037s exist) → openregister `apphost-observability-engine` + `apphost-boilerplate-controllers` → `openregister-adopt-apphost` (dogfood) + 16× `adopt-apphost` (opencatalogi, openconnector, docudesk, pipelinq, procest, shillinq, decidesk, launchpad, doriath, larpingapp, softwarecatalog, zaakafhandelapp, scholiq, nldesign, openbuild, planix) + 2× `apphost-tutorial-overwrite` (petstore, nextcloud-app-template — demo apps KEEP code, three-layer teaching structure: declarative / override-subclass / IMetricsProvider).
+
+**Gate-22 blocker**: the observability block must land in the canonical `@conduction/nextcloud-vue` app-manifest schema first or every adopting PR fails manifest validation.
+
+**Latent bugs found by the spec audit — FIXED locally 2026-06-12 (uncommitted!)**: procest MetricsController LIKE '%aak%'/'%taak%' → eq title 'Case'/'Task' (was counting zaaktypeInformatieobjecttype / nothing); opencatalogi directory metric → eq 'Listing' (no directory schema exists) + health got @PublicPage; docudesk pdf/anon counters now incremented (PdfService::generatePdf choke point + AnonymizationService::anonymizeDocument success path, IAppConfig injected, test updated) + health @PublicPage; openconnector info.xml: repair-steps wired (InitializeRegister+InitializeActions, post-migration, procest element order) + nav route fixed dashboard.page→ui.dashboard; petstore METRIC_PREFIX 'app_template'→'petstore'. All php -l clean, info.xml well-formed. **Left to adoption specs deliberately**: shillinq JSON metrics (consumer check), nldesign public→admin metrics (scraper-breaking), doriath/openbuild auth gates (possibly deliberate/security review), docudesk dead documents_total (dies with migration). Still-open: doriath real table is `doriath_enc_suites` (not _encryption_suites — catalogue was wrong, spec corrected).
+
+**Engine extras forced by fleet reality**: `labelMap` column→label rename (openconnector status_code→status), labelDefaults must cover empty-string not just NULL (launchpad), graceful zero-emission on missing tables (openconnector drained tables), statusCodePolicy always200 + cors (decidesk REQ-API-004, found at archived change 2026-05-11-p4-integration; real URL /api/v1/health), cacheTtl 30/60 (procest APCu parity). nldesign + planix are Tier 0 (NO src/manifest.json — adoption creates it); nldesign has NO OR dependency (A/B adjudication, A recommended). launchpad keeps routes.php verbatim (deepLink catch-all ordering load-bearing) and prefix stays `launchpad_` despite store id mydash. Tutorial work: academy parts 1+2 heavy rewrite, 3-6 targeted, new part 9 `2026-06-12-build-an-app-tutorial-9-apphost-observability`; app-create skill (concurrentie-analyse repo) coordination pending.
