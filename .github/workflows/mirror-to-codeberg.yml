@@ -40,7 +40,8 @@ jobs:
   mirror:
     name: Mirror to Codeberg
     runs-on: ubuntu-latest
-    if: github.repository_owner == 'ConductionNL' && github.event.repository.private == false
+    # The organisation variable CODEBERG_MIRROR_PAUSED=true skips the mirror (no red run) while Codeberg's quota is full.
+    if: github.repository_owner == 'ConductionNL' && github.event.repository.private == false && vars.CODEBERG_MIRROR_PAUSED != 'true'
     timeout-minutes: 300
     steps:
       - name: Clone branches and tags from GitHub
