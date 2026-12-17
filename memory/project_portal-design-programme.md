@@ -1,0 +1,25 @@
+---
+name: portal-design-programme
+description: "Redesign of the learniq and dossiq sites on portaliq /site per visitor persona, plus all NL Design System components as drag-and-drop widgets; ledger, mockup canvas and Ruben's scope answers (2026-10-02)"
+metadata:
+  node_type: memory
+  type: project
+  originSessionId: cba7bd20-45b6-47b7-91a6-d15d3b41d193
+  modified: 2026-10-02T14:28:17.958Z
+  hub: hub_programmes
+  visibility: public
+---
+
+Ruben, 2026-10-02: redesign the learniq and dossiq customer sites on portaliq `/site` for the personas that visit them, after comparing our NL Design components with NL Portal (Den Haag), Open Formulieren ("mijn formulieren") and the Open Inwoner Platform ("inwonersportaal"). Added mid-run: basically ALL NL Design System components should be available as drag-and-drop widgets in the site editor.
+
+His scope answers (AskUserQuestion, 2026-10-02): HTML mockups first, build only after he approves them; dossiq for residents, businesses (eHerkenning) AND machtigen, in a new "(EXAMPLE) gemeente" theme; learniq for guardian, pupil, workplace trainer and external assessor; adopt the `@gemeente-denhaag` CSS for the missing mijn-omgeving components.
+
+State 2026-10-03: mockups approved; MERGED into development: specs portaliq#1110, learniq#1641, thematiq#892, hydra#738, builds thematiq#899 (gemeente theme, Den Haag tokens, 51/51 sets pass contrast) and portaliq#1111 (theme bridge + bundled fonts link, via filter, page keys), plus fix portaliq#1116. OPEN: learniq#1647 (data groundwork; waits on PHPUnit), portaliq#1123 (mandate spec: company holds as kvk, blocked on T0 = eHerkenning KVK claim), dossiq#3249 (specs; waits on #3245). Ruben allowed admin merges and :8090 deploys for this programme on 3 Oct. Canvas https://claude.ai/artifact/NDq6VA42Qnw9nQxB6RhFm5. Not built yet: the mijn-omgeving components, widget palette waves, multi-step forms, app page declarations.
+
+**Why:** both sites work but render every page as a generic schema table or raw field dump; only 3 of the 101 NL Design System components are placeable widgets and 44 are missing.
+
+**How to apply:** resume from `~/memcap-work/portal-design/STATE.md`; the widget matrix is `nlds-widget-matrix.md` and the mockup source is `canvas/project/` beside it. Related: [[site-parity-programme]], [[woo-journey-programme]], [[app-theming-belongs-to-nldesign]].
+
+**State through 2026-10-05.** Merged into development, beyond the 3 Oct list: portaliq #1123 (mandate spec), #1127/#1131/#1133/#1134/#1147/#1150 (mijn-omgeving component waves 2 to 6 and fixes), #1129 (service worker), #1130/#1137/#1139/#1145 (forms waves 1 to 3, action `requiredFields`; forms wave 4 drafts #1152 and the tile fix #1155 were opened but their merge is not in the transcript, check before relying on them), #1140/#1143 (stored-page schema), #1156/#1174/#1178 (risky tests, version pin, card `titleFields`), #1160/#1162/#1167/#1171 (widget palette waves 1 to 4), #1169 (palette e2e), #1182 (palette as non-modal side panel), #1183 (missing home page reported in admin); learniq #1647/#1671/#1673/#1675/#1677/#1679/#1680/#1683/#1685/#1686/#1700 (pages for all four audiences, invited trainer may assess, invitation commands, e2e for pupil/trainer/assessor, follow-up specs, internship hours); dossiq #3249/#3257/#3258/#3270/#3276 (resident site, Woo in 4 form steps, public steps per case type, stub drift fix); thematiq #899/#979/#1025/#1038/#1082/#1089 (gemeente theme, header title, honest audit and fonts, 58 sets selectable, contrast labels, Den Haag 81/87); openregister #4280. Ruben's decisions: mandates held by the company as `kvk:` with an admin-configurable KVK claim (unverified until a real eHerkenning broker); a private person may authorise by invitation; five public Woo status steps (form keeps 4 steps); finish sites before palette; all four follow-ups specced; a trainer may assess on an invitation (assurance level recorded, school floor setting); palette becomes a non-modal side panel; "Documenten" over "Stukken"; a portal without a home page is a configuration error shown in the admin UI, no signed-in redirect to /mijn. Still open: practical exam assessment (needs `Signature.subjectKind` widened, held for Ruben), permission slips, trainer activating a placement. Canvas moved to https://claude.ai/artifact/NDq6VA42Qnw9nQxB6RhFm5 after an account switch (41 boards incl. 29 Woo journey boards). Test instance :8090 = containers `lqtmp-nc`/`lqtmp-db`, apps mounted from `~/memcap-work/lq-throwaway/apps`.
+
+**Ledger rebuilt 2026-10-09.** The disk cleanup of 2026-10-09 deleted `~/memcap-work/portal-design/STATE.md` unarchived (it sat beside the clones, not in one). It was rebuilt from session transcripts at the same path: the base is the last full Read (2026-10-04 13:20), plus the 33 `cat >>` appends replayed word for word in time order up to the last one on 2026-10-05 (1,004 lines). `RECOVERED.md` beside it and a marker inside the file say what was rebuilt. Anything written to it by other means after 2026-10-04 13:20 may be missing; cross-check against merged PRs before trusting an "open" item. See [[disk-cleanup-traps]].
