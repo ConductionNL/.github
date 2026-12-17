@@ -17,7 +17,7 @@ on:
         description: "PHP used by the merge-hygiene syntax check"
         required: false
         type: string
-        default: "8.3"
+        default: "8.4"
       codeql-languages:
         description: 'JSON array of CodeQL languages, e.g. ["javascript-typescript","actions"]; [] switches CodeQL off'
         required: false
@@ -35,7 +35,8 @@ permissions:
 jobs:
   hygiene:
     name: Conflict markers and PHP syntax
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    # A draft pull request runs no CI (ADR-144).
+    if: (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -81,7 +82,8 @@ jobs:
 
   l10n:
     name: l10n coverage (en.json)
-    if: inputs.l10n && (github.event_name == 'push' || github.event_name == 'pull_request')
+    # A draft pull request runs no CI (ADR-144).
+    if: (inputs.l10n && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -96,7 +98,16 @@ jobs:
 
   codeql:
     name: Analyze (${{ matrix.language }})
-    if: inputs.codeql-languages != '[]' && github.event_name != 'workflow_dispatch'
+    # A draft pull request runs no CI (ADR-144). CodeQL runs towards releases
+    # only (ADR-145): pull requests into and pushes on beta and stable*, plus
+    # the caller's weekly schedule on main. Not on pull requests into main,
+    # not on every push to main.
+    if: >-
+      inputs.codeql-languages != '[]' && github.event_name != 'workflow_dispatch'
+      && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+      && (github.event_name == 'schedule'
+          || (github.event_name == 'pull_request' && (github.base_ref == 'beta' || startsWith(github.base_ref, 'stable')))
+          || (github.event_name == 'push' && (github.ref == 'refs/heads/beta' || startsWith(github.ref, 'refs/heads/stable') || startsWith(github.ref, 'refs/tags/'))))
     runs-on: ubuntu-latest
     permissions:
       security-events: write

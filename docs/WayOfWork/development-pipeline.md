@@ -126,7 +126,15 @@ A test that passes whatever the code does proves nothing. So the rules ask for t
 
 Code that works today can still be too hard to change tomorrow. We score maintainability per app on the ISO 25010 model, from one to five stars. It counts how much code sits in units that are too long, too complex or take too many parameters, plus duplication.
 
-Gate 122 holds the line on new work. A unit a pull request adds or edits fails when it has more than 60 lines of code, a McCabe complexity above 10, or five or more parameters. A new duplicated fragment of six lines or more fails too. A unit that was already over the bound, and did not get worse, is inherited.
+Gate 122 holds the line on new work at the five-star unit bounds. A unit a pull request adds fails when it has more than 15 lines of code, a McCabe complexity above 5, or three or more parameters, constructors included. A unit it edits fails when the edit pushes it over one of those bounds, or makes it worse while it is already over. A unit that was already over the bound, and did not get worse, is inherited, and so is every unit the change does not touch. A new duplicated fragment of six lines or more fails too. The bounds can be set per run with `--max-nloc`, `--max-ccn` and `--max-params`, or `HYDRA_GATE_SIG_MAX_NLOC`, `HYDRA_GATE_SIG_MAX_CCN` and `HYDRA_GATE_SIG_MAX_PARAMS`.
+
+#### Staying inside the unit bounds
+
+Constructors are the hard case: a new service easily injects three to eleven collaborators. Do not hide them in a "dependencies bundle" object that only exists to shrink the parameter list; that moves the coupling, it does not remove it.
+
+- Split a service by responsibility, so each part needs at most two collaborators.
+- Pass parameters that belong together as one value object (a request, a period, a target).
+- Keep extracted helpers to at most two parameters; when several helpers share state, put it on a small context object that the helpers receive.
 
 The gate ships as a warning for now, so the fleet can catch up before it blocks. The current rating of every app is on the [Quality matrix](../hydra/operations/quality-scores.mdx).
 

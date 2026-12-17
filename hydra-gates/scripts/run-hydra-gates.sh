@@ -1054,6 +1054,47 @@ if [ -d lib ]; then
         || true)
 fi
 # ---------------------------------------------------------------------------
+# A CLASS-NAME SEAM IS ALSO ADOPTION (learniq)
+# ---------------------------------------------------------------------------
+# An app that must degrade when OpenRegister is disabled guards the call with
+# class_exists(), and an app that unit-tests that guard keeps the class name in
+# a constant its tests can swap:
+#
+#     public const BOOTSTRAP_CLASS = 'OCA\\OpenRegister\\AppHost\\Bootstrap';
+#     $bootstrapClass = ($classes['bootstrap'] ?? self::BOOTSTRAP_CLASS);
+#     $bootstrapClass::register(context: $context, adoption: ...);
+#
+# The literal `Bootstrap::register(` never appears, so the detector above
+# answered "not adopted" and gates 5 and 14 reported health#index,
+# metrics#index and both preference routes as controller-class-not-found on
+# learniq main, routes the engine aliases at runtime.
+#
+# Judged as narrowly as its siblings, because it admits missing controllers:
+# in the SAME file, in non-comment code, (a) a quoted string that is EXACTLY
+# the engine's Bootstrap FQCN (the closing quote right after `Bootstrap`, so
+# `...\AppHost\NoSuchBootstrap` or `...\Bootstrap\Other` do not count) or
+# `AppHost\Bootstrap::class`, AND (b) a static `register(` call on a VARIABLE.
+# Control pair: `class-seam/` (exempt) and `class-seam-other/` (the same file
+# with the constant naming the app's own Bootstrap: all routes MUST be
+# reported).
+if [ "${_HYDRA_APPHOST}" -eq 0 ] && [ -d lib ]; then
+    while IFS= read -r _ah_f; do
+        [ -f "${_ah_f}" ] || continue
+        _ah_code=$(_php_code_only "${_ah_f}")
+        printf '%s\n' "${_ah_code}" \
+            | grep -qE '\$[A-Za-z_][A-Za-z0-9_]*::register[[:space:]]*\(' || continue
+        printf '%s\n' "${_ah_code}" \
+            | grep -qE "['\"]\\\\*OCA\\\\+OpenRegister\\\\+AppHost\\\\+Bootstrap['\"]|AppHost\\\\+Bootstrap::class" \
+            || continue
+        _HYDRA_APPHOST=1
+        _HYDRA_APPHOST_SITE="${_ah_f}"
+        break
+    done < <(_enum_tracked '\.php$' lib \
+        | tr '\n' '\0' \
+        | xargs -0 -r grep -lE '\$[A-Za-z_][A-Za-z0-9_]*::register[[:space:]]*\(' 2>/dev/null \
+        || true)
+fi
+# ---------------------------------------------------------------------------
 # DIRECT GENERIC REGISTRATION IS ALSO ADOPTION (planix)
 # ---------------------------------------------------------------------------
 # `Bootstrap::register()` is the one-call convenience, not the definition of
