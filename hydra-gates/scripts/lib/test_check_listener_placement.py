@@ -763,5 +763,26 @@ class RegistrarFilesTest(unittest.TestCase):
             self.assertTrue(clp.analyse_listener(path)['defers'])
 
 
+class DocblockAboveAMultiLineAttribute(unittest.TestCase):
+    """The docblock is found above a whole multi-line attribute stack."""
+
+    LINES = [
+        "    /**",
+        "     * Handle it.",
+        "     */",
+        "    #[AsListener(",
+        "        event: 'x', // ) ]",
+        "    )]",
+        "    #[Priority(5)]",
+        "    public function handle(Event $event): void {",
+    ]
+
+    def test_docblock_found_above_the_attributes(self):
+        self.assertEqual(clp._docblock_above(self.LINES, 7)[0].strip(), "/**")
+
+    def test_CONTROL_no_docblock_answers_empty(self):
+        self.assertEqual(clp._docblock_above(self.LINES[3:], 4), [])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
