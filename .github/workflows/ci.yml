@@ -1,0 +1,133 @@
+# ADR-141 Decision 2: the central orchestrator an app's ci.yml calls for every
+# concern except `quality` and `branch-protection`, which the app calls directly
+# so their required check names stay byte-identical (ADR-141 Decision 3).
+#
+# The app passes facts, never a job list. Which concern runs for which event is
+# decided here, once, for the whole fleet.
+name: App CI orchestrator
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: "Nextcloud app id"
+        required: true
+        type: string
+      php-version:
+        description: "PHP used by the merge-hygiene syntax check"
+        required: false
+        type: string
+        default: "8.4"
+      codeql-languages:
+        description: 'JSON array of CodeQL languages, e.g. ["javascript-typescript","actions"]; [] switches CodeQL off'
+        required: false
+        type: string
+        default: '["javascript-typescript", "actions"]'
+      l10n:
+        description: "Run `npm run test:l10n` (the app has the script)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Conflict markers and PHP syntax
+    # A draft pull request runs no CI (ADR-144).
+    if: (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: No unresolved conflict markers
+        run: |
+          set -euo pipefail
+          if git grep -nE '^(<{7}|={7}|>{7})( |$)' -- \
+               '*.php' '*.js' '*.mjs' '*.ts' '*.vue' '*.json' '*.yml' '*.yaml' '*.css' '*.scss' \
+               ':!vendor' ':!node_modules' ':!*.lock' ':!tests/fixtures' ':!.claude' \
+               ':!**/evals/**' ':!**/fixtures/**' > /tmp/markers.txt; then
+            echo "::error::Unresolved merge conflict markers are committed. This branch does not build."
+            cat /tmp/markers.txt
+            exit 1
+          fi
+          echo "No conflict markers."
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ inputs.php-version }}
+          coverage: none
+      - name: PHP syntax
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r f; do
+            php -l "$f" > /dev/null 2>&1 || { echo "::error file=$f::PHP syntax error"; php -l "$f" || true; fail=1; }
+          done < <(git ls-files '*.php' | grep -v '^vendor/' | grep -v '^tests/fixtures/')
+          exit "$fail"
+      - name: JSON parses
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f" \
+              || { echo "::error file=$f::invalid JSON"; fail=1; }
+          done < <(git ls-files 'composer.json' 'package.json' 'appinfo/*.json' 'lib/Settings/**/*.json' \
+                     | grep -v '^vendor/' | grep -v '^node_modules/' \
+                     | grep -v '/\.vscode/' | grep -v '^lib/Resources/template/')
+          exit "$fail"
+
+  l10n:
+    name: l10n coverage (en.json)
+    # A draft pull request runs no CI (ADR-144).
+    if: (inputs.l10n && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Check l10n coverage
+        run: npm run test:l10n
+
+  codeql:
+    name: Analyze (${{ matrix.language }})
+    # A draft pull request runs no CI (ADR-144). CodeQL runs towards releases
+    # only (ADR-145): pull requests into and pushes on beta and stable*, plus
+    # the caller's weekly schedule on main. Not on pull requests into main,
+    # not on every push to main.
+    if: >-
+      inputs.codeql-languages != '[]' && github.event_name != 'workflow_dispatch'
+      && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+      && (github.event_name == 'schedule'
+          || (github.event_name == 'pull_request' && (github.base_ref == 'beta' || startsWith(github.base_ref, 'stable')))
+          || (github.event_name == 'push' && (github.ref == 'refs/heads/beta' || startsWith(github.ref, 'refs/heads/stable') || startsWith(github.ref, 'refs/tags/'))))
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.codeql-languages) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - name: Analyse
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}

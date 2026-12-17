@@ -59,6 +59,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from exclusion_reason import exclude_pattern, is_reason_bearing  # noqa: E402
 from source_scope import php_mask  # noqa: E402
+from attribute_routes import collect as collect_attribute_routes  # noqa: E402
 from controller_resolver import route_names_by_file  # noqa: E402
 
 GATE_NUM = 25
@@ -321,6 +322,14 @@ def parse_route_urls(routes_path: Path) -> dict[str, list[str]]:
                 _top_level_only(text, struct, span[0] + 1, span[1]))
             if url_m is not None:
                 url = url_m.group(1)
+        routes.setdefault(name, [])
+        if url and url not in routes[name]:
+            routes[name].append(url)
+    # A route declared by #[FrontpageRoute]/#[ApiRoute] on a lib/Controller
+    # method is registered next to routes.php and is just as reachable; without
+    # it a newly exposed attribute-routed endpoint was never asked for a test.
+    for name, _kind, _verb, url, _loc in collect_attribute_routes(
+            str(routes_path.parent.parent), lcfirst=True)[0]:
         routes.setdefault(name, [])
         if url and url not in routes[name]:
             routes[name].append(url)

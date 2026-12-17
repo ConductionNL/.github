@@ -1,15 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://conduction.nl/schemas/integriq/connections.schema.json",
-  "$comment": "Vendored for gate-116 (connections-declaration) from ConductionNL/integriq lib/Settings/connections.schema.json at commit 64b437fc2df24827985ce6e919fe5e47c5205617 (integriq#1996 amended by #2010, #2022 and #2024, development). Integriq owns this file. To update it, copy the file again and change the commit here and in SOURCE_COMMIT in scripts/lib/check_connections_declaration.js.",
+  "$comment": "Vendored for gate-116 (connections-declaration) from ConductionNL/integriq lib/Settings/connections.schema.json at commit 9b78159b98e1c1665a969fe465535d16ca7f7dfc (integriq#4798, passwork-source: withholdBodies and passHeaders; also carries residency), main. Integriq owns this file. To update it, copy the file again and change the commit here and in SOURCE_COMMIT in scripts/lib/check_connections_declaration.js.",
   "title": "Connection declarations",
   "description": "The shape of lib/Settings/connections.json. An app lists its outside connections here, and integriq turns each entry into one connection row. Contract: hydra openspec/changes/connection-registry/design.md, section D2. Integriq's runtime check is lib/Service/ConnectionDeclarationValidator.php, which mirrors this file rule for rule.",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "app",
-    "connections"
-  ],
+  "required": ["app", "connections"],
   "properties": {
     "$schema": {
       "type": "string",
@@ -32,10 +29,7 @@
     "connection": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "key",
-        "title"
-      ],
+      "required": ["key", "title"],
       "properties": {
         "key": {
           "type": "string",
@@ -73,10 +67,7 @@
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "configKey",
-                  "jsonPath"
-                ],
+                "required": ["configKey", "jsonPath"],
                 "description": "One value inside a JSON setting.",
                 "properties": {
                   "configKey": {
@@ -133,9 +124,7 @@
         "switch": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "configKey"
-          ],
+          "required": ["configKey"],
           "description": "The setting an admin uses to turn the connection off. Without offValues the connection is off when the value is empty. With offValues it is off only when the value is one of them.",
           "properties": {
             "configKey": {
@@ -173,6 +162,38 @@
         "reportedOnly": {
           "type": "boolean",
           "description": "true means only the app can tell what answers. Integriq then skips the adapter and settings rules. Default false."
+        },
+        "residency": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["country"],
+          "description": "Where the endpoint sits, for a fixed endpoint the declaring app knows. The sync copies it onto the linked source unless an administrator set one.",
+          "properties": {
+            "country": {
+              "type": "string",
+              "enum": ["AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX", "AZ", "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT", "BV", "BW", "BY", "BZ", "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW", "CX", "CY", "CZ", "DE", "DJ", "DK", "DM", "DO", "DZ", "EC", "EE", "EG", "EH", "ER", "ES", "ET", "FI", "FJ", "FK", "FM", "FO", "FR", "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GS", "GT", "GU", "GW", "GY", "HK", "HM", "HN", "HR", "HT", "HU", "ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IR", "IS", "IT", "JE", "JM", "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN", "KP", "KR", "KW", "KY", "KZ", "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ", "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY", "QA", "RE", "RO", "RS", "RU", "RW", "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SX", "SY", "SZ", "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "UM", "US", "UY", "UZ", "VA", "VC", "VE", "VG", "VI", "VN", "VU", "WF", "WS", "YE", "YT", "ZA", "ZM", "ZW"],
+              "description": "ISO 3166-1 alpha-2 code, upper case."
+            },
+            "evidence": {
+              "type": "string",
+              "description": "A URL or a short text that shows where the endpoint sits."
+            }
+          }
+        },
+        "withholdBodies": {
+          "type": "boolean",
+          "description": "true makes every call on this connection, and its health probe, keep no request or response body or header in the call log, whatever the caller passes. Default false."
+        },
+        "passHeaders": {
+          "type": "array",
+          "description": "Header names the declaring app may send on a call; integriq drops every other header. Authorization, Proxy-Authorization, Cookie and Host are refused.",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+            "not": {
+              "pattern": "^([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]|[Hh][Oo][Ss][Tt])$"
+            }
+          }
         }
       }
     }

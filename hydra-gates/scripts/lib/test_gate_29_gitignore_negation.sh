@@ -139,7 +139,7 @@ fi
 # ---------------------------------------------------------------------------
 _out="$(_run_gate29 'docs/build/' docs/build/index.html 2>/dev/null)"
 _n="$(printf '%s' "${_out}" | grep -c . || true)"
-if [ "${_n}" -ge 1 ] && printf '%s' "${_out}" | grep -q 'tracked_file=docs/build/index.html'; then
+if [ "${_n}" -ge 1 ] && grep -q 'tracked_file=docs/build/index.html' < <(printf '%s' "${_out}"); then
 	_ok "arm 2: a plain ignore rule over a tracked file still FAILS (${_n} finding(s))"
 else
 	_bad "arm 2: expected >=1 finding naming docs/build/index.html, got ${_n}:"
@@ -155,9 +155,9 @@ fi
 _out="$(_run_gate29 '!tests/vitest/setup.js
 docs/build/' tests/vitest/setup.js docs/build/index.html 2>/dev/null)"
 _n="$(printf '%s' "${_out}" | grep -c . || true)"
-if [ "${_n}" -eq 1 ] && printf '%s' "${_out}" | grep -q 'tracked_file=docs/build/index.html'; then
+if [ "${_n}" -eq 1 ] && grep -q 'tracked_file=docs/build/index.html' < <(printf '%s' "${_out}"); then
 	_ok "arm 3: negation skipped, the real rule beside it still reported"
-elif printf '%s' "${_out}" | grep -q 'ignore_pattern=!'; then
+elif grep -q 'ignore_pattern=!' < <(printf '%s' "${_out}"); then
 	_bad "arm 3: a '!' pattern was reported as an ignore rule:"
 	printf '%s\n' "${_out}" | sed 's/^/         /'
 else

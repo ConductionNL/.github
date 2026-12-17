@@ -76,6 +76,10 @@ TAG = "[maintainability-floor]"
 FLOOR_FILE = ".maintainability-floor.json"
 TOLERANCE = 0.01
 PROFILE = "five-star"
+# The counting every committed floor was recorded with. Gate 122 counts like the
+# external scan since ConductionNL/.github#1075; the floors predate that, so the
+# floor is measured with the counting it was written with (see build_report).
+COUNTING = "plain"
 PROPERTIES = ("volume", "duplication", "unit_size", "unit_complexity", "unit_interfacing",
               "module_coupling", "component_independence", "component_entanglement")
 EPS = 1e-9
@@ -172,7 +176,7 @@ def measure_dir(clone):
     with tempfile.TemporaryDirectory(prefix="floor-") as tmp:
         out = os.path.join(tmp, "report.json")
         p = subprocess.run([sys.executable, est, "report", clone, "--profile", PROFILE,
-                            "--components-from-scope", "--json", out],
+                            "--components-from-scope", "--counting", COUNTING, "--json", out],
                            capture_output=True, text=True, errors="replace")
         tail = (p.stdout + p.stderr).strip().splitlines()[-3:]
         if p.returncode == 4:

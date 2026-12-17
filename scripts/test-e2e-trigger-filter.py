@@ -154,20 +154,25 @@ def run_census(name, e2e_trigger, e2e_reason, playwright_result="skipped",
 
 results = []
 
-print("── THE PROMOTION PATH RUNS E2E (a missed one is a lost verdict) ───")
-results.append(run_trigger("PR development -> beta", "pull_request",
-                           base_ref="beta", head_ref="development", expect="true"))
-results.append(run_trigger("PR beta -> main", "pull_request",
-                           base_ref="main", head_ref="beta", expect="true"))
-results.append(run_trigger("PR development -> main (the narrow hop skipped)",
-                           "pull_request", base_ref="main",
-                           head_ref="development", expect="true"))
+print("── THE RELEASE PATH RUNS E2E (ADR-145; a missed one is a lost verdict) ─")
+results.append(run_trigger("PR main -> beta", "pull_request",
+                           base_ref="beta", head_ref="main", expect="true"))
+results.append(run_trigger("PR release/x -> stable32", "pull_request",
+                           base_ref="stable32", head_ref="release/x", expect="true"))
 results.append(run_trigger("push to beta", "push", ref="refs/heads/beta",
                            expect="true"))
-results.append(run_trigger("push to main", "push", ref="refs/heads/main",
+results.append(run_trigger("push to stable32", "push", ref="refs/heads/stable32",
+                           expect="true"))
+results.append(run_trigger("push of a tag", "push", ref="refs/tags/v1.2.3",
                            expect="true"))
 
 print("── ORDINARY DEVELOPMENT TRAFFIC DOES NOT (the point) ─────────────")
+results.append(run_trigger("PR feature -> main (ADR-145)", "pull_request",
+                           base_ref="main", head_ref="feature/x", expect="false"))
+results.append(run_trigger("PR beta -> main (ADR-145)", "pull_request",
+                           base_ref="main", head_ref="beta", expect="false"))
+results.append(run_trigger("push to main (ADR-145)", "push", ref="refs/heads/main",
+                           expect="false"))
 results.append(run_trigger("PR feature -> development", "pull_request",
                            base_ref="development", head_ref="feat/x",
                            expect="false"))
@@ -179,10 +184,10 @@ results.append(run_trigger("PR release/ -> development (rule 1, predates this)",
                            "pull_request", base_ref="development",
                            head_ref="release/1.2.3", expect="false"))
 
-print("── A MANUAL RUN OF WORK BOUND FOR development IS development TRAFFIC ─")
-results.append(run_trigger("workflow_dispatch, open PR into development",
+print("── A MANUAL RUN IS THE DELIBERATE ASK (ADR-145) ─────────────────")
+results.append(run_trigger("workflow_dispatch, open PR into main -> RUN",
                            "workflow_dispatch", ref="refs/heads/feature/x",
-                           open_pr_bases="development\n", expect="false"))
+                           open_pr_bases="main\n", expect="true"))
 results.append(run_trigger("workflow_dispatch, PRs into development AND beta",
                            "workflow_dispatch", ref="refs/heads/feature/x",
                            open_pr_bases="development\nbeta\n", expect="true"))

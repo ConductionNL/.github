@@ -222,7 +222,7 @@ _run() {
     local _a="$1"; shift
     _LOGS="$(mktemp -d "${_WORK}/logs.XXXXXXXX")"
     _OUT="$(cd "${_a}" && HYDRA_GATE_LOG_DIR="${_LOGS}" bash "${RUNNER}" "$@" "${_a}" 2>&1 < /dev/null || true)"
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_a} ABORTED before the summary — verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -15 | sed 's/^/       /'
         return 1
@@ -243,7 +243,7 @@ _expect_gate() { # <n> <PASS|FAIL> <description>
 _logs_of() { cat "${_LOGS}/hydra-gate-$1".log "${_LOGS}/hydra-gate-$1".*.log 2>/dev/null || true; }
 
 _expect_log() { # <log-name> <fixed-string> <description>
-    if _logs_of "$1" | grep -qF -- "$2"; then
+    if grep -qF -- "$2" < <(_logs_of "$1"); then
         _ok "$3"
     else
         _bad "$3 — '$2' not in hydra-gate-$1[.*].log: $(_logs_of "$1" | tr '\n' '|' | cut -c1-300)"
@@ -251,7 +251,7 @@ _expect_log() { # <log-name> <fixed-string> <description>
 }
 
 _expect_no_log() { # <log-name> <fixed-string> <description>
-    if _logs_of "$1" | grep -qF -- "$2"; then
+    if grep -qF -- "$2" < <(_logs_of "$1"); then
         _bad "$3 — unexpected: $(_logs_of "$1" | grep -F -- "$2" | head -1)"
     else
         _ok "$3"

@@ -78,7 +78,7 @@ trap 'rm -rf "${_tmp}"' EXIT
 # A run that aborted before its summary leaves per-gate lines on stdout and
 # reads exactly like a completed one. Nothing below is graded until this says
 # the run finished.
-_finished() { grep -q '^\[hydra-gates\] COVERAGE:' <<<"$1"; }
+_finished() { grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "$1"); }
 
 # The RAW first line, with no filtering whatsoever. This is deliberately NOT
 # gf_verdict: it is the parser shape `.github#401` broke, and asserting on it
@@ -186,7 +186,7 @@ else
     # be read as an afterthought. The advisory must appear ONLY when something
     # was actually discarded; a NOTE printed unconditionally would satisfy
     # ARM 15.3 while meaning nothing.
-    if grep -qE '^\[gate-15\] NOTE:' <<<"${_o15f}"; then
+    if grep -qE '^\[gate-15\] NOTE:' < <(printf '%s' "${_o15f}"); then
         _bad "gate-15 printed its discarded-findings NOTE at FULL scope, where nothing was discarded — the advisory is unconditional and therefore says nothing"
     else
         _ok "gate-15 prints no discarded-findings NOTE at full scope (nothing was discarded)"
@@ -245,7 +245,7 @@ fi
 # ARM 15.8 — PARTIAL scope, the case that killed the obvious fix. A PR that
 # touches ONE CLEAN .vue must still get a real verdict.
 _a15p="${_tmp}/gate15-partial"
-cp -r "${_a15}" "${_a15p}"
+cp -R "${_a15}" "${_a15p}"
 printf '<template>\n  <div class="clean">ok</div>\n</template>\n' > "${_a15p}/src/views/CleanView.vue"
 ( cd "${_a15p}" && git add -f src/views/CleanView.vue >/dev/null && git commit -qm "one clean vue" >/dev/null )
 _l15p="${_tmp}/logs-15-partial"; mkdir -p "${_l15p}"
@@ -253,7 +253,7 @@ _o15p="$(HYDRA_GATE_LOG_DIR="${_l15p}" HYDRA_OR_GATE_BLOCK_AFTER_EPOCH=0 \
     bash "${WRAPPER}" --scope-to-diff --base "${_a15_base}" --app-dir "${_a15p}" 2>&1 || true)"
 if ! _finished "${_o15p}"; then
     _bad "gate-15 partial-scope run ABORTED before its summary"
-elif grep -qF ': PASS' <<<"$(gf_verdict "${_o15p}" 15)"; then
+elif grep -qF ': PASS' < <(printf '%s' "$(gf_verdict "${_o15p}" 15)"); then
     _ok "a PR touching one CLEAN .vue still gets a real gate-15 verdict, not a self-inflicted skip"
 else
     _bad "a PR touching one clean .vue no longer gets a gate-15 verdict: $(gf_verdict "${_o15p}" 15)"
@@ -307,7 +307,7 @@ _l231="${_tmp}/logs-23-planted"; mkdir -p "${_l231}"
 _o231="$(HYDRA_GATE_LOG_DIR="${_l231}" HYDRA_OR_GATE_BLOCK_AFTER_EPOCH=0 \
     bash "${RUNNER}" --full "${_a23p}" 2>&1 || true)"
 _v231="$(gf_verdict "${_o231}" 23)"
-if grep -qF 'FAIL — 1 OR-abstraction match(es)' <<<"${_v231}"; then
+if grep -qF 'FAIL — 1 OR-abstraction match(es)' < <(printf '%s' "${_v231}"); then
     _ok "control: gate-23 still FAILs a real BLOCK-mode match with its measured count (TenantIsolationService)"
 else
     _bad "control FAILED: gate-23 did not report a real planted anti-pattern — got: ${_v231}"
@@ -318,7 +318,7 @@ fi
 _l232="${_tmp}/logs-23-clean"; mkdir -p "${_l232}"
 _o232="$(HYDRA_GATE_LOG_DIR="${_l232}" HYDRA_OR_GATE_BLOCK_AFTER_EPOCH=0 \
     bash "${RUNNER}" --full "${_a23c}" 2>&1 || true)"
-if grep -qF ': PASS' <<<"$(gf_verdict "${_o232}" 23)"; then
+if grep -qF ': PASS' < <(printf '%s' "$(gf_verdict "${_o232}" 23)"); then
     _ok "control: gate-23 PASSes the same clean tree with the real linter"
 else
     _bad "control FAILED: gate-23 did not pass a clean tree — got: $(gf_verdict "${_o232}" 23)"
@@ -353,16 +353,16 @@ else
 fi
 
 _v233="$(gf_verdict "${_o233}" 23)"
-if grep -qF 'OR-abstraction match(es)' <<<"${_v233}"; then
+if grep -qF 'OR-abstraction match(es)' < <(printf '%s' "${_v233}"); then
     _bad "gate-23 reported a MATCH COUNT from a linter that crashed before opening a file — this is .github#394, a finding nobody measured. Line: ${_v233}"
-elif grep -qF 'SKIPPED (wiring)' <<<"${_v233}"; then
+elif grep -qF 'SKIPPED (wiring)' < <(printf '%s' "${_v233}"); then
     _ok "gate-23 reports SKIPPED (wiring) when its linter dies without printing its terminal summary"
 else
     _bad "gate-23's verdict over a crashed linter is neither a fabricated count nor a wiring skip: ${_v233}"
 fi
 # The reason must say what went unchecked. A skip with no subject is how a gate
 # disappears quietly, which is the failure this whole family is about.
-if grep -qF 'UNVERIFIED by this run' <<<"${_v233}"; then
+if grep -qF 'UNVERIFIED by this run' < <(printf '%s' "${_v233}"); then
     _ok "gate-23's wiring skip states that ADR-022 duplication is UNVERIFIED, rather than declining silently"
 else
     _bad "gate-23's wiring skip does not say what went unchecked: ${_v233}"
@@ -419,7 +419,7 @@ if ! _finished "${_o48}"; then
 else
     # ARM 48.0 — control: the advisory branch was actually reached. Without
     # this the ordering assertions are vacuously green.
-    if grep -qF 'no CSRF signal was ADDED by this diff' <<<"${_o48}"; then
+    if grep -qF 'no CSRF signal was ADDED by this diff' < <(printf '%s' "${_o48}"); then
         _ok "control: the advisory branch was reached (the removal is real and every caller is already protected)"
     else
         _bad "control FAILED: gate-48 never printed its callers advisory, so the ordering assertions below prove nothing"
@@ -436,7 +436,7 @@ else
     # ARM 48.2 — THE TAG, so the shared parsers skip it even if someone
     # reorders this again. This is the arm that stays red if only the ordering
     # is fixed.
-    if grep -qE '^\[gate-48\] NOTE: no CSRF signal was ADDED' <<<"${_o48}"; then
+    if grep -qE '^\[gate-48\] NOTE: no CSRF signal was ADDED' < <(printf '%s' "${_o48}"); then
         _ok "gate-48's advisory carries the NOTE: tag the shared parsers already skip"
     else
         _bad "gate-48's callers advisory is untagged — reorder it once and it silently becomes the verdict again"
@@ -444,13 +444,13 @@ else
     # ARM 48.3 — and the information must survive the repair. Deleting the
     # advisory would satisfy both arms above and lose a stated claim about the
     # callers, which is why it is asserted separately.
-    if grep -qF 'check_csrf_callers.py over the working tree' <<<"${_o48}"; then
+    if grep -qF 'check_csrf_callers.py over the working tree' < <(printf '%s' "${_o48}"); then
         _ok "the advisory still states WHICH claim the green rests on (checked by check_csrf_callers.py)"
     else
         _bad "the advisory's content was lost in the reorder — a green here is a claim about the callers and must say so"
     fi
     # ARM 48.4 — the shared parser agrees with the raw one.
-    if grep -qF 'csrf-cochange: PASS' <<<"$(gf_verdict "${_o48}" 48)"; then
+    if grep -qF 'csrf-cochange: PASS' < <(printf '%s' "$(gf_verdict "${_o48}" 48)"); then
         _ok "gf_verdict returns gate-48's verdict, not its advisory"
     else
         _bad "gf_verdict still returns gate-48's advisory: $(gf_verdict "${_o48}" 48)"
@@ -493,12 +493,12 @@ else
     # The reason has to NAME what was absent, or the decline is unfalsifiable —
     # the `.github#347` failure, where a true verdict carried a reason nobody
     # could check.
-    if grep -qF 'lib/ or src/' <<<"$(gf_verdict "${_o47na}" 47)"; then
+    if grep -qF 'lib/ or src/' < <(printf '%s' "$(gf_verdict "${_o47na}" 47)"); then
         _ok "gate-47 names the file classes its delta did not contain (lib/ or src/)"
     else
         _bad "gate-47 declined without naming what was absent — an uncheckable reason is how .github#347 stood for weeks"
     fi
-    if grep -qF 'lib/Controller' <<<"$(gf_verdict "${_o47na}" 48)"; then
+    if grep -qF 'lib/Controller' < <(printf '%s' "$(gf_verdict "${_o47na}" 48)"); then
         _ok "gate-48 names the file class its delta did not contain (lib/Controller)"
     else
         _bad "gate-48 declined without naming what was absent"
@@ -510,7 +510,7 @@ fi
 # FAIL. Without these arms the repair could be "always decline", which is a
 # strictly worse hole than the PASS it replaces.
 _a48f="${_tmp}/gate48-fail"
-cp -r "${_a48}" "${_a48f}"
+cp -R "${_a48}" "${_a48f}"
 cat > "${_a48f}/src/deleteModal.js" <<'JS'
 export async function removeThing(id) {
 	return fetch(`/apps/fx/api/things/${id}`, { method: 'DELETE' })
@@ -525,7 +525,7 @@ _o48f="$(HYDRA_GATE_LOG_DIR="${_l48f}" HYDRA_OR_GATE_BLOCK_AFTER_EPOCH=0 \
 if ! _finished "${_o48f}"; then
     _bad "the gate-47/48 anti-widening run ABORTED before its summary"
 else
-    if grep -qF ': FAIL' <<<"$(gf_verdict "${_o48f}" 48)"; then
+    if grep -qF ': FAIL' < <(printf '%s' "$(gf_verdict "${_o48f}" 48)"); then
         _ok "anti-widening: gate-48 still FAILs a real @NoCSRFRequired removal with an unprotected caller"
     else
         _bad "gate-48 no longer catches a real removal — the empty-delta guard has widened into a green hole: $(gf_verdict "${_o48f}" 48)"
@@ -535,7 +535,7 @@ else
     else
         _bad "gate-48 failed without naming the unprotected call site — a bare count is not a finding"
     fi
-    if grep -qF ': FAIL' <<<"$(gf_verdict "${_o48f}" 47)"; then
+    if grep -qF ': FAIL' < <(printf '%s' "$(gf_verdict "${_o48f}" 47)"); then
         _ok "anti-widening: gate-47 still FAILs a security-annotation change shipped with no test co-change"
     else
         _bad "gate-47 no longer catches an annotation change without a test — the empty-delta guard has widened: $(gf_verdict "${_o48f}" 47)"
@@ -596,7 +596,7 @@ printf '<?php\nnamespace OCA\\Docudesk;\nclass Noop {}\n' > "${_owc_p1}/docudesk
 _l571="${_tmp}/logs-57-sibling"; mkdir -p "${_l571}"
 _o571="$(HYDRA_GATE_LOG_DIR="${_l571}" HYDRA_OR_GATE_BLOCK_AFTER_EPOCH=0 \
     bash "${RUNNER}" --full "${_owc_p1}/openregister" 2>&1 || true)"
-if grep -qF ': FAIL' <<<"$(gf_verdict "${_o571}" 57)"; then
+if grep -qF ': FAIL' < <(printf '%s' "$(gf_verdict "${_o571}" 57)"); then
     _ok "control: with a sibling app beside it, gate-57 judges the tree and FAILs the planted orphan"
 else
     _bad "control FAILED: gate-57 did not report the planted orphan even with a sibling present — the fixture carries no subject, so arm 57.2 would prove nothing. Got: $(gf_verdict "${_o571}" 57)"
@@ -630,7 +630,7 @@ esac
 # ⚠️ The wording is load-bearing. A `na` whose reason reads as "nothing to
 # find here" is the same false green with a different word on it — these two
 # repos' orphaned capabilities are unverified in CI and always were.
-if grep -qF 'NOT A CLEAN BILL OF HEALTH' <<<"${_v572}"; then
+if grep -qF 'NOT A CLEAN BILL OF HEALTH' < <(printf '%s' "${_v572}"); then
     _ok "gate-57's decline says it is NOT a clean bill of health, so a reader cannot take it for one"
 else
     _bad "gate-57 declined without saying that the capabilities are UNVERIFIED — a decline that reads like a clean tree is the same false green wearing a different word"
@@ -654,7 +654,7 @@ PHP
 _l573="${_tmp}/logs-57-leaf"; mkdir -p "${_l573}"
 _o573="$(HYDRA_GATE_LOG_DIR="${_l573}" HYDRA_OR_GATE_BLOCK_AFTER_EPOCH=0 \
     bash "${RUNNER}" --full "${_owc_p3}/docudesk" 2>&1 || true)"
-if grep -qF ': PASS' <<<"$(gf_verdict "${_o573}" 57)"; then
+if grep -qF ': PASS' < <(printf '%s' "$(gf_verdict "${_o573}" 57)"); then
     _ok "anti-widening: a LEAF app checked out alone still gets a real gate-57 verdict"
 else
     _bad "gate-57 no longer reaches a verdict for a leaf app — the decline has widened into a permanent skip: $(gf_verdict "${_o573}" 57)"
@@ -762,7 +762,7 @@ elif [ -n "${_alt_drift}" ]; then
 else
     _missing_form=""
     for _form in 'PASS' 'FAIL' 'NOT APPLICABLE' 'SKIPPED'; do
-        grep -qF -- "${_form}" <<<"${_alt_ref}" \
+        grep -qF -- "${_form}" < <(printf '%s' "${_alt_ref}") \
             || _missing_form="${_missing_form}${_form}, "
     done
     if [ -n "${_missing_form}" ]; then

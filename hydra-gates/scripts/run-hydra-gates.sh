@@ -1054,6 +1054,47 @@ if [ -d lib ]; then
         || true)
 fi
 # ---------------------------------------------------------------------------
+# A CLASS-NAME SEAM IS ALSO ADOPTION (learniq)
+# ---------------------------------------------------------------------------
+# An app that must degrade when OpenRegister is disabled guards the call with
+# class_exists(), and an app that unit-tests that guard keeps the class name in
+# a constant its tests can swap:
+#
+#     public const BOOTSTRAP_CLASS = 'OCA\\OpenRegister\\AppHost\\Bootstrap';
+#     $bootstrapClass = ($classes['bootstrap'] ?? self::BOOTSTRAP_CLASS);
+#     $bootstrapClass::register(context: $context, adoption: ...);
+#
+# The literal `Bootstrap::register(` never appears, so the detector above
+# answered "not adopted" and gates 5 and 14 reported health#index,
+# metrics#index and both preference routes as controller-class-not-found on
+# learniq main, routes the engine aliases at runtime.
+#
+# Judged as narrowly as its siblings, because it admits missing controllers:
+# in the SAME file, in non-comment code, (a) a quoted string that is EXACTLY
+# the engine's Bootstrap FQCN (the closing quote right after `Bootstrap`, so
+# `...\AppHost\NoSuchBootstrap` or `...\Bootstrap\Other` do not count) or
+# `AppHost\Bootstrap::class`, AND (b) a static `register(` call on a VARIABLE.
+# Control pair: `class-seam/` (exempt) and `class-seam-other/` (the same file
+# with the constant naming the app's own Bootstrap: all routes MUST be
+# reported).
+if [ "${_HYDRA_APPHOST}" -eq 0 ] && [ -d lib ]; then
+    while IFS= read -r _ah_f; do
+        [ -f "${_ah_f}" ] || continue
+        _ah_code=$(_php_code_only "${_ah_f}")
+        printf '%s\n' "${_ah_code}" \
+            | grep -qE '\$[A-Za-z_][A-Za-z0-9_]*::register[[:space:]]*\(' || continue
+        printf '%s\n' "${_ah_code}" \
+            | grep -qE "['\"]\\\\*OCA\\\\+OpenRegister\\\\+AppHost\\\\+Bootstrap['\"]|AppHost\\\\+Bootstrap::class" \
+            || continue
+        _HYDRA_APPHOST=1
+        _HYDRA_APPHOST_SITE="${_ah_f}"
+        break
+    done < <(_enum_tracked '\.php$' lib \
+        | tr '\n' '\0' \
+        | xargs -0 -r grep -lE '\$[A-Za-z_][A-Za-z0-9_]*::register[[:space:]]*\(' 2>/dev/null \
+        || true)
+fi
+# ---------------------------------------------------------------------------
 # DIRECT GENERIC REGISTRATION IS ALSO ADOPTION (planix)
 # ---------------------------------------------------------------------------
 # `Bootstrap::register()` is the one-call convenience, not the definition of
@@ -1799,6 +1840,50 @@ _ROUTE_NAME_RX="'name'\s*=>\s*'[A-Za-z][A-Za-z0-9_\\]*#[a-zA-Z0-9_]+'"
 _ROUTE_PAIR_RX="[A-Za-z][A-Za-z0-9_\\]*#[a-zA-Z0-9_]+"
 
 # ---------------------------------------------------------------------------
+# ROUTES DECLARED BY ATTRIBUTE (#[FrontpageRoute] / #[ApiRoute] / #[Route])
+#
+# Since Nextcloud 29 a controller method can declare its own route, and the
+# router registers it next to appinfo/routes.php. Every gate below that reads
+# route names out of routes.php alone saw ZERO routes for such a method: gate 5
+# judged no auth posture, gate 14 called a routed method unreachable, and the
+# routed-controller table missed the class. scripts/lib/attribute_routes.py
+# reads them the way OC\Route\Router::getAttributeRoutes() does (only
+# lib/Controller/*Controller.php, name = class minus "Controller" # method) and
+# prints them lower-first, the spelling routes.php uses, so they join the same
+# lists. Attributes Nextcloud never reads (a component directory) are not
+# routes and are not added.
+#
+#   _HYDRA_ATTR_ROUTE_PAIRS -> "controller#method" per line, unique
+#   _HYDRA_ATTR_ROUTES_OK   -> 1 when the reader finished
+# ---------------------------------------------------------------------------
+_HYDRA_ATTR_ROUTE_PAIRS=""
+_HYDRA_ATTR_ROUTES_OK=0
+_har_out=$(python3 "${SCRIPT_DIR}/lib/attribute_routes.py" . --pairs --lcfirst 2>/dev/null)
+if printf '%s\n' "${_har_out}" | grep -qE '^# attribute routes [0-9]+ in [0-9]+ controller file'; then
+    _HYDRA_ATTR_ROUTES_OK=1
+    _HYDRA_ATTR_ROUTE_PAIRS=$(printf '%s\n' "${_har_out}" | grep -v '^#' | grep -oE "^${_ROUTE_PAIR_RX}$")
+else
+    echo "[hydra-gates] WARNING: attribute_routes.py did not finish; routes declared by #[FrontpageRoute]/#[ApiRoute] are NOT in the route gates' lists."
+fi
+unset _har_out
+
+# _hydra_route_pairs — every "controller#method" this app routes: the literal
+# names in appinfo/routes.php plus the attribute routes. Not unique-sorted.
+_hydra_route_pairs() {
+    if [ -f appinfo/routes.php ]; then
+        grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php | grep -oE "${_ROUTE_PAIR_RX}"
+    fi
+    [ -n "${_HYDRA_ATTR_ROUTE_PAIRS}" ] && printf '%s\n' "${_HYDRA_ATTR_ROUTE_PAIRS}"
+    return 0
+}
+
+# _attr_route_declares <controller#method> — 0 when an attribute routes it.
+_attr_route_declares() {
+    [ -n "${_HYDRA_ATTR_ROUTE_PAIRS}" ] || return 1
+    printf '%s\n' "${_HYDRA_ATTR_ROUTE_PAIRS}" | grep -qxF "$1"
+}
+
+# ---------------------------------------------------------------------------
 # ROUTED CONTROLLERS, WHEREVER THEY LIVE UNDER lib/
 #
 # A routed controller is the class Nextcloud instantiates for a route name,
@@ -1822,7 +1907,7 @@ _HYDRA_ROUTED_CTRL_FILES=""
 _HYDRA_CTRL_RESOLVER_OK=0
 if [ -f appinfo/routes.php ]; then
     _hcr_out=$({
-        grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php | grep -oE "${_ROUTE_PAIR_RX}"
+        _hydra_route_pairs
         if [ "${_HYDRA_APPHOST_ROUTE_TABLE}" -eq 1 ]; then
             printf '%s\n' ${_HYDRA_APPHOST_ROUTE_NAMES}
         fi
@@ -3101,8 +3186,7 @@ if [ -f appinfo/routes.php ]; then
             if [ "${_ra_declared}" -eq 0 ]; then
                 echo "${path}:${def_line} method=${method} rule=missing-auth-attribute" >> "${_ra_log}"
             fi
-    done < <(grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php \
-        | grep -oE "${_ROUTE_PAIR_RX}" | sort -u)
+    done < <(_hydra_route_pairs | sort -u)
     _ra_fail=$(_count '.' "${_ra_log}")
     _ra_notfound=$(_count '.' "${_ra_notfound_log}")
     _ra_unres=$(_count '.' "${_ra_unresolved_log}")
@@ -4162,7 +4246,7 @@ if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ];
             _rr_routed=0
             while IFS= read -r _s; do
                 [ -n "${_s}" ] || continue
-                if grep -qF "'${_s}#${_m}'" "${_rr_routes_src}" || _apphost_supplies_route "${_s}#${_m}"; then
+                if grep -qF "'${_s}#${_m}'" "${_rr_routes_src}" || _apphost_supplies_route "${_s}#${_m}" || _attr_route_declares "${_s}#${_m}"; then
                     _rr_routed=1
                     break
                 fi
@@ -4202,7 +4286,7 @@ if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ];
     # ship its own controller is unaffected — the file is missing by design and
     # those helpers say so.
     {
-        grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php | grep -oE "${_ROUTE_PAIR_RX}"
+        _hydra_route_pairs
         if [ "${_HYDRA_APPHOST_ROUTE_TABLE}" -eq 1 ]; then
             printf '%s\n' ${_HYDRA_APPHOST_ROUTE_NAMES}
         fi
@@ -4631,6 +4715,12 @@ fi
 #       in aggregation filters and a `channel` property on unrelated schemas;
 #       a whole-file grep false-positives on decidesk + scholiq (verified
 #       2026-05-26) and a gate that false-positives gets disabled.
+#       The same helper also runs check (c), counted with (a): a `scheduled`
+#       or `created` trigger filter the engine cannot execute (it matches
+#       nothing, silently), judged against the grammar of OpenRegister's
+#       ScheduledFilterParser and createdFilterMatches(); the operator list is
+#       lib/fixtures/scheduled_filter_grammar.json, generated from
+#       ScheduledFilterGrammar (openregister notification-scheduled-filter-grammar).
 #
 #   (b) WARNING (non-failing) — imperative object-notification dispatch in a
 #       LEAF app: a class whose name ends `NotificationService`, a
@@ -6339,6 +6429,13 @@ if [ -f appinfo/routes.php ] && [ "${_pm_has_ctrl}" -eq 1 ]; then
             return substr(rest, 1, endq - 1)
         }
     ' appinfo/routes.php 2>/dev/null)
+    # A monitoring route declared by #[FrontpageRoute]/#[ApiRoute] is judged
+    # the same way (attribute_routes.py prints name, type, verb, url, where).
+    if [ "${_HYDRA_ATTR_ROUTES_OK}" -eq 1 ] && [ -n "${_HYDRA_ATTR_ROUTE_PAIRS}" ]; then
+        _pm_attr=$(python3 "${SCRIPT_DIR}/lib/attribute_routes.py" . --lcfirst 2>/dev/null \
+            | awk -F'\t' '!/^#/ && NF >= 4 { print $1 "\t" $4 "\t" $3 }')
+        [ -n "${_pm_attr}" ] && _pm_entries=$(printf '%s\n%s' "${_pm_entries}" "${_pm_attr}")
+    fi
 
     # -i, so a capitalised or camelCased monitoring word is seen. Defect (a).
     _pm_monitoring_rx='^[A-Za-z0-9_\]*(metrics|health|liveness|readiness|probe)[A-Za-z0-9_]*#[A-Za-z0-9_]+$'

@@ -149,7 +149,7 @@ _run() {
     _OUT="$(HYDRA_GATE_LOG_DIR="${_logdir}" bash "${RUNNER}" \
         --app-dir "${_REPO}" --base "${_BASE}" --scope-to-diff 2>&1 || true)"
     rm -rf "${_logdir}"
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_REPO} ABORTED before the summary — not a result"
         printf '%s\n' "${_OUT}" | tail -15 | sed 's/^/       /'
         return 1
@@ -179,7 +179,7 @@ _expect() {
             _bad "${_desc} — test bug: unknown expectation '${_want}'"
             return ;;
     esac
-    if printf '%s' "${_line}" | grep -qE "${_pattern}"; then
+    if grep -qE "${_pattern}" < <(printf '%s' "${_line}"); then
         _ok "${_desc}"
     else
         _bad "${_desc} — got: ${_line}"
@@ -215,7 +215,7 @@ if _run; then
     # next `[hydra-gates] <CAPITAL>` line that starts a new section.
     _didnotrun_block="$(printf '%s\n' "${_OUT}" \
         | sed -n '/^\[hydra-gates\] GATES THAT DID NOT RUN/,/^\[hydra-gates\] [A-Z].*[a-z]/p')"
-    if printf '%s' "${_didnotrun_block}" | grep -qE '(^|[[:space:]])gate-28([[:space:]]|$)|DID NOT RUN:.*\b28\b'; then
+    if grep -qE '(^|[[:space:]])gate-28([[:space:]]|$)|DID NOT RUN:.*\b28\b' < <(printf '%s' "${_didnotrun_block}"); then
         _bad "gate-28 was named in GATES THAT DID NOT RUN despite being NOT APPLICABLE — it will still fail the run under --require-full-coverage"
     else
         _ok "gate-28 excluded from the did-not-run tally"
@@ -294,7 +294,7 @@ _run_fullcov() {
         --require-full-coverage 2>&1)"
     _STATUS_FC=$?
     rm -rf "${_logdir}"
-    if ! printf '%s' "${_OUT_FC}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT_FC}"); then
         _bad "full-coverage run in ${_REPO} ABORTED before the summary — not a result"
         printf '%s\n' "${_OUT_FC}" | tail -15 | sed 's/^/       /'
         return 1
@@ -321,7 +321,7 @@ _expect_gate28() {
             _bad "${_desc} — test bug: unknown expectation '${_want}'"
             return ;;
     esac
-    if printf '%s' "${_line}" | grep -qE "${_pattern}"; then
+    if grep -qE "${_pattern}" < <(printf '%s' "${_line}"); then
         _ok "${_desc}"
     else
         _bad "${_desc} — got: ${_line}"
@@ -392,7 +392,7 @@ if _run_fullcov; then
         "#178: .vue + .md diff in a tagged repo is NOT APPLICABLE, not structural"
     # THE ASSERTION #178 IS ACTUALLY ABOUT: the run must not be failed for it.
     # Read the POSITIVE verdict, per the note above.
-    if printf '%s' "${_OUT_FC}" | grep -qE '^\[hydra-gates\] ALL [0-9]+ APPLICABLE GATES GREEN'; then
+    if grep -qE '^\[hydra-gates\] ALL [0-9]+ APPLICABLE GATES GREEN' < <(printf '%s' "${_OUT_FC}"); then
         _ok "#178: the PHP-free diff run is GREEN under --require-full-coverage (status ${_STATUS_FC})"
     else
         _bad "#178: PHP-free diff did not end green under --require-full-coverage (status ${_STATUS_FC}) — the false red is back, or the fixture trips an unrelated gate and this assertion is measuring nothing"
@@ -427,7 +427,7 @@ git -C "${_REPO}" commit -qm "touch the tagged lib PHP file" >/dev/null 2>&1
 if _run_fullcov; then
     _expect_gate28 structural "${_OUT_FC}" \
         "control: composer.json with no license is still structural under --require-full-coverage"
-    if printf '%s' "${_OUT_FC}" | grep -qF "${_COVFAIL_LINE}"; then
+    if grep -qF "${_COVFAIL_LINE}" < <(printf '%s' "${_OUT_FC}"); then
         _ok "control: --require-full-coverage DID fail the run on a real gap (status ${_STATUS_FC})"
     else
         _bad "control: --require-full-coverage did NOT fail a run whose only gap is gate-28 (status ${_STATUS_FC}) — the coverage requirement is inert here, so assertion 5 proves nothing"
@@ -447,7 +447,7 @@ if _run; then
         "licence MISMATCH in scope (@license AGPL vs composer EUPL): gate-28 FAILS"
     # ...and it must fail for the RIGHT reason. A gate that failed here for any
     # other cause would satisfy the line above while comparing nothing.
-    if printf '%s' "${_OUT}" | grep -qE '^\[gate-28\].*@license != composer\.json'; then
+    if grep -qE '^\[gate-28\].*@license != composer\.json' < <(printf '%s' "${_OUT}"); then
         _ok "mismatch failure names the licence comparison as its cause"
     else
         _bad "mismatch failed, but not with the licence-comparison reason — cause unverified"

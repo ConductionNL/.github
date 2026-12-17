@@ -37,7 +37,7 @@ expect() {
     fi
 
     # The runner reads a missing terminal line as a crash, so every exit must print it.
-    if ! printf '%s\n' "${out}" | grep -qE '^checked [0-9]+ file\(s\)$'; then
+    if ! grep -qE '^checked [0-9]+ file\(s\)$' < <(printf '%s\n' "${out}"); then
         echo "FAIL ${tree}: the checker never printed 'checked N file(s)', so the runner would report a crash"
         fails=$((fails + 1))
         return
@@ -104,7 +104,7 @@ esac
 # The advisory run is green on this gate, so the files must reach the output.
 named=0
 for f in Contract/ObjectServiceInterface.php OrphanInterface.php Contract/UnshippedInterface.php; do
-    printf '%s\n' "${advisory}" | grep -qE "^  .*${f}: " && named=$((named + 1))
+    grep -qE "^  .*${f}: " < <(printf '%s\n' "${advisory}") && named=$((named + 1))
 done
 if [ "${named}" -eq 3 ]; then
     echo "ok   runner over planted, switch 0: all 3 drifted files are named in the output"

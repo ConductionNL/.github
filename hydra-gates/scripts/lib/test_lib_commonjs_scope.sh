@@ -26,7 +26,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/hg-esm.XXXXXX")" || exit 1
 trap 'rm -rf "${work}"' EXIT
 printf '{ "type": "module" }\n' > "${work}/package.json"
 mkdir -p "${work}/hydra-gates"
-cp -r "${PKG_DIR}/scripts" "${work}/hydra-gates/scripts"
+cp -R "${PKG_DIR}/scripts" "${work}/hydra-gates/scripts"
 
 echo "== the JS helpers run under a parent package.json with \"type\": \"module\" =="
 

@@ -524,7 +524,7 @@ echo "[test] an unrecognised skip category is a hard failure, never a silent 'na
 TYPO_PKG="${WORK}/typo"
 mkdir -p "${TYPO_PKG}/bin" "${TYPO_PKG}/scripts"
 cp "${BIN}" "${TYPO_PKG}/bin/hydra-gates"
-cp -r "${PKG_ROOT}/scripts/lib" "${TYPO_PKG}/scripts/lib"
+cp -R "${PKG_ROOT}/scripts/lib" "${TYPO_PKG}/scripts/lib"
 # Corrupt the category on the gate-33 branch this fixture actually REACHES
 # (src/ exists, no axe report, caller did not declare enable-axe). Patching a
 # branch that does not execute would make this test pass by never running the
@@ -670,7 +670,7 @@ git commit -qm "add a controller to the diff"
 
 # Package copy that differs from the real one ONLY by the two missing helpers.
 NOHELP="${WORK}/pkg-no-security-helpers"
-cp -r "${PKG_ROOT}" "${NOHELP}"
+cp -R "${PKG_ROOT}" "${NOHELP}"
 rm -f "${NOHELP}/scripts/lib/check_orphan_auth.py" \
       "${NOHELP}/scripts/lib/check_no_admin_idor.py"
 
