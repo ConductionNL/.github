@@ -327,36 +327,57 @@ function applySettingsSection(menu, settingsIds) {
 //   * `import`/`export` became plain functions + module.exports;
 //   * `isPlainObject` / `clone` are defined ONCE below and shared with the
 //     mergeManifestDelta port (both lib files carry byte-identical copies).
+// The library's own page templates (LIBRARY_PAGE_TEMPLATES, `cn:` ids, from
+// nextcloud-vue/src/pageTemplates) are vendored as library-page-templates.json
+// by scripts/sync-library-page-templates.mjs; rerun it when the library adds
+// or changes a template.
 // If the lib's expansion semantics change, update this block AND
 // scripts/lib/test_build_effective_manifest.js.
 // ---------------------------------------------------------------------------
 
 /**
+ * The page templates the library ships (`cn:` ids), vendored by
+ * ../sync-library-page-templates.mjs into library-page-templates.json. A
+ * manifest's own `pageTemplates[]` entry with the same id wins.
+ */
+const LIBRARY_PAGE_TEMPLATES = Object.freeze(require('./library-page-templates.json').templates)
+
+/**
  * Unique sentinel meaning "drop the containing key" — an exact-match
- * placeholder resolved to an absent OPTIONAL parameter.
+ *  placeholder resolved to an absent OPTIONAL parameter.
  */
 const DROP = Symbol('cn-template-drop')
 
 const PLACEHOLDER_RE = /\{\{\s*([^}]+?)\s*\}\}/g
 
+/** An array element that spreads a list parameter: `"{{...name}}"`. */
+const SPREAD_RE = /^\{\{\s*\.\.\.\s*([^}]+?)\s*\}\}$/
+
 /**
  * Expand a manifest's `pageTemplates[]` + `pageInstances[]` into concrete
- * `pages[]`. Pure: the input manifest is never mutated. See the lib source
- * (nextcloud-vue/src/utils/expandPageTemplates.js) for the full authoring
- * model: `{{param}}` substitution, `{{set:NAME}}` shared sets, and the
- * `override` base+delta merge.
+ * `pages[]`. Pure: the input manifest is never mutated.
+ *
+ * A manifest without `pageTemplates` AND without `pageInstances` is returned as
+ * a shallow clone, unchanged (no-op fast path). After a successful expansion the
+ * `pageInstances` key is removed from the output (its pages now live in
+ * `pages[]`); `pageTemplates` and `sets` are retained by default so a runtime /
+ * delta consumer can still expand later instantiations, unless `stripTemplates`
+ * is set (build-time ship path, where nothing further will instantiate).
  *
  * @param {object} manifest The manifest (may carry pageTemplates/pageInstances/sets).
  * @param {object} [options] Options.
- * @param {boolean} [options.throwOnError] When true, throw on any named
- *   expansion error (build-time / codemod use). When false (runtime fallback,
- *   and what buildManifest above uses), errors are collected on the returned
- *   `errors` array and the offending instantiation is skipped.
+ * @param {boolean} [options.throwOnError] When true, throw an Error whose
+ *   message concatenates every named expansion error (build-time / codemod use).
+ *   When false (runtime fallback), errors are collected on the returned
+ *   `errors` array and the offending instantiation is skipped — every
+ *   successfully-expandable page still lands, so a single bad instantiation
+ *   never blanks the app.
  * @param {boolean} [options.stripTemplates] When true, drop
  *   `pageTemplates` and `sets` from the output as well (build-time ship path).
  * @return {{ manifest: object, pages: object[], expandedCount: number, errors: string[] }}
  *   `manifest` is the new manifest with instantiations materialised into
  *   `pages[]`; `errors` is the (possibly empty) list of named expansion errors.
+ * @spec openspec/specs/page-templates/spec.md
  */
 function expandPageTemplates(manifest, options = {}) {
 	const { throwOnError = false, stripTemplates = false } = options
@@ -371,9 +392,11 @@ function expandPageTemplates(manifest, options = {}) {
 	}
 
 	const sets = isPlainObject(manifest.sets) ? manifest.sets : {}
-	const templateById = new Map()
+	const templateById = new Map(Object.entries(LIBRARY_PAGE_TEMPLATES))
 	for (const tpl of (templates || [])) {
-		if (isPlainObject(tpl) && typeof tpl.id === 'string') templateById.set(tpl.id, tpl)
+		if (isPlainObject(tpl) && typeof tpl.id === 'string') {
+			templateById.set(tpl.id, tpl)
+		}
 	}
 
 	const basePages = Array.isArray(manifest.pages) ? manifest.pages.map(clone) : []
@@ -405,7 +428,9 @@ function expandPageTemplates(manifest, options = {}) {
 				missing = true
 			}
 		}
-		if (missing) return
+		if (missing) {
+			return
+		}
 
 		// Substitute placeholders into the template's page shape.
 		const localErrors = []
@@ -444,14 +469,15 @@ function expandPageTemplates(manifest, options = {}) {
 /**
  * Recursively substitute `{{param}}` / `{{set:NAME}}` placeholders in a value.
  *
- * @param {*} node Value to substitute into.
+ * @param {unknown} node Value to substitute into.
  * @param {object} params Effective parameter map.
  * @param {Map<string, object>} declared Declared params (name → { required }).
  * @param {object} sets Shared named sets registry.
  * @param {object} _sets (unused alias kept for signature symmetry).
  * @param {string[]} errors Accumulator for named errors.
  * @param {string} label Instantiation label for error messages.
- * @return {*} Substituted value, or the DROP sentinel.
+ * @return {unknown} Substituted value, or the DROP sentinel.
+ * @spec openspec/specs/page-templates/spec.md
  */
 function substitute(node, params, declared, sets, _sets, errors, label) {
 	if (typeof node === 'string') {
@@ -460,8 +486,20 @@ function substitute(node, params, declared, sets, _sets, errors, label) {
 	if (Array.isArray(node)) {
 		const out = []
 		for (const item of node) {
+			const spread = typeof item === 'string' ? item.match(SPREAD_RE) : null
+			if (spread) {
+				const v = resolveToken(spread[1], params, declared, sets, errors, label)
+				if (Array.isArray(v)) {
+					out.push(...v)
+				} else if (v !== DROP) {
+					out.push(v)
+				}
+				continue
+			}
 			const v = substitute(item, params, declared, sets, _sets, errors, label)
-			if (v !== DROP) out.push(v)
+			if (v !== DROP) {
+				out.push(v)
+			}
 		}
 		return out
 	}
@@ -469,7 +507,9 @@ function substitute(node, params, declared, sets, _sets, errors, label) {
 		const out = {}
 		for (const key of Object.keys(node)) {
 			const v = substitute(node[key], params, declared, sets, _sets, errors, label)
-			if (v !== DROP) out[key] = v // drop keys whose optional param was absent
+			if (v !== DROP) {
+				out[key] = v
+			} // drop keys whose optional param was absent
 		}
 		return out
 	}
@@ -485,7 +525,7 @@ function substitute(node, params, declared, sets, _sets, errors, label) {
  * @param {object} sets Shared named sets registry.
  * @param {string[]} errors Accumulator for named errors.
  * @param {string} label Instantiation label.
- * @return {*} Substituted value / typed param value / DROP sentinel.
+ * @return {unknown} Substituted value / typed param value / DROP sentinel.
  */
 function substituteString(str, params, declared, sets, errors, label) {
 	const exact = str.match(/^\{\{\s*([^}]+?)\s*\}\}$/)
@@ -497,7 +537,9 @@ function substituteString(str, params, declared, sets, errors, label) {
 	return str.replace(PLACEHOLDER_RE, (_m, tokenRaw) => {
 		const token = tokenRaw.trim()
 		const v = resolveToken(token, params, declared, sets, errors, label)
-		if (v === DROP || v === undefined || v === null) return ''
+		if (v === DROP || v === undefined || v === null) {
+			return ''
+		}
 		return String(v)
 	})
 }
@@ -511,7 +553,7 @@ function substituteString(str, params, declared, sets, errors, label) {
  * @param {object} sets Shared named sets registry.
  * @param {string[]} errors Accumulator for named errors.
  * @param {string} label Instantiation label.
- * @return {*} Resolved value, or DROP when the parameter is absent.
+ * @return {unknown} Resolved value, or DROP when the parameter is absent.
  */
 function resolveToken(token, params, declared, sets, errors, label) {
 	if (token.startsWith('set:')) {
@@ -538,22 +580,32 @@ function resolveToken(token, params, declared, sets, errors, label) {
 
 /**
  * Build the effective parameter map from an instantiation.
+ *
  * @param {object} instance The instantiation object.
  * @return {object} Parameter map (register/schema/label shortcuts + params).
  */
 function effectiveParams(instance) {
 	const out = {}
-	if (instance.register !== undefined) out.register = instance.register
-	if (instance.schema !== undefined) out.schema = instance.schema
-	if (instance.label !== undefined) out.label = instance.label
+	if (instance.register !== undefined) {
+		out.register = instance.register
+	}
+	if (instance.schema !== undefined) {
+		out.schema = instance.schema
+	}
+	if (instance.label !== undefined) {
+		out.label = instance.label
+	}
 	if (isPlainObject(instance.params)) {
-		for (const k of Object.keys(instance.params)) out[k] = instance.params[k]
+		for (const k of Object.keys(instance.params)) {
+			out[k] = instance.params[k]
+		}
 	}
 	return out
 }
 
 /**
  * Map declared params name → spec ({ required }).
+ *
  * @param {object} template The pageTemplate.
  * @return {Map<string, {required: boolean}>} Declared params by name.
  */
