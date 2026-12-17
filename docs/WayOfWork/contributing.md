@@ -166,7 +166,7 @@ refactor: extract classifier into own class
 
 - Use the **imperative mood** ("add" not "added")
 - Keep the first line under 72 characters
-- Reference issues with `Closes #123` in the body where applicable
+- Reference our own tracking issues with `Closes #123` in the body. For an issue someone else opened (a colleague, a client, an outside contributor) write `Refs #123`: the reporter closes it after checking. The `Issue keywords` check fails a PR that closes someone else's issue
 
 ## Developer Certificate of Origin (DCO)
 

@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-license-triangle",
+  "gate_index": 28,
+  "run_at": "2026-06-11T09:22:49+00:00",
+  "scenarios": [
+    {
+      "id": "drift-detected-when-file-in-scope",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-28] license-triangle: FAIL \u2014 1 file(s) with @license != composer.json \u2014 see /tmp/hydra-gate-license-triangle.log",
+      "passed": true
+    },
+    {
+      "id": "no-drift-when-aligned",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-28] license-triangle: PASS",
+      "passed": true
+    },
+    {
+      "id": "info-xml-agpl-not-flagged",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-28] license-triangle: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

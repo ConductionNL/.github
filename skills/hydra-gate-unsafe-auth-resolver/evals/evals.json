@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-unsafe-auth-resolver",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 8,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "fail-open-throwable",
+      "description": "Positive \u2014 getAuthorizationService() catches Throwable and returns null \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/AuthService.php <<'EOF'\n<?php\nclass AuthService {\n    public function getAuthorizationService() {\n        try {\n            return $this->container->get('A');\n        } catch (\\Throwable $e) {\n            return null;\n        }\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-resolver",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "safe-resolver-throws",
+      "description": "Negative \u2014 resolver rethrows instead of swallowing \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/AuthService.php <<'EOF'\n<?php\nclass AuthService {\n    public function getAuthorizationService() {\n        return $this->container->get('A');\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-resolver",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "non-auth-method-throwable-allowed",
+      "description": "Negative \u2014 non-auth method catching Throwable + returning null is fine (gate only checks auth/permission/role/guard-shaped names)",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/DataService.php <<'EOF'\n<?php\nclass DataService {\n    public function fetchOptional() {\n        try {\n            return $this->remote->get();\n        } catch (\\Throwable $e) {\n            return null;\n        }\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-service",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "getAuthorizationService() returns null on Throwable",
+      "getPermissionService() with silent catch",
+      "resolveRole() that swallows exceptions",
+      "getGuard() with try/catch return null",
+      "getAuthService() with fail-open shape",
+      "checkPermissionService() silently fails open",
+      "getRoleResolver() returns null on Throwable",
+      "MagicRbacHandler::resolveInheritFromPublic returns null on error",
+      "Permission resolver with broad exception swallowing",
+      "Role-shaped method with try/catch (\\Throwable) \u2192 return null"
+    ],
+    "should_not_trigger": [
+      "Auth method rethrows instead of swallowing",
+      "Non-auth method (DataService etc.) can swallow Throwable",
+      "Auth method has narrow catch (specific exception)",
+      "Auth method returns false (deny) instead of null",
+      "Method without auth/permission/role/guard in name",
+      "PR doesn't touch lib/Service or lib/Controller",
+      "Tests-only PR",
+      "PR is docs-only",
+      "Method bodies don't catch Throwable at all",
+      "Pre-existing fail-open (provenance filter moves to .preexisting)"
+    ]
+  }
+}

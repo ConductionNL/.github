@@ -4015,6 +4015,55 @@ fi
 # pre-22c5625ef). That requires semantic understanding beyond static
 # analysis; owned by code-review runtime semantics + ADR-005.
 # ---------------------------------------------------------------------------
+# A route method a controller takes from a trait (`use PublicEntryPoints;` in
+# the class body) is a method of that controller: PHP dispatches it like any
+# other. Gate 14's plain grep only reads the controller's own file, so it
+# reported dossiq's dashboard#serviceWorker / #webManifest (served by
+# Controller/Support/PublicEntryPoints) as unrouted. Resolve the class body's
+# trait uses through its imports or its own namespace, map OCA\<App>\X\Y to
+# lib/X/Y.php, and look for the public method there, following traits that
+# use traits. A trait that cannot be resolved to a file proves nothing, so
+# the finding stands.
+_rr_method_in_traits() {
+    python3 - "$1" "$2" <<'RRTRAITPY'
+import os, re, sys
+path, method = sys.argv[1], sys.argv[2]
+seen = set()
+def lib_path(fqcn):
+    parts = fqcn.lstrip("\\").split("\\")
+    if len(parts) < 3 or parts[0] != "OCA":
+        return None
+    return os.path.join("lib", *parts[2:]) + ".php"
+def has(file, depth):
+    if depth > 4 or file in seen or not os.path.isfile(file):
+        return False
+    seen.add(file)
+    text = open(file, encoding="utf-8", errors="replace").read()
+    if depth > 0 and re.search(r"^\s*public\s+(static\s+)?function\s+" + re.escape(method) + r"\s*\(", text, re.M):
+        return True
+    ns = re.search(r"^namespace\s+([^;]+);", text, re.M)
+    ns = ns.group(1).strip() if ns else ""
+    imports = {}
+    for m in re.finditer(r"^use\s+([A-Za-z0-9_\\]+)(?:\s+as\s+(\w+))?\s*;", text, re.M):
+        imports[m.group(2) or m.group(1).split("\\")[-1]] = m.group(1)
+    body = text.split("{", 1)[1] if "{" in text else ""
+    for m in re.finditer(r"^[ \t]+use\s+([A-Za-z0-9_\\, ]+)\s*[;{]", body, re.M):
+        for name in [n.strip() for n in m.group(1).split(",") if n.strip()]:
+            if name.startswith("\\"):
+                fq = name
+            elif name.split("\\")[0] in imports:
+                head, _, rest = name.partition("\\")
+                fq = imports[head] + ("\\" + rest if rest else "")
+            else:
+                fq = ns + "\\" + name
+            target = lib_path(fq)
+            if target and has(target, depth + 1):
+                return True
+    return False
+sys.exit(0 if has(path, 0) else 1)
+RRTRAITPY
+}
+
 if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ]; then
     _rr_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-route-reachability.log
     : > "${_rr_log}"
@@ -4351,7 +4400,8 @@ if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ];
                 echo "${_path} route='${_ctrl}#${_method}' rule=controller-class-not-found" >> "${_rr_log}"
                 continue
             fi
-            if ! grep -qE "^[[:space:]]*public function ${_method}[[:space:]]*\(" "${_path}"; then
+            if ! grep -qE "^[[:space:]]*public function ${_method}[[:space:]]*\(" "${_path}" \
+                && ! _rr_method_in_traits "${_path}" "${_method}"; then
                 echo "${_path} route='${_ctrl}#${_method}' rule=method-not-found-on-target-controller" >> "${_rr_log}"
             fi
         done
@@ -9333,6 +9383,51 @@ def _method_bodies(src, masked):
                     break
             p += 1
     return out
+def _resolve_lib_file(src, short):
+    """lib/ path of a class named in *src*, through its imports or namespace."""
+    short = short.lstrip('?')
+    if short.startswith('\\'):
+        fq = short.lstrip('\\')
+    else:
+        head = short.split('\\')[0]
+        imp = re.search(r'^use\s+([\\\w]+\\' + re.escape(head) + r')\s*;', src, re.M)
+        if imp:
+            fq = imp.group(1) + short[len(head):]
+        else:
+            ns = re.search(r'^namespace\s+([^;]+);', src, re.M)
+            fq = (ns.group(1).strip() + '\\' if ns else '') + short
+    parts = fq.split('\\')
+    if len(parts) < 3 or parts[0] != 'OCA':
+        return None
+    return os.path.join('lib', *parts[2:]) + '.php'
+
+
+def _declared_throws_caught(src, prop, name, body):
+    """True when *prop*'s type declares what *name* throws and *body* catches all of it."""
+    typ = re.search(r'([?\\\w]+)\s+\$' + re.escape(prop) + r'\b\s*[,)=;]', src)
+    if not typ:
+        return False
+    target = _resolve_lib_file(src, typ.group(1))
+    if not target or not os.path.isfile(target):
+        return False
+    try:
+        with open(target, encoding='utf-8', errors='replace') as tf:
+            tsrc = tf.read()
+    except OSError:
+        return False
+    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
+                   + re.escape(name) + r'\s*\(', tsrc)
+    if not dm:
+        return False
+    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
+    if not thrown:
+        return False
+    caught = set()
+    for c in re.findall(r'catch\s*\(([^)$]*)', body):
+        caught.update(x.strip().split('\\')[-1] for x in c.split('|') if x.strip())
+    return all(t in caught for t in thrown)
+
+
 for fp in files:
     try:
         with open(fp, encoding='utf-8', errors='replace') as f:
@@ -9398,7 +9493,20 @@ for fp in files:
             r'^(deleteObject|findObject|find|saveObject|updateObject'
             r'|loadObject|get(One|Object|Register|Schema))$'
         )
-        risky = any(RISKY.match(name) for name in service_calls)
+        # A risky NAME is only a guess at what the call throws. When the
+        # dependency's own declaration says what it throws (an app-local
+        # class or interface under lib/, resolved from the property's type)
+        # and the method catches every type it names, the controller already
+        # translates that call: dossiq's DecisionAdviceController::override
+        # catches the DecisionAdviceRefusal that
+        # DecisionAdviceServiceInterface::find() declares, and was reported
+        # only because the call is named `find`. No declaration, or a type
+        # left uncaught, keeps the finding.
+        risky_calls = [
+            (prop, name) for prop, name in re.findall(r'\$this->(\w+)->(\w+)\s*\(', body)
+            if RISKY.match(name)
+        ]
+        risky = any(not _declared_throws_caught(src, prop, name, body) for prop, name in risky_calls)
         if risky:
             with open(log_path, 'a', encoding='utf-8') as g:
                 g.write(f"{fp}:{m['start_line']}: {m['name']}() calls a service method that may throw a tracked exception, "

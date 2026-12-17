@@ -1,0 +1,9 @@
+# Localhost admin:admin dev-stack recipes and one prose false positive ("FK/currency/conditional"); reviewed, not secrets.
+dev-environment.md:curl-auth-user:129
+project_adr049-widgets-as-config.md:generic-api-key:23
+project_portaliq-external-portal.md:curl-auth-user:31
+reference_an-apphost-route-needs-two-steps-declaring-it-and-binding-it.md:curl-auth-user:58
+reference_launchpad-demo-stack-8076-measuring-traps.md:curl-auth-user:15
+reference_opencatalogi-clean-install-wizard-blocker.md:curl-auth-user:18
+reference_openregister-ci-runs-13-of-185-e2e-tests.md:curl-auth-user:49
+reference_openregister-skips-an-import-on-a-stored-fingerprint.md:curl-auth-user:34

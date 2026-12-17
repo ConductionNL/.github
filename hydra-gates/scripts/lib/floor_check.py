@@ -40,6 +40,17 @@ compare <head> --base-ref REF    the tolerance below base. With --base-ref the
                                  shared clone. When both trees are directories
                                  the committed floor file may be raised but
                                  not lowered or deleted by the change.
+                                 The head is ALSO held to the committed floor
+                                 (the head's floor file, else the base's, or
+                                 --floor FILE), the check a push runs: a value
+                                 may not end more than the tolerance below the
+                                 floor. Where the base already sits below the
+                                 floor, the head may not go below the base at
+                                 all (no tolerance), so an app that is red on
+                                 its floor is not blocked from every change
+                                 but cannot slide further. Without this, each
+                                 change may drop 0.01 against its merge base
+                                 and the drops add up across merges.
 against-floor <clone>            fail when the clone measures below its
                                  committed floor (or --floor FILE).
 raise <clone>                    write a new floor (or --floor FILE) only when
@@ -303,6 +314,39 @@ def committed_floor_lowered(base_dir, head_dir):
     return [f"the change lowers {k} in {FLOOR_FILE}" for k in lower]
 
 
+def floor_breaches(floor, base, head, tolerance):
+    """[(key, bound, head, base_below)] where head ends under the committed floor.
+
+    The bound is floor - tolerance while the base holds the floor; where the
+    base is already below it, the bound is the base itself (no tolerance), so
+    an app that is red on its floor cannot slide further, one rounding step at
+    a time."""
+    base_values = dict(keys(base))
+    head_values = dict(keys(head))
+    out = []
+    for k, f in keys(floor):
+        if f is None:
+            continue
+        b = base_values.get(k)
+        below = b is not None and b < f - tolerance - EPS
+        bound = b if below else f - tolerance
+        h = head_values.get(k)
+        if h is None or h < bound - EPS:
+            out.append((k, f, h, b if below else None))
+    return out
+
+
+def committed_floor_for(args, base_tree, head_tree):
+    if args.floor:
+        return read_floor(args.floor)
+    for tree in (head_tree, base_tree):
+        if os.path.isdir(tree):
+            floor = read_floor(os.path.join(tree, FLOOR_FILE))
+            if floor is not None:
+                return floor
+    return None
+
+
 def cmd_compare(args):
     with tempfile.TemporaryDirectory(prefix="floor-base-") as tmp:
         if args.base_ref:
@@ -321,9 +365,20 @@ def cmd_compare(args):
         problems = []
         if os.path.isdir(base_tree) and os.path.isdir(head_tree):
             problems = committed_floor_lowered(base_tree, head_tree)
+        floor = committed_floor_for(args, base_tree, head_tree)
     found = drops(base, head, args.tolerance)
-    emit(args, {"mode": "compare", "base": base, "head": head, "drops": found, "problems": problems})
+    breaches = floor_breaches(floor, base, head, args.tolerance) if floor is not None else []
+    for k, f, h, b in breaches:
+        if b is None:
+            problems.append(f"below the committed floor: {k} {fmt(h)} (floor {fmt(f)})")
+        else:
+            problems.append(f"below the committed floor and below the base, which was already under it: "
+                            f"{k} {fmt(b)} -> {fmt(h)} (floor {fmt(f)})")
+    emit(args, {"mode": "compare", "base": base, "head": head, "drops": found, "problems": problems,
+                "floor": floor})
     print(table(base, head, "base", "head"))
+    if floor is not None:
+        print(table(floor, head, "floor", "head"))
     for k, b, h in found:
         print(f"  DROP {k}: {fmt(b)} -> {fmt(h)}")
     for p in problems:
@@ -332,7 +387,8 @@ def cmd_compare(args):
         what = ", ".join([f"{k} {fmt(b)} -> {fmt(h)}" for k, b, h in found] + problems)
         print(f"{TAG} FAIL: the change lowers the maintainability floor against the {label}: {what}")
         return DROP
-    print(f"{TAG} PASS: no value drops more than {args.tolerance:.2f} against the {label}")
+    held = " and none ends below the committed floor" if floor is not None else ""
+    print(f"{TAG} PASS: no value drops more than {args.tolerance:.2f} against the {label}{held}")
     return OK
 
 

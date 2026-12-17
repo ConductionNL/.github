@@ -1,0 +1,1 @@
+[gate-45] prefers-reduced-motion: FAIL — 1 <style> block(s) with motion but no reduced-motion fallback — see /tmp/hydra-gate-prefers-reduced-motion.log

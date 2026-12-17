@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-public-monitoring",
+  "run_at": "2026-06-11T09:22:53+00:00",
+  "scenarios": [
+    {
+      "id": "missing-public-page",
+      "duration_s": 0.392
+    },
+    {
+      "id": "public-page-present",
+      "duration_s": 0.383
+    },
+    {
+      "id": "preexisting-monitoring-not-blocking",
+      "duration_s": 0.384
+    }
+  ]
+}

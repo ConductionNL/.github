@@ -1,0 +1,82 @@
+{
+  "skill_name": "hydra-gate-gitignore-then-commit",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 29,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "fires_on_oversight",
+        "weight": 0.5,
+        "description": "Gate emits FAIL when a new .gitignore line + tracked file at that path prefix both appear in the PR"
+      },
+      {
+        "id": "silent_on_clean",
+        "weight": 0.3,
+        "description": "Gate emits PASS when .gitignore changes are unrelated to currently-tracked files"
+      },
+      {
+        "id": "skips_wildcard_only",
+        "weight": 0.2,
+        "description": "Wildcard-only patterns like '*.log' are deliberately skipped \u2014 they'd match too broadly to be useful signal"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "oversight-detected",
+      "description": "Positive \u2014 PR adds 'build/' to .gitignore AND has a tracked file build/already.txt \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && echo '# ignore' > .gitignore && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo 'build/' >> .gitignore && mkdir build && echo 'tracked' > build/already.txt && git add -f build/already.txt .gitignore && git -c user.email=t@t -c user.name=t commit -q -m oversight",
+      "expected": {
+        "status": "FAIL",
+        "log_must_contain": "gitignore-then-commit-oversight"
+      }
+    },
+    {
+      "id": "clean-ignore-addition",
+      "description": "Negative \u2014 PR adds 'logs/' to .gitignore with no tracked files at that prefix \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && echo '# ignore' > .gitignore && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo 'logs/' >> .gitignore && git -c user.email=t@t -c user.name=t commit -qa -m clean",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "wildcard-only-pattern-skipped",
+      "description": "Edge case \u2014 PR adds '*.log' to .gitignore even though there are tracked .log files. Wildcard-only patterns are deliberately skipped so the gate doesn't false-positive on every common build/cache wildcard.",
+      "setup_bash": "git init -q -b main && echo '# ignore' > .gitignore && echo 'pre-existing' > already.log && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '*.log' >> .gitignore && git -c user.email=t@t -c user.name=t commit -qa -m wildcard",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "PR adds .phpunit.cache/ to .gitignore and commits 100 files under that dir",
+      "PR adds build/ to .gitignore but build/output.txt is still tracked",
+      "PR adds vendor-fork/ ignore + commits a tracked vendor-fork/package.json",
+      "PR adds .vscode/ to .gitignore alongside committed .vscode/settings.json",
+      "PR adds node_modules/ ignore + a stray tracked node_modules/.bin/* file",
+      "PR adds dist/ to .gitignore + tracked dist/bundle.js",
+      "PR adds .DS_Store ignore (path-prefix style) with a tracked .DS_Store",
+      "PR adds tmp/ ignore + tracked tmp/cache.bin",
+      "PR adds coverage/ ignore + tracked coverage/lcov.info",
+      "PR adds .idea/ ignore + tracked .idea/workspace.xml"
+    ],
+    "should_not_trigger": [
+      "PR only modifies code, no .gitignore changes",
+      "PR adds 'logs/' to .gitignore on a clean tree with no tracked logs files",
+      "PR adds '*.log' wildcard to .gitignore (wildcard-only patterns skipped)",
+      "PR adds '*.tmp' wildcard to .gitignore with no concrete path prefix",
+      "PR removes lines from .gitignore (only additions trigger the check)",
+      "PR adds a comment '# build artifacts' to .gitignore (comments skipped)",
+      "PR adds a blank line to .gitignore (blanks skipped)",
+      "PR adds '!important.log' negation pattern (negation patterns skipped via leading-!)",
+      "PR adds path that doesn't match any currently-tracked file",
+      "Repo has no .gitignore (gate exits cleanly)"
+    ]
+  }
+}

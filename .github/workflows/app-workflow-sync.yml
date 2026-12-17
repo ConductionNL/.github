@@ -1,9 +1,13 @@
 # ADR-141 Decision 4: render the canonical callers (templates/app-workflows/)
 # for every `main-branch` app in fleet-apps.json and report which apps differ.
 #
-# Step 1 of the sync is REPORT-ONLY: it renders, diffs and writes the job
-# summary, and opens no pull request. Opening `feature/workflow-sync` PRs is the
-# next change, once the orchestrator (ci.yml) has run green on one app.
+# It renders, diffs and writes the job summary on every run. On a push to main
+# and on workflow_dispatch (not on pull requests here) it then opens or updates
+# one `feature/workflow-sync` pull request per app that differs (ADR-141
+# Decision 4). Only apps that carry .github/workflow-sync.yml take part, so an
+# app joins the sync by merging its bootstrap config, never by surprise. The
+# orchestrator ran green on dossiq (dossiq#10012, merged 16 Dec), which was the
+# condition for leaving report-only.
 name: App workflow sync
 
 on:
@@ -20,6 +24,11 @@ on:
       - 'scripts/app-workflow-sync/**'
       - '.github/workflows/app-workflow-sync.yml'
   workflow_dispatch:
+    inputs:
+      open_prs:
+        description: 'Open or update feature/workflow-sync PRs (false = report only)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -67,4 +76,79 @@ jobs:
             done
             [ -n "$dels" ] && state=differs
             echo "| ${app} | ${state} | ${dels} |" >> "$GITHUB_STEP_SUMMARY"
+            [ "$state" = differs ] && printf '%s\t%s\n' "$app" "$dels" >> differs.tsv
           done
+          touch differs.tsv
+      - name: Open or update one feature/workflow-sync PR per differing app
+        # Never from a pull request here: a PR must not write to 20 repositories.
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.open_prs)
+        env:
+          GH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+          PIN: ${{ github.sha }}
+        run: |
+          set -uo pipefail   # not -e: one app must not end the run for the rest
+          # GITHUB_TOKEN is scoped to this repository and cannot push to an app.
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::FLEET_DISPATCH_TOKEN is not set, so no sync PR can be opened."
+            exit 1
+          fi
+          BRANCH=feature/workflow-sync
+          { echo; echo "### Sync pull requests"; echo; echo "| app | result |"; echo "|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
+          row() { echo "| $1 | $2 |" >> "$GITHUB_STEP_SUMMARY"; echo "DECISION: $1: $2"; }
+          failed=0
+          while IFS=$'\t' read -r app dels; do
+            [ -n "$app" ] || continue
+            repo="ConductionNL/${app}"
+            dir="push/${app}"
+            if ! git clone -q --depth 50 "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" "$dir"; then
+              row "$app" "clone failed"; failed=1; continue
+            fi
+            git -C "$dir" config user.name "Conduction workflow sync"
+            git -C "$dir" config user.email "workflow-sync@conduction.nl"
+            # Keep an existing sync branch and bring main into it; never rebase or force-push.
+            if git -C "$dir" fetch -q --depth 50 origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
+              git -C "$dir" checkout -q -B "$BRANCH" "origin/${BRANCH}"
+              if ! git -C "$dir" merge -q --no-edit origin/HEAD; then
+                git -C "$dir" merge --abort; row "$app" "existing ${BRANCH} conflicts with main, left for a person"; failed=1; continue
+              fi
+            else
+              git -C "$dir" checkout -q -B "$BRANCH"
+            fi
+            # Render against the branch as it now stands, so deletions match what is there.
+            out="rendered-push/${app}"
+            dels="$(python3 scripts/app-workflow-sync/render.py --config "${dir}/.github/workflow-sync.yml" --pin "$PIN" \
+                      --out "$out" --existing "${dir}/.github/workflows" | sed 's/^delete //' | paste -sd' ' -)"
+            cp "${out}/ci.yml" "${out}/release.yml" "${out}/mirror.yml" "${dir}/.github/workflows/"
+            for f in $dels; do git -C "$dir" rm -q --ignore-unmatch ".github/workflows/${f}"; done
+            git -C "$dir" add .github/workflows
+            if git -C "$dir" diff --cached --quiet; then
+              row "$app" "branch already current"
+            else
+              git -C "$dir" commit -q -m "ci: sync the app workflows from ConductionNL/.github@${PIN:0:12}" \
+                -m "Rendered by .github/workflows/app-workflow-sync.yml (ADR-141). Writes ci.yml, release.yml and mirror.yml; deletes: ${dels:-nothing}."
+              if ! git -C "$dir" push -q origin "HEAD:refs/heads/${BRANCH}"; then
+                row "$app" "push failed"; failed=1; continue
+              fi
+            fi
+            open=$(gh api "repos/${repo}/pulls?state=open&head=ConductionNL:${BRANCH}" --jq '.[0].number // empty')
+            if [ -n "$open" ]; then
+              row "$app" "updated #${open}"
+            else
+              body="Synced app workflows from ConductionNL/.github@${PIN} (ADR-141 Decision 4).
+
+          - writes: ci.yml, release.yml, mirror.yml
+          - deletes: ${dels:-nothing}
+
+          A test that reads .github/workflows/code-quality.yml must be pointed at ci.yml in this PR (dossiq#10012 did this for NextcloudFloorMatrixTest). Required check names are listed in ADR-141 Decision 3.
+
+          The sync never merges this PR; it passes the app's normal CI."
+              if n=$(gh api "repos/${repo}/pulls" -f title="ci: sync the app workflows (ADR-141)" -f head="$BRANCH" -f base=main -f body="$body" -F draft=true --jq .number); then
+                row "$app" "opened draft #${n}"
+              else
+                row "$app" "PR create failed"; failed=1
+              fi
+            fi
+          done < differs.tsv
+          exit $failed

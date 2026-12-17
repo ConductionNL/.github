@@ -42,8 +42,10 @@ grep -q "text/javascript mjs" /etc/nginx/nginx.conf 2>/dev/null ||
 
 # 3. Nextcloud 35, unpacked once; lanes copy it: cp -a /opt/nextcloud-35 ~/nextcloud
 if [ ! -f /opt/nextcloud-35/occ ]; then
-	mkdir -p /opt && curl -sL https://download.nextcloud.com/server/releases/latest-35.tar.bz2 | tar xj -C /opt &&
-		mv /opt/nextcloud /opt/nextcloud-35 || rm -rf /opt/nextcloud
+	if ! { mkdir -p /opt && curl -sL https://download.nextcloud.com/server/releases/latest-35.tar.bz2 | tar xj -C /opt &&
+		mv /opt/nextcloud /opt/nextcloud-35; }; then
+		rm -rf /opt/nextcloud
+	fi
 fi
 # Without Full network, download.nextcloud.com is unreachable but GitHub is not: the server repo commits its built
 # dist/, so a tag plus the 3rdparty submodule is a working Nextcloud.
@@ -63,4 +65,19 @@ if ! command -v gitleaks >/dev/null; then
 		{ command -v go >/dev/null && GOBIN=/usr/local/bin go install github.com/zricethezav/gitleaks/v8@v8.30.0 >/dev/null 2>&1; } || echo "setup: gitleaks install failed"
 fi
 
-echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing)"
+# 6. Fleet knowledge from this repository (public, no token): the shared memory graph, the company ADRs with
+#    their index, and the fleet's skills. Workers read them per accounts/WORKER.md; a session pulls the checkout
+#    first, because the environment is built once and the knowledge changes daily.
+K=/opt/conduction-knowledge
+if git clone -q --depth 1 https://github.com/ConductionNL/.github "$K.new" 2>/dev/null; then
+	rm -rf "$K" && mv "$K.new" "$K"
+else
+	echo "setup: knowledge clone failed"
+fi
+if [ -d "$K/memory" ]; then
+	mkdir -p "$HOME/.claude/skills" && cp -a "$K/skills/." "$HOME/.claude/skills/" 2>/dev/null || echo "setup: skills install failed"
+	ln -sfn "$K/memory" "$HOME/memory"
+	ln -sfn "$K/openspec/architecture" "$HOME/adr"
+fi
+
+echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing), knowledge $(git -C "$K" log -1 --format=%h 2>/dev/null || echo missing)"

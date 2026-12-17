@@ -1,0 +1,24 @@
+---
+name: nextcloud-vue-docs-hosting-and-styleguide
+description: "nextcloud-vue.conduction.nl docs hosting, the /styleguide playground iframe, and the CF DNS-token gotcha"
+metadata:
+  node_type: memory
+  type: reference
+  originSessionId: f4087299-ea7d-4c53-b631-4a31a8876df6
+  hub: ops-incidents
+  visibility: public
+---
+
+`nextcloud-vue.conduction.nl` docs site. Every component page renders `<Playground component="Cn..." />` ([docusaurus/src/components/Playground.js]) which **iframes `/styleguide/#!/<Component>`** — a separate Vue Styleguidist build (`styleguide/`, flat layout: `styleguide/index.html` → `build/bundle.*.js`). The GitHub Actions `documentation.yml` builds the styleguide and `cp -r styleguide/build/. docusaurus/build/styleguide/` then deploys to **gh-pages**. If the playground box is blank with console `404 /styleguide/#!/...`, the live host is serving a snapshot/bundle WITHOUT `/styleguide/`.
+
+**UPDATE 2026-10-08:** the GitHub repo is ACTIVE again (Actions deploy gh-pages on main), but the domain is STILL on the Cloudflare Pages project, so GitHub deploys never reach the site → [[nextcloud-vue-docs-deploy-from-main-through-beta]].
+
+**STATE 2026-06-30 (partly stale):** GitHub repo `ConductionNL/nextcloud-vue` was **ARCHIVED** (read-only, can't push gh-pages; Actions dead since the 2026-05-28 Codeberg migration). Codeberg has no docs-deploy workflow (only `.forgejo/workflows/release-npm.yml`). So the docs pipeline is dead on both remotes. Live site is now a **Cloudflare Pages project `nextcloud-vue-conduction`** (`nextcloud-vue-conduction.pages.dev`): I rebuilt docs+styleguide from fixed Codeberg beta, `wrangler pages deploy`, attached custom domain, repointed DNS CNAME → pages.dev (proxied). To redeploy: rebuild + `wrangler pages deploy <docusaurus/build> --project-name nextcloud-vue-conduction --branch main` (include styleguide via `cp -r styleguide/build/. docusaurus/build/styleguide/`; copy gh-pages `beta/`+`dev/` for path parity). Source fix = Codeberg PR #68 (CnTextWidget `marked.setOptions` crash → scoped `new Marked()`; empty.js dialogs stubs; 2 MDX `{sourceLanguage}` escapes). NOTE: there is NO auto-deploy — future doc changes need a manual wrangler deploy until a CI workflow is added.
+
+**Historical:** DNS CNAME → `conductionnl.github.io` (GitHub Pages) was the canonical/working setup — GitHub Pages serves `/styleguide/` correctly (verify: `curl -H "Host: nextcloud-vue.conduction.nl" --resolve conductionnl.github.io:443:185.199.108.153 https://conductionnl.github.io/styleguide/` → 200). At times the record gets bound to a **Cloudflare Worker `nextcloud-vue-docs`** (read-only managed AAAA `100::`, `meta.origin_worker_id`) whose static assets include the Docusaurus docs but NOT `/styleguide/` → every playground 404s. 2026-06-30: detached the Worker custom domain (`DELETE /accounts/{acc}/workers/domains/{id}`) and restored `CNAME → conductionnl.github.io` (proxied=false) to fix.
+
+**Stale-bundle 2nd layer (2026-06-30):** after the hosting fix, `/styleguide/` loaded but the Styleguidist app rendered blank — deployed `bundle.45767b50.js` crashed at module-init on `Ue.marked.setOptions(...)` (`Ue.marked` undefined). That's the OLD `cnRenderMarkdown`; current `src/composables/cnRenderMarkdown.js` already uses `import { Marked } from 'marked'; new Marked({gfm,breaks})` (no global setOptions) and the styleguide aliases `marked`→`styleguide/mocks/empty.js` (exports a `Marked` class). So the SOURCE is fixed — the live bundle is just stale because the styleguide hasn't been rebuilt+redeployed since. Fix = fresh `documentation.yml` deploy. Note: `styleguide/` exists on `beta`/`development` but NOT `main`, and `documentation.yml` deploys on push to main+beta — main's `cd styleguide` step fails, so deploy from **beta**. The nextcloud-vue repo is its own git repo (currently on branch `beta`), separate from the apps-extra outer repo.
+
+**CF token gotcha:** `~/.cf-dns-token` is EXPIRED (auth error 10000). Use **`~/.cloudflare-dns-token`** for DNS edits. Wrangler OAuth (`~/.config/.wrangler/config/default.toml` → `oauth_token`) works for Pages/Workers APIs. Account `Conduction` = `<cloudflare account id>`; zone `conduction.nl` = `<cloudflare zone id>`. A CF-managed (Pages/Workers custom-domain) DNS record is `read_only` — you must detach the service binding before you can edit/replace the record. See [[conduction-cloudflare-pages-failover]] (note: that failover used Pages `*-conduction.pages.dev`; the scripts hardcode the expired `~/.cf-dns-token`, and a blanket revert would 404 `conduction.nl`/`www` because the conduction-website Pages cname isn't bound).
+
+**UPDATE 2026-10-08 (supersedes the 2026-10-08 note above):** the domain is served by GitHub Pages again (CNAME to `conductionnl.github.io`, DNS only); the Cloudflare Pages project no longer has the custom domain. Details in [[nextcloud-vue-docs-deploy-from-main-through-beta]].

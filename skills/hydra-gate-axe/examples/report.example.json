@@ -1,0 +1,46 @@
+{
+  "url": "http://localhost:8080/index.php/apps/openregister/",
+  "timestamp": "2026-06-12T13:42:00Z",
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "description": "Elements must have sufficient color contrast",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.10/color-contrast",
+      "tags": ["wcag2aa", "wcag143", "ACT"],
+      "nodes": [
+        {
+          "target": [".filter-input::placeholder"],
+          "failureSummary": "Fix any of the following: Element has insufficient color contrast of 2.8 (foreground color: #b0b0b0, background color: #ffffff, font size: 12.0pt (16px), font weight: normal). Expected contrast ratio of 4.5:1"
+        }
+      ]
+    },
+    {
+      "id": "image-alt",
+      "impact": "critical",
+      "description": "Images must have alternate text",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.10/image-alt",
+      "tags": ["wcag2a", "wcag111", "ACT"],
+      "nodes": [
+        {
+          "target": [".status-icon"],
+          "failureSummary": "Fix any of the following: Element does not have an alt attribute"
+        }
+      ]
+    },
+    {
+      "id": "target-size",
+      "impact": "serious",
+      "description": "All touch targets must be 24px large, or leave sufficient space",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.10/target-size",
+      "tags": ["wcag22aa", "wcag258"],
+      "nodes": [
+        {
+          "target": [".table-sort-arrow"],
+          "failureSummary": "Fix any of the following: Target has insufficient size (16px by 12px, should be at least 24px by 24px)"
+        }
+      ]
+    }
+  ],
+  "incomplete": []
+}

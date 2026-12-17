@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-spdx",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 1,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "missing-license-tag",
+      "description": "Positive \u2014 new lib/Service/Foo.php lacks @license PHPDoc \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\n/**\n * @license EUPL-1.2\n * @copyright C\n */\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\nclass Foo {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-foo",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "license-tag-present",
+      "description": "Negative \u2014 new file has both @license + @copyright \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\n/**\n * @license EUPL-1.2\n * @copyright C\n */\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\n/**\n * @license EUPL-1.2\n * @copyright Conduction\n */\nclass Foo {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-foo",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "out-of-scope-file-not-flagged",
+      "description": "Scope rule \u2014 a pre-existing file under lib/ missing @license is ignored when the PR doesn't touch it (ADR-020)",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/StaleLegacy.php <<'EOF'\n<?php\nclass StaleLegacy {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\n/**\n * @license EUPL-1.2\n * @copyright C\n */\nclass Foo {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-foo",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "New lib/Service/Foo.php has no @license header",
+      "lib/Controller/BarController.php missing @copyright",
+      "lib/Db/Mapper.php lacks both tags",
+      "Refactored file lost its @license header in a renamed copy",
+      "lib/BackgroundJob/Sync.php has no header at all",
+      "Code-generated lib/Migration/*.php files have no SPDX tags",
+      "lib/Service/Foo.php has @license but @copyright is missing",
+      "New PHP file added in lib/ without docblock",
+      "Forked legacy file dropped tags during port",
+      "lib/Listener/Foo.php created without header"
+    ],
+    "should_not_trigger": [
+      "All in-scope lib/**.php files have @license + @copyright",
+      "PR only touches tests/ (out of scope)",
+      "PR only touches src/ Vue files",
+      "PR only modifies composer.json",
+      "PR adds .gitignore entries only",
+      "Pre-existing lib file with no tags is untouched in this PR",
+      "PR removes a file (deletion-only \u2014 no missing tag)",
+      "Build output in /build/ ignored by gate",
+      "PR docs-only \u2014 no lib/ changes",
+      "appinfo/info.xml-only PR"
+    ]
+  }
+}

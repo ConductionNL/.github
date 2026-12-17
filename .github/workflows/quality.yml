@@ -510,6 +510,11 @@ on:
         required: false
         type: number
         default: 1
+      phpunit-timeout-minutes:
+        description: "The PHPUnit job's `timeout-minutes`, per leg and per shard. Default 45, the cap every caller has always had. Each leg installs a full Nextcloud server before its suite runs, so a large sharded suite whose slowest database leg needs close to 45 minutes (openregister's mysql shard 1, cancelled at 99% on 17 Dec 2026) raises this instead of adding a shard to every leg."
+        required: false
+        type: number
+        default: 45
       e2e-timeout-minutes:
         description: "The Playwright job's `timeout-minutes`, per leg. Default 45, the cap every caller has always had. Setup (server, apps, frontend build, seed) takes 10 to 12 minutes of it before the first test runs, so a suite whose `globalTimeout` is near the remainder needs this raised."
         required: false
@@ -681,7 +686,7 @@ on:
         type: boolean
         default: false
       enable-maintainability-floor:
-        description: "Enforce the app's maintainability floor (.maintainability-floor.json, hydra-gates scripts/lib/floor_check.py). On a PULL REQUEST the merge base and the head are both measured and no rating (overall or any property) may drop more than 0.01; the committed floor file may be raised, never lowered or deleted. On a PUSH the tree must measure at or above the committed floor. OPT-IN, default false. Requires a hydra-gates-ref that ships floor_check.py; the step fails loudly when it does not."
+        description: "Enforce the app's maintainability floor (.maintainability-floor.json, hydra-gates scripts/lib/floor_check.py). On a PULL REQUEST the merge base and the head are both measured and no rating (overall or any property) may drop more than 0.01, and the head is also held to the committed floor (no more than 0.01 below it; where main is already below the floor, no lower than main); the committed floor file may be raised, never lowered or deleted. On a PUSH the tree must measure at or above the committed floor. OPT-IN, default false. Requires a hydra-gates-ref that ships floor_check.py; the step fails loudly when it does not."
         required: false
         type: boolean
         default: false
@@ -819,8 +824,8 @@ concurrency:
   #
   # A CALLER'S OWN `concurrency:` block is evaluated first, and one that
   # does not cancel pushes holds the newer run as pending before it ever
-  # reaches this setting. The `supersede-watch` job covers those callers: a
-  # superseded push run cancels itself.
+  # reaches this setting. The `supersede-check` job covers those callers: a
+  # superseded push run cancels itself before its heavy jobs start.
   cancel-in-progress: true
 
 jobs:
@@ -927,87 +932,66 @@ jobs:
               ;;
           esac
 
-  # ── A superseded push run cancels ITSELF ──────────────────────────────────
+  # ── A superseded push run cancels ITSELF, once, before the heavy jobs ───
   #
-  # The workflow-level `cancel-in-progress` below cannot reach every caller.
-  # A caller's own `concurrency:` block is evaluated first, and most of the
-  # fleet's callers carry `cancel-in-progress: ${{ github.event_name !=
-  # 'push' }}`: the run for the newest merge is held PENDING behind the
-  # running one and never starts, so nothing in it can cancel anything.
+  # The workflow-level `cancel-in-progress` cannot reach every caller. A
+  # caller's own `concurrency:` block is evaluated first, and most callers
+  # carry `cancel-in-progress: ${{ github.event_name != 'push' }}`: the run for
+  # the newest merge is held PENDING behind the running one and never starts.
   #
-  # So the cancelling is done from the other end. While a push run is in
-  # progress, this job asks once a minute whether a NEWER run of the same
-  # workflow for the same branch is waiting. If one is, this run is no longer
-  # the current state of the branch: it cancels itself, which frees the
-  # caller's concurrency group, and the newest run starts. Five merges back
-  # to back end with one completed run, for the last one — in every caller,
-  # whatever its own `concurrency:` block says.
+  # So this job asks ONCE whether a NEWER run of the same workflow for the same
+  # branch is waiting, and if so cancels this run before PHPUnit, Newman,
+  # Playwright, journeydoc capture and Hydra Gates boot (they all `needs:` it).
+  # It cancels only when a newer run EXISTS, not merely when the tip moved: a
+  # newer commit whose run skips itself must not cost the branch its verdict.
   #
-  # It cancels only when a newer run EXISTS, not merely when the branch tip
-  # moved. A newer commit whose run skips itself (a release commit, a branch
-  # creation) must not cost the branch its only verdict.
+  # It replaces the `supersede-watch` job, which polled once a minute for the
+  # whole run while holding a runner (~19 runner-minutes per full run). This
+  # one takes seconds. It is its own job so the heavy jobs, which run sibling
+  # apps' code, keep a read-only token: only this job holds `actions: write`.
   #
-  # NOT in the Quality Report's `needs:` (allowlisted in
-  # scripts/assert-quality-report-gates-every-leg.py): it waits for the
-  # report to finish, so the report cannot wait for it. It renders no
-  # verdict, and `continue-on-error` keeps its own failure out of the run's.
-  #
-  # `actions: write` is inside every caller's grant already: journeydoc-capture
-  # declares it, and GitHub validates the called workflow's declared
-  # permissions against the caller's ceiling at startup.
-  supersede-watch:
-    needs: [route]
+  # It renders no verdict (allowlisted in
+  # scripts/assert-quality-report-gates-every-leg.py) and `continue-on-error`
+  # keeps its failure out of the run's. The heavy jobs carry `!cancelled()`,
+  # so a skipped or failed check never stops them; only the cancel does.
+  supersede-check:
+    needs: [route, changes, php-quality, vue-quality, frontend-tests]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.route.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    name: "Supersession watch"
-    # Bounded above the longest run the report waits on (Playwright, 45 min).
-    timeout-minutes: 90
+    name: "Supersession check"
+    timeout-minutes: 5
     continue-on-error: true
     permissions:
-      contents: read
       actions: write
     steps:
-      - name: Cancel this run once a newer run for the branch is waiting
+      - name: Cancel this run when a newer run for the branch is waiting
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.ref_name }}
         run: |
           set -uo pipefail
           RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-
           SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
           if [ -z "$SELF" ]; then
-            echo "::warning::Could not read this run's workflow id — not watching for supersession."
+            echo "::warning::Could not read this run's workflow id; not checking for supersession."
             exit 0
           fi
           read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
-          echo "Watching ${BRANCH} for a newer run than #${RUN_NUMBER} of workflow ${WORKFLOW_ID}."
-
-          while true; do
-            sleep 60
-
-            # The Quality Report is the last job. Once it has completed there
-            # is nothing left to save by cancelling.
-            REPORT="$(gh api --paginate "${RUN_URL}/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name | endswith("Quality Report")) | .status' 2>/dev/null | head -1 || true)"
-            if [ "$REPORT" = "completed" ]; then
-              echo "Quality Report has completed — this run was not superseded."
-              exit 0
-            fi
-
-            NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
-              --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
-            if [ -n "$NEWER" ]; then
-              echo "::notice::Superseded — run #${NEWER} for ${BRANCH} is waiting behind this one (#${RUN_NUMBER}). Cancelling this run so the newest head gets its verdict first."
-              {
-                echo "### ⏭️ Superseded"
-                echo ""
-                echo "Run #${NEWER} for \`${BRANCH}\` was waiting behind this one, so this run cancelled itself."
-              } >> "$GITHUB_STEP_SUMMARY"
-              gh api -X POST "${RUN_URL}/cancel" >/dev/null || echo "::warning::The cancel request failed; this run will complete instead."
-              exit 0
-            fi
-          done
+          NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
+          if [ -z "$NEWER" ]; then
+            echo "No newer run for ${BRANCH}; run #${RUN_NUMBER} is current."
+            exit 0
+          fi
+          echo "::notice::Superseded: run #${NEWER} for ${BRANCH} is waiting behind #${RUN_NUMBER}. Cancelling this run so the newest head gets its verdict first."
+          {
+            echo "### Superseded"
+            echo ""
+            echo "Run #${NEWER} for \`${BRANCH}\` was waiting behind this one, so this run cancelled itself before the heavy jobs."
+          } >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "${RUN_URL}/cancel" >/dev/null || { echo "::warning::The cancel request failed; this run completes instead."; exit 0; }
+          # Hold until the cancellation lands, so no heavy job starts first.
+          sleep 120
 
   # ── STAGE 0 — what did this diff actually touch? ──────────────────────────
   #
@@ -4155,7 +4139,11 @@ jobs:
     # repos and read as unremarkable. `'' != 'false'` runs the tests instead.
     # The cost of the filter being broken is runner minutes; the cost of it
     # being trusted while broken is a verdict nobody notices is missing.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     # ── INSTALL ONLY ON A database-install-matrix LEG ───────────────────────
     #
@@ -4187,13 +4175,14 @@ jobs:
     # `phpunit-plan` is a real edge too, with phpunit-shards 2 to 8: the shard
     # steps read the digest of its durations file. Unsharded it is skipped, and the
     # `!cancelled()` in the `if:` keeps a skipped need from skipping this job.
-    needs: [route, security, nextcloud-matrix, changes, phpunit-plan]
+    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check]
     # Observed across 337 SUCCESSFUL executions: median 1.7 min, p95 13.6 min,
     # max 18.9 min (shillinq, green). The spread is huge because each leg
     # installs a full Nextcloud server before the suite runs, so a tight bound
     # would newly fail shillinq's already-green runs. 45 min is ~2.4x the worst
     # observed green run and still cuts a hang from 6 hours to 45 minutes.
-    timeout-minutes: 45
+    # `phpunit-timeout-minutes` (default 45) lets a large suite raise it.
+    timeout-minutes: ${{ inputs.phpunit-timeout-minutes }}
     # READ-ONLY TOKEN, AND NO TOKEN ON DISK (keepiq#881). This job installs
     # code from OTHER repositories (`additional-apps`, cloned at a branch such
     # as `development`) and runs their composer scripts, migrations and app
@@ -5900,11 +5889,15 @@ jobs:
     # seconds, so keeping it costs no measurable time. No step here reads
     # `needs.*`.
     # Release-bound (ADR-145): the `changes` job's release-path verdict.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Integration Tests (Newman)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix, changes]
+    needs: [route, security, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # Observed across 39 executions: median 1.9 min, max 7.5 min (launchpad).
     # Also installs a full Nextcloud server first, so 30 min — 4x the worst run.
     timeout-minutes: 30
@@ -6704,7 +6697,11 @@ jobs:
     # `!= 'false'` for the same reason as `code` above: a `changes` job that
     # fails, is cancelled or is deleted publishes the EMPTY STRING, and the
     # suite must run rather than vanish.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     # The name carries a matrix expression on purpose. A matrix job whose name
     # does not mention `matrix` gets its values appended by GitHub, and the
@@ -6780,7 +6777,7 @@ jobs:
     # job run and simply rebuild the bundle itself.
     #
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, frontend-build, nextcloud-matrix, changes]
+    needs: [route, security, frontend-build, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # No job in this file declared a timeout, so a hung suite ran to GitHub's
     # 6-hour default. Observed durations once the suite is healthy: 4-10 min
     # (planix 0.8, doriath 4.2, zaakafhandelapp 5.3, softwarecatalog 6.1,
@@ -9049,11 +9046,15 @@ jobs:
     # measurable time. Unlike php-quality on the phpunit/newman/playwright jobs,
     # there was nothing here worth removing.
     # Release-bound (ADR-145): the `changes` job's release-path verdict.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Journeydoc Capture (screenshots)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix, changes]
+    needs: [route, security, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # UNMEASURED: no caller in the fleet currently sets
     # `enable-journeydoc-capture: true`, so this job has never executed (312
     # skipped records, 0 executions, across 15 repos). Its step list is a
@@ -9798,8 +9799,12 @@ jobs:
     # skipped, gates RAN each time) now belongs to `hydra-gates-axe` below,
     # which is the job that still carries the Playwright edge; the note lives
     # there.
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates }}
+    needs: [route, php-quality, vue-quality, frontend-tests, supersede-check]
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Hydra Gates"
     # ── NO `needs:`, AND THAT IS THE POINT ─────────────────────────────────
@@ -10466,8 +10471,9 @@ jobs:
           exit 1
 
       # The maintainability floor: the same model as the coverage ratchet. A
-      # pull request is measured against its merge base; a push is held to the
-      # committed floor file. Exit 4 (no floor file, no measured source) is
+      # pull request is measured against its merge base AND held to the
+      # committed floor (floor_check.py compare), so 0.01 slides cannot add up
+      # across merges; a push is held to the committed floor file. Exit 4 (no floor file, no measured source) is
       # not applicable, not a failure.
       - name: Maintainability floor
         if: ${{ !cancelled() && inputs.enable-maintainability-floor }}

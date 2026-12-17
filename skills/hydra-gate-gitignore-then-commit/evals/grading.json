@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-gitignore-then-commit",
+  "gate_index": 29,
+  "run_at": "2026-06-11T09:22:48+00:00",
+  "scenarios": [
+    {
+      "id": "oversight-detected",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-29] gitignore-then-commit: FAIL \u2014 1 tracked file(s) at newly-ignored path(s) \u2014 see /tmp/hydra-gate-gitignore-then-commit.log",
+      "passed": true
+    },
+    {
+      "id": "clean-ignore-addition",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-29] gitignore-then-commit: PASS",
+      "passed": true
+    },
+    {
+      "id": "wildcard-only-pattern-skipped",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-29] gitignore-then-commit: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

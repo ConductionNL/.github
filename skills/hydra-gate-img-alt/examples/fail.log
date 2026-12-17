@@ -1,0 +1,2 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-img-alt.log
+[gate-31] img-alt: FAIL — 2 <img> tag(s) without alt attribute — see /tmp/hydra-gate-img-alt.log

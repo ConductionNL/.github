@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-gitignore-then-commit",
+  "run_at": "2026-06-11T09:22:48+00:00",
+  "scenarios": [
+    {
+      "id": "oversight-detected",
+      "duration_s": 0.216
+    },
+    {
+      "id": "clean-ignore-addition",
+      "duration_s": 0.176
+    },
+    {
+      "id": "wildcard-only-pattern-skipped",
+      "duration_s": 0.174
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-initial-state",
+  "run_at": "2026-06-11T09:22:49+00:00",
+  "scenarios": [
+    {
+      "id": "dom-dataset-read-detected",
+      "duration_s": 0.229
+    },
+    {
+      "id": "load-state-pattern",
+      "duration_s": 0.229
+    },
+    {
+      "id": "ts-file-without-dataset-read",
+      "duration_s": 0.212
+    }
+  ]
+}

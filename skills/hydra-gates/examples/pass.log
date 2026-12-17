@@ -1,0 +1,20 @@
+# Sample output when all eighteen gates pass on the diff
+[gate-1] spdx-headers: PASS
+[gate-2] forbidden-patterns: PASS
+[gate-3] stub-scan: PASS
+[gate-4] composer-audit: PASS
+[gate-5] route-auth: PASS
+[gate-6] orphan-auth: PASS
+[gate-7] no-admin-idor: PASS
+[gate-8] unsafe-auth-resolver: PASS
+[gate-9] semantic-auth: PASS
+[gate-10] initial-state: PASS
+[gate-11] admin-router: PASS
+[gate-12] nc-input-labels: PASS
+[gate-13] modal-isolation: PASS
+[gate-14] route-reachability: PASS
+[gate-15] dashboard-antipattern: PASS
+[gate-16] spec-coverage: PASS
+[gate-17] redundant-controller: PASS
+[gate-18] notification-dialect: PASS
+# exit code 0 — no failing gates
