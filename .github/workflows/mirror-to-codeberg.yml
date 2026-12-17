@@ -5,6 +5,12 @@
 # Only refs that differ are pushed, in batches, because a single push of
 # thousands of refs runs into Codeberg's gateway timeout.
 #
+# A push that Codeberg rejects for its storage quota ('Quota exceeded') is not
+# retried: the run stops at the first rejection and ends as a notice, not a
+# failure. Retrying cannot succeed until the quota is freed, and a fleet of
+# callers re-enabled while the quota is full would otherwise turn every push
+# red.
+#
 # Caller example:
 #   jobs:
 #     mirror:
@@ -50,6 +56,7 @@ jobs:
         run: git clone --bare --quiet "$SOURCE" source.git
 
       - name: Push changed branches and tags to Codeberg
+        id: push
         working-directory: source.git
         env:
           CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
@@ -83,8 +90,15 @@ jobs:
             split -l "$BATCH" "$list" "$list.part."
             for part in "$list".part.*; do
               for try in 1 2 3; do
-                if xargs -a "$part" git push --quiet "$TARGET"; then
+                if xargs -a "$part" git push --quiet "$TARGET" 2> ../push.err; then
+                  cat ../push.err >&2
                   break
+                fi
+                cat ../push.err >&2
+                if grep -qi 'quota exceeded' ../push.err; then
+                  echo "::notice::Codeberg refused the push: storage quota exceeded. Not retrying; the mirror stays behind until the quota is freed."
+                  echo "quota=exceeded" >> "$GITHUB_OUTPUT"
+                  exit 0
                 fi
                 if [ "$try" = 3 ]; then
                   echo "::error::push of $part failed three times"
@@ -104,6 +118,7 @@ jobs:
           push_list ../delete.list
 
       - name: Verify the default branch matches GitHub
+        if: steps.push.outputs.quota != 'exceeded'
         working-directory: source.git
         env:
           TARGET: https://codeberg.org/${{ inputs.codeberg-owner }}/${{ github.event.repository.name }}.git
