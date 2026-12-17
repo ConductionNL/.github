@@ -1,0 +1,200 @@
+---
+slug: install-REPLACE-WITH-APP-SLUG
+title: Install REPLACE WITH APP NAME on Nextcloud
+contentType: tutorial
+authors: [conduction]
+date: YYYY-MM-DD
+summary: ONE SENTENCE, 150-300 CHARS. WHAT THE READER WILL HAVE WORKING AT THE END, ON WHICH PLATFORM.
+tags: [Installation, Setup, REPLACE WITH OTHER TAGS]
+apps: [REPLACE-WITH-APP-SLUG]
+durationMinutes: 20
+---
+
+import {
+  Outcomes,
+  Outcome,
+  Prerequisites,
+  PrerequisiteItem,
+  NextSteps,
+  NextStep,
+  HexCard,
+  ContactCta,
+  Pill,
+  Eyebrow,
+  Button,
+  AppMock,
+  Troubleshooting,
+  TroubleshootingItem,
+} from '@conduction/docusaurus-preset/components';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import Details from '@theme/Details';
+
+{/*
+  Voice: Conduction-corporate-instructional. Not a persona.
+  Audience: technically literate readers who want to install REPLACE WITH APP NAME.
+  Default language: English.
+  Read references/app-setup.md before drafting.
+  Use the pet-store domain for any sample data (see references/canonical-examples.md).
+  Run ../writing/references/ai-tells.md, then references/tutorial-checks.md, before publishing.
+  Trim the imports above to only what this tutorial actually uses.
+*/}
+
+REPLACE WITH 2-4 SENTENCES. NAME THE APP, WHAT IT DOES IN ONE LINE, AND WHAT THE READER WILL HAVE AT THE END. INCLUDE THE RELEASE STATUS PILL.
+
+REPLACE WITH APP NAME <Pill bullet>STABLE</Pill> REPLACE WITH ONE-SENTENCE DESCRIPTION.
+
+{/* truncate */}
+
+<Outcomes title="What you'll have at the end">
+  <Outcome>REPLACE WITH "A running REPLACE WITH APP NAME at /apps/REPLACE-WITH-APP-SLUG"</Outcome>
+  <Outcome>REPLACE WITH CONCRETE OUTCOME TWO</Outcome>
+  <Outcome>REPLACE WITH CONCRETE OUTCOME THREE</Outcome>
+</Outcomes>
+
+<Prerequisites title="What you need">
+  <PrerequisiteItem>A running Nextcloud REPLACE WITH MIN VERSION or newer.</PrerequisiteItem>
+  <PrerequisiteItem>Admin rights on that Nextcloud.</PrerequisiteItem>
+  <PrerequisiteItem>REPLACE WITH ANY APP-SPECIFIC PREREQUISITE (e.g. OpenRegister installed, Docker running).</PrerequisiteItem>
+</Prerequisites>
+
+{/* Optional: show what the app looks like before the reader installs it.
+    Use only if the app has a fleet variant in AppMock. */}
+<AppMock app="REPLACE-WITH-APP-SLUG" caption />
+
+<Eyebrow>Installation</Eyebrow>
+
+## Step 1: Check the prerequisites
+
+REPLACE WITH A SHORT OPENING. THEN VERIFY THE PREREQUISITES ARE MET.
+
+```bash
+REPLACE WITH THE NC VERSION CHECK COMMAND
+```
+
+REPLACE WITH THE EXPECTED OUTPUT.
+
+## Step 2: Install REPLACE WITH APP NAME
+
+<Tabs groupId="install-path">
+  <TabItem value="app-store" label="Nextcloud app store">
+
+    Open Nextcloud's app store, find REPLACE WITH APP NAME under REPLACE WITH CATEGORY, and click **Download and enable**.
+
+    Verify the install:
+
+    ```bash
+    docker exec nextcloud php occ app:list | grep REPLACE-WITH-APP-SLUG
+    ```
+
+    You should see the app listed with its version.
+
+  </TabItem>
+  <TabItem value="occ" label="OCC command">
+
+    Run on the Nextcloud host:
+
+    ```bash
+    docker exec nextcloud php occ app:install REPLACE-WITH-APP-SLUG
+    docker exec nextcloud php occ app:enable REPLACE-WITH-APP-SLUG
+    ```
+
+    Verify:
+
+    ```bash
+    docker exec nextcloud php occ app:list | grep REPLACE-WITH-APP-SLUG
+    ```
+
+  </TabItem>
+  <TabItem value="manual" label="From source">
+
+    For contributors or developers building from source:
+
+    ```bash
+    cd nextcloud-docker-dev/workspace/server/apps-extra
+    git clone https://codeberg.org/Conduction/REPLACE-WITH-APP-SLUG
+    cd REPLACE-WITH-APP-SLUG
+    composer install
+    npm install && npm run build
+    docker exec nextcloud php occ app:enable REPLACE-WITH-APP-SLUG
+    ```
+
+  </TabItem>
+</Tabs>
+
+## Step 3: Open the app
+
+Visit `http://localhost:8080/apps/REPLACE-WITH-APP-SLUG/` — replace the host with your own Nextcloud URL.
+
+You should see the REPLACE WITH APP NAME landing screen with REPLACE WITH WHAT IT SHOWS AT FIRST RUN.
+
+<Eyebrow>Configuration</Eyebrow>
+
+## Step 4: REPLACE WITH WHAT THE READER CONFIGURES
+
+REPLACE WITH MINIMUM CONFIG STEP — what setting needs to be set for the app to be usable. Code block + verification.
+
+## Step 5: Seed the pet store sample data (optional)
+
+If you want sample data to work with, seed the OpenAPI pet store:
+
+```bash
+curl -X POST -u admin:admin \
+  -H "Content-Type: application/json" \
+  -H "OCS-APIRequest: true" \
+  http://localhost:8080/apps/REPLACE-WITH-APP-SLUG/api/REPLACE-WITH-SEED-PATH \
+  -d '{
+    "id": 1,
+    "name": "doggie",
+    "category": { "id": 1, "name": "Dogs" },
+    "status": "available"
+  }'
+```
+
+Verify the pet is there:
+
+```bash
+curl -u admin:admin -H "OCS-APIRequest: true" \
+  http://localhost:8080/apps/REPLACE-WITH-APP-SLUG/api/REPLACE-WITH-LIST-PATH
+```
+
+You should see one `Pet` with `name: "doggie"`.
+
+<Eyebrow>Verification</Eyebrow>
+
+## Step 6: Verify the install end to end
+
+REPLACE WITH A SHORT END-TO-END VERIFICATION FLOW. SUFFICIENT TO CONFIRM EVERY MOVING PART IS HEALTHY.
+
+## What you have now
+
+REPLACE WITH A SHORT PARAGRAPH NAMING THE WORKING STATE. THIS IS THE RUNNING BASELINE THE FOLLOW-UP TUTORIALS BUILD ON.
+
+## Troubleshooting
+
+<Troubleshooting>
+  <TroubleshootingItem problem="REPLACE WITH KNOWN ISSUE 1">
+    REPLACE WITH THE FIX.
+  </TroubleshootingItem>
+  <TroubleshootingItem problem="REPLACE WITH KNOWN ISSUE 2">
+    REPLACE WITH THE FIX.
+  </TroubleshootingItem>
+</Troubleshooting>
+
+## Where to go from here
+
+REPLACE WITH ONE SENTENCE NAMING THE FIRST-FEATURE TUTORIAL — THE NATURAL THING TO DO NOW THAT THE APP IS RUNNING.
+
+<NextSteps>
+  <NextStep
+    title="REPLACE WITH FIRST-FEATURE TUTORIAL TITLE"
+    href="/academy/REPLACE-WITH-FIRST-FEATURE-SLUG"
+    summary="REPLACE WITH ONE-SENTENCE SUMMARY."
+  />
+</NextSteps>
+
+<ContactCta
+  heading="Install fails?"
+  subheading="Bring the error message to a Conduction partner, get unstuck in minutes."
+  ctaText="Find a partner"
+/>

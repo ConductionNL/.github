@@ -1,0 +1,82 @@
+{
+  "skill_name": "hydra-gate-public-monitoring",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 30,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "fires_on_missing",
+        "weight": 0.5,
+        "description": "Gate emits FAIL when a monitoring-shaped route (metrics/health/liveness/readiness/probe) lacks @PublicPage / #[PublicPage]"
+      },
+      {
+        "id": "silent_on_present",
+        "weight": 0.3,
+        "description": "Gate emits PASS when monitoring routes carry the correct annotation"
+      },
+      {
+        "id": "provenance_filter",
+        "weight": 0.2,
+        "description": "Pre-existing monitoring endpoints without @PublicPage (untouched method body) are moved to .preexisting and NOT counted toward the failure count"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "missing-public-page",
+      "description": "Positive \u2014 new HealthController::index() routed as health#index has #[NoCSRFRequired] but no #[PublicPage] \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller appinfo && cat > composer.json <<'EOF'\n{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\nEOF\ncat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [['name' => 'page#index', 'url' => '/', 'verb' => 'GET']]];\nEOF\ncat > lib/Controller/PageController.php <<'EOF'\n<?php\n/** @license EUPL-1.2\n *  @copyright C */\nclass PageController { public function index() { return 'page'; } }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [\n    ['name' => 'page#index', 'url' => '/', 'verb' => 'GET'],\n    ['name' => 'health#index', 'url' => '/api/health', 'verb' => 'GET'],\n]];\nEOF\ncat > lib/Controller/HealthController.php <<'EOF'\n<?php\n/** @license EUPL-1.2\n *  @copyright C */\nclass HealthController {\n    #[NoCSRFRequired]\n    public function index() { return 'ok'; }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-health",
+      "expected": {
+        "status": "FAIL",
+        "log_must_contain": "monitoring-endpoint-missing-public-page"
+      }
+    },
+    {
+      "id": "public-page-present",
+      "description": "Negative \u2014 new HealthController::index() carries #[PublicPage] \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller appinfo && cat > composer.json <<'EOF'\n{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\nEOF\ncat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [['name' => 'page#index', 'url' => '/', 'verb' => 'GET']]];\nEOF\ncat > lib/Controller/PageController.php <<'EOF'\n<?php\n/** @license EUPL-1.2\n *  @copyright C */\nclass PageController { public function index() { return 'page'; } }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [\n    ['name' => 'page#index', 'url' => '/', 'verb' => 'GET'],\n    ['name' => 'health#index', 'url' => '/api/health', 'verb' => 'GET'],\n]];\nEOF\ncat > lib/Controller/HealthController.php <<'EOF'\n<?php\n/** @license EUPL-1.2\n *  @copyright C */\nclass HealthController {\n    #[PublicPage]\n    #[NoCSRFRequired]\n    public function index() { return 'ok'; }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-health",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "preexisting-monitoring-not-blocking",
+      "description": "Provenance filter \u2014 a pre-existing MetricsController::index() without #[PublicPage] gets touched (file in scope) but body unchanged \u2192 method moves to .preexisting and gate PASSes for PR-introduced count",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller appinfo && cat > composer.json <<'EOF'\n{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\nEOF\ncat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [['name' => 'metrics#index', 'url' => '/api/metrics', 'verb' => 'GET']]];\nEOF\ncat > lib/Controller/MetricsController.php <<'EOF'\n<?php\n/** @license EUPL-1.2\n *  @copyright C */\nclass MetricsController {\n    #[NoCSRFRequired]\n    public function index() { return 'metrics'; }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '// touched' >> lib/Controller/MetricsController.php && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "New route 'metrics#index' on /api/metrics with only #[NoCSRFRequired]",
+      "New 'health#index' route without #[PublicPage]",
+      "New 'liveness#probe' route on /api/liveness with no auth annotation",
+      "New 'readiness#index' route with only #[NoAdminRequired] (insufficient \u2014 Prometheus has no NC session)",
+      "New 'probe#status' route lacks #[PublicPage] for kubelet HTTP probes",
+      "Renamed monitoring route picks up a stale annotation block missing #[PublicPage]",
+      "New healthcheck#index controller has no annotations at all",
+      "New /api/metrics endpoint where the controller method silently 401s under Prometheus scrape",
+      "Refactored MetricsController where the index() body changed but #[PublicPage] was lost",
+      "New observability/* controller for k8s probes without proper annotation"
+    ],
+    "should_not_trigger": [
+      "Monitoring route with #[PublicPage] + #[NoCSRFRequired]",
+      "Non-monitoring route like 'documents#list' (keyword pattern doesn't match)",
+      "Route name 'realtime#preview' (live substring deliberately excluded from keyword list to avoid FPs)",
+      "Route name 'deploymentStatus#index' (status keyword excluded \u2014 too ambiguous)",
+      "Pre-existing monitoring endpoint without #[PublicPage] (method body unchanged, provenance filter moves it to .preexisting)",
+      "/api/users route \u2014 not monitoring-shaped",
+      "/api/health route exists but controller method untouched in this PR",
+      "Project has no appinfo/routes.php",
+      "Repo doesn't have lib/Controller/ directory",
+      "PR only touches frontend Vue files, no PHP changes in scope"
+    ]
+  }
+}

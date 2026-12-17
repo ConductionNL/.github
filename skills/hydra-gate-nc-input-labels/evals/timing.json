@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-nc-input-labels",
+  "run_at": "2026-06-11T09:22:51+00:00",
+  "scenarios": [
+    {
+      "id": "ncselect-without-inputlabel",
+      "duration_s": 0.233
+    },
+    {
+      "id": "ncselect-with-inputlabel",
+      "duration_s": 0.235
+    },
+    {
+      "id": "ncselect-with-aria-combobox",
+      "duration_s": 0.233
+    }
+  ]
+}

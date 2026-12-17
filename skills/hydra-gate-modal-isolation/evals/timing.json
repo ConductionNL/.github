@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-modal-isolation",
+  "run_at": "2026-06-11T09:22:50+00:00",
+  "scenarios": [
+    {
+      "id": "inline-ncmodal",
+      "duration_s": 0.243
+    },
+    {
+      "id": "modal-in-isolated-file",
+      "duration_s": 0.236
+    },
+    {
+      "id": "dialog-in-dialogs-folder",
+      "duration_s": 0.227
+    }
+  ]
+}

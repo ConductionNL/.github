@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-admin-router",
+  "gate_index": 11,
+  "run_at": "2026-06-11T09:22:47+00:00",
+  "scenarios": [
+    {
+      "id": "admin-component-in-router",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-11] admin-router: FAIL \u2014 2 admin route/import \u2014 register via AdminSettings.php instead \u2014 see /tmp/hydra-gate-admin-router.log",
+      "passed": true
+    },
+    {
+      "id": "non-admin-router-clean",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-11] admin-router: PASS",
+      "passed": true
+    },
+    {
+      "id": "settings-path-without-admin-view",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-11] admin-router: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

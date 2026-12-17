@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-no-admin-idor",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 7,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "no-admin-no-guard",
+      "description": "Positive \u2014 #[NoAdminRequired] method with no body guard \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && cat > lib/Controller/Existing.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Controller/FooController.php <<'EOF'\n<?php\nclass FooController {\n    #[NoAdminRequired]\n    public function show($id) { return $this->repo->find($id); }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-controller",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "no-admin-with-isadmin-guard",
+      "description": "Negative \u2014 body has isAdmin() check \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && cat > lib/Controller/Existing.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Controller/FooController.php <<'EOF'\n<?php\nclass FooController {\n    #[NoAdminRequired]\n    public function show($id) {\n        if (!$this->groupManager->isAdmin($uid)) throw new OCSForbiddenException();\n        return $this->repo->find($id);\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-controller",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "no-admin-with-ocs-forbidden-throw",
+      "description": "Negative \u2014 body throws OCSForbiddenException as the guard \u2192 gate PASSes (gate inspects method body, not surrounding attributes)",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && cat > lib/Controller/Existing.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Controller/FooController.php <<'EOF'\n<?php\nclass FooController {\n    #[NoAdminRequired]\n    public function show($id) {\n        if (!$this->canAccess($id)) throw new OCSForbiddenException();\n        return $this->repo->find($id);\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-controller",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "Method with #[NoAdminRequired] but no isAdmin() check",
+      "Method accepts $id and queries arbitrary record without ownership check",
+      "Service method called with assignee param straight from request",
+      "Object access without anchoring to current user UID",
+      "PUT endpoint that updates arbitrary IDs (no guard)",
+      "DELETE endpoint that nukes arbitrary objects (no guard)",
+      "Controller method touches admin-scoped data without isAdmin()",
+      "Method body lacks any authorize/require/ensure call",
+      "Method body lacks OCSForbiddenException throw",
+      "Method body lacks per-object guard pattern"
+    ],
+    "should_not_trigger": [
+      "Body contains isAdmin() check",
+      "Body throws OCSForbiddenException on policy fail",
+      "Body calls authorizeAction()",
+      "Body calls requireOwner()",
+      "Body calls ensureCanEdit()",
+      "Method has #[PublicPage] (explicit opt-in)",
+      "Method returns TemplateResponse (NC SPA page renderer)",
+      "Method returns Http::STATUS_UNAUTHORIZED guard",
+      "Pre-existing method (provenance filter moves to .preexisting)",
+      "Tests-only PR"
+    ]
+  }
+}

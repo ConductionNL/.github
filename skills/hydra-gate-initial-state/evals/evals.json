@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-initial-state",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 10,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "dom-dataset-read-detected",
+      "description": "Positive \u2014 Vue file reads getElementById().dataset.* \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p src/views && echo '<template></template>' > src/views/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/views/AdminRoot.vue <<'EOF'\n<template><div /></template>\n<script>\nexport default {\n    mounted() {\n        const v = document.getElementById('doriath-settings').dataset.version\n    }\n}\n</script>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-dom-read",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "load-state-pattern",
+      "description": "Negative \u2014 loadState() from @nextcloud/initial-state \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/views && echo '<template></template>' > src/views/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/views/AdminRoot.vue <<'EOF'\n<template><div /></template>\n<script>\nimport { loadState } from '@nextcloud/initial-state'\nexport default {\n    data() {\n        return { version: loadState('app', 'version', '0.0.0') }\n    }\n}\n</script>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-loadstate",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "ts-file-without-dataset-read",
+      "description": "Negative \u2014 a TS file in scope but it uses loadState() not DOM dataset \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/views && echo 'export {}' > src/views/Existing.ts && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/views/Config.ts <<'EOF'\nimport { loadState } from '@nextcloud/initial-state'\nexport const config = loadState('app', 'config', {})\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-config",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "document.getElementById('x').dataset.version",
+      "getElementById('settings').dataset.key",
+      "Optional chaining ?.dataset?.version",
+      "DOM attribute read for server-side data in Vue file",
+      "JS file reads dataset directly",
+      "TS file reads document.getElementById().dataset",
+      "Legacy app-template-settings dataset read",
+      "Vue component pulls config via document.dataset",
+      "Inline script in Vue reading dataset",
+      "Component init pulls version from data-attribute"
+    ],
+    "should_not_trigger": [
+      "Vue uses loadState() from @nextcloud/initial-state",
+      "PHP uses IInitialState::provideInitialState",
+      "Vue files without dataset reads",
+      "TS files without DOM dataset access",
+      "Pure CSS files",
+      "Tests-only PR",
+      "Vue file reads template props, not DOM attributes",
+      "Documentation-only PR",
+      "PR removes dataset reads",
+      "Comments mentioning dataset (not actual reads)"
+    ]
+  }
+}

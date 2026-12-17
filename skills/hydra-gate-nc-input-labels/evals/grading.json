@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-nc-input-labels",
+  "gate_index": 12,
+  "run_at": "2026-06-11T09:22:51+00:00",
+  "scenarios": [
+    {
+      "id": "ncselect-without-inputlabel",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-12] nc-input-labels: FAIL \u2014 1 NcSelect without inputLabel/ariaLabelCombobox \u2014 see /tmp/hydra-gate-nc-input-labels.log",
+      "passed": true
+    },
+    {
+      "id": "ncselect-with-inputlabel",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-12] nc-input-labels: PASS",
+      "passed": true
+    },
+    {
+      "id": "ncselect-with-aria-combobox",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-12] nc-input-labels: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

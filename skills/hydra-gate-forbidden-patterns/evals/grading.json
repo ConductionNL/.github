@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-forbidden-patterns",
+  "gate_index": 2,
+  "run_at": "2026-06-11T09:22:47+00:00",
+  "scenarios": [
+    {
+      "id": "var-dump-detected",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-2] forbidden-patterns: FAIL \u2014 1 forbidden calls",
+      "passed": true
+    },
+    {
+      "id": "die-statement-detected",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-2] forbidden-patterns: FAIL \u2014 1 forbidden calls",
+      "passed": true
+    },
+    {
+      "id": "clean-implementation",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-2] forbidden-patterns: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

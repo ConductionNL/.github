@@ -1,0 +1,2 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-dashboard-antipattern.log
+[gate-15] dashboard-antipattern: FAIL — 2 nested-dashboard pattern(s) — see /tmp/hydra-gate-dashboard-antipattern.log

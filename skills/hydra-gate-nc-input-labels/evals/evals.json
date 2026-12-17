@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-nc-input-labels",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 12,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "ncselect-without-inputlabel",
+      "description": "Positive \u2014 <NcSelect> tag without inputLabel prop \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p src/components && echo '<template></template>' > src/components/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/components/FilterPanel.vue <<'EOF'\n<template>\n  <div>\n    <label>Type</label>\n    <NcSelect v-model=\"selectedType\" :options=\"types\" />\n  </div>\n</template>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-select",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "ncselect-with-inputlabel",
+      "description": "Negative \u2014 <NcSelect> has inputLabel prop \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/components && echo '<template></template>' > src/components/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/components/FilterPanel.vue <<'EOF'\n<template>\n  <NcSelect v-model=\"selectedType\" :options=\"types\" inputLabel=\"Type\" />\n</template>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-select",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "ncselect-with-aria-combobox",
+      "description": "Negative \u2014 <NcSelect> has ariaLabelCombobox \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/components && echo '<template></template>' > src/components/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/components/FilterPanel.vue <<'EOF'\n<template>\n  <NcSelect v-model=\"selectedType\" :options=\"types\" ariaLabelCombobox=\"Choose type\" />\n</template>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-select",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "<NcSelect> without inputLabel prop",
+      "<NcSelect> paired with manual <label>",
+      "<NcSelect> with only :options=\"...\" prop",
+      "<NcSelect> in filter UI without label",
+      "<NcSelect> in form modal lacking accessibility props",
+      "<NcSelect> in detail view missing inputLabel",
+      "<NcSelect> imported but no label provided",
+      "Multi-instance NcSelect blocks without labels",
+      "NcSelect with placeholder but no label",
+      "NcSelect missing both inputLabel and ariaLabelCombobox"
+    ],
+    "should_not_trigger": [
+      "<NcSelect inputLabel=\"...\" />",
+      "<NcSelect ariaLabelCombobox=\"...\" />",
+      "<NcSelect :input-label=\"...\" /> kebab-case variant",
+      "<NcSelect v-bind=\"$attrs\" /> inheriting label",
+      "Component is non-NcSelect (e.g. <NcCombobox>)",
+      "Tests-only PR",
+      "PR docs-only",
+      "PR adds inputLabel to existing NcSelect",
+      "Vue file without any NcSelect usage",
+      "PR removes NcSelect entirely"
+    ]
+  }
+}

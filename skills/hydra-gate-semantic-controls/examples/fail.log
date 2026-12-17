@@ -1,0 +1,2 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-semantic-controls.log
+[gate-32] semantic-controls: FAIL — 3 non-semantic element(s) with @click but missing role/tabindex/keyboard handler — use <NcButton> or <button> — see /tmp/hydra-gate-semantic-controls.log
