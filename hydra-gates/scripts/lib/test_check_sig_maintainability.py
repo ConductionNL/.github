@@ -791,6 +791,32 @@ class Structure(unittest.TestCase):
         self.assertNotIn("warning", php)
         self.assertIsNotNone(php["component_independence"]["stars"])
 
+    def test_one_component_counted_trivially_for_floors_recorded_before_17_nov(self):
+        # The floors of launchpad and filinq (11 Nov) record 5.50 for both
+        # component properties: the estimator then rated one component as fully
+        # independent and not entangled. --single-component trivial restores
+        # that counting so floor_check.py compares them under it, not as "none".
+        repo = Repo()
+        self.addCleanup(repo.close)
+        repo.write("sigrid.yaml", 'component_base_dirs: [""]\n')
+        repo.write("lib/Service/A.php", "<?php\nnamespace OCA\\Fx\\Service;\nuse OCA\\Fx\\Db\\Thing;\nclass A { public function f(Thing $t): void {} }\n")
+        repo.write("lib/Db/Thing.php", "<?php\nnamespace OCA\\Fx\\Db;\nclass Thing {}\n")
+        repo.commit("app")
+        self.addCleanup(setattr, sig, "COMPONENTS_FROM_SCOPE", False)
+        self.addCleanup(setattr, sig, "SINGLE_COMPONENT", "unrated")
+        sig.COMPONENTS_FROM_SCOPE = True
+        sig.SINGLE_COMPONENT = "trivial"
+        report = sig.build_report(repo.dir, LIZARD, None, counting="plain")
+        self.assertIn("one component", report["structure"]["php"]["warning"])
+        props = report["rating"]["properties"]
+        self.assertEqual(props["component_independence"]["rating"], 5.5)
+        self.assertEqual(props["component_entanglement"]["rating"], 5.5)
+
+        sig.SINGLE_COMPONENT = "unrated"
+        props = sig.build_report(repo.dir, LIZARD, None, counting="plain")["rating"]["properties"]
+        self.assertIsNone(props["component_independence"]["rating"])
+        self.assertIsNone(props["component_entanglement"]["rating"])
+
     def test_component_root_in_a_python_service_and_modules_outside_it(self):
         files = ["src/__init__.py", "src/api/main.py", "src/api/routers/a.py", "src/api/routers/b.py",
                  "src/api/utils/c.py", "src/api/utils/d.py", "src/api/utils/e.py", "src/api/utils/f.py",

@@ -420,6 +420,12 @@ def scope_component_factory(definition):
 
 
 COMPONENTS_FROM_SCOPE = False
+# How a language whose modules all fall into one component enters the rating:
+# "unrated" (default, since 17 Nov 2026) leaves its independence and
+# entanglement out; "trivial" rates them as the estimator did before, fully
+# independent and not entangled, the counting floors recorded until then hold.
+SINGLE_COMPONENT = "unrated"
+SINGLE_COMPONENT_MODES = ("unrated", "trivial")
 
 
 def sigrid_yaml_excludes(app):
@@ -1612,7 +1618,7 @@ def rating_inputs(report):
         out["module_coupling"][lang] = {"loc": total, "above": above(s["module_coupling"], total)}
         ci = s["component_independence"]
         hidden = ci["hidden_loc"] if "hidden_loc" in ci else round(ci["hidden_share"] * total)
-        if s.get("warning"):
+        if s.get("warning") and SINGLE_COMPONENT != "trivial":
             continue
         out["component_independence"][lang] = {"loc": total, "above": [total - hidden]}
         out["component_entanglement"][lang] = {"loc": total, "value": s["component_entanglement"]["violation_degree"]}
@@ -2003,9 +2009,15 @@ def main(argv):
     p.add_argument("--components-from-scope", action="store_true",
                    help="take the components from the analysis scope file (sigrid.yaml) when it declares "
                         "component_depth, component_base_dirs or components")
+    p.add_argument("--single-component", choices=SINGLE_COMPONENT_MODES, default="unrated",
+                   help="unrated (default): a language with one component has no independence or "
+                        "entanglement rating; trivial: rate it fully independent and not entangled, the "
+                        "counting of maintainability floors recorded before 17 Nov 2026 (floor_check.py "
+                        "passes it for such floors)")
     args = ap.parse_args(argv)
-    global COMPONENTS_FROM_SCOPE
+    global COMPONENTS_FROM_SCOPE, SINGLE_COMPONENT
     COMPONENTS_FROM_SCOPE = getattr(args, "components_from_scope", False)
+    SINGLE_COMPONENT = getattr(args, "single_component", "unrated")
     args.app = os.path.abspath(args.app)
     if args.mode == "report" and args.profile not in PROFILES:
         print(f"{GATE}: unknown profile '{args.profile}'; choose one of {', '.join(PROFILES)}")
