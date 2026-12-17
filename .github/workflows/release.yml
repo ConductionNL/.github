@@ -205,6 +205,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # Full history (tags and commit messages drive the version and the
+          # changelog), but blob-less: file contents of old commits are fetched
+          # only if a step reads them. A busy app's full clone is mostly blobs.
+          filter: blob:none
 
       # ── Version calculation ──
 
