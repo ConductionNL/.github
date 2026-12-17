@@ -171,7 +171,7 @@ for entry in "${QUARANTINE[@]}"; do
 	# On a sharded run, the shard that owns the entry checks it. A stale entry
 	# (no such file) is on no shard, so shard 0 reports it.
 	if [ "${SHARDS}" -gt 1 ] && [ -f "${LIB}/${name}" ] \
-		&& ! printf '%s\n' "${SUITES[@]}" | grep -qxF "${name}"; then
+		&& ! grep -qxF "${name}" < <(printf '%s\n' "${SUITES[@]}"); then
 		continue
 	fi
 	if [ "${SHARDS}" -gt 1 ] && [ ! -f "${LIB}/${name}" ] && [ "${SHARD}" -ne 0 ]; then

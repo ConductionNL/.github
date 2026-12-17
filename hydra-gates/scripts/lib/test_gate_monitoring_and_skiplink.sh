@@ -60,7 +60,7 @@ _run() {
     _SLLOG="$(cat "${_logdir}/hydra-gate-skip-link.log" 2>/dev/null || true)"
     # A run that aborts before its summary leaves the per-gate PASS lines on
     # stdout and reads exactly like a clean run.
-    if ! printf '%s' "${_OUT}" | grep -q '^\[hydra-gates\] COVERAGE:'; then
+    if ! grep -q '^\[hydra-gates\] COVERAGE:' < <(printf '%s' "${_OUT}"); then
         _bad "run in ${_dir} ABORTED before the summary — verdicts above it are not a result"
         printf '%s\n' "${_OUT}" | tail -20 | sed 's/^/       /'
         return 1
@@ -82,12 +82,12 @@ _expect_gate() {  # <n> <PASS|FAIL> <description>
 }
 
 _expect_log() {   # <log-contents> <regex> <description>
-    if printf '%s' "$1" | grep -qE "$2"; then _ok "$3"; else
+    if grep -qE "$2" < <(printf '%s' "$1"); then _ok "$3"; else
         _bad "$3 — no log line matching /$2/"
     fi
 }
 _expect_not_log() {
-    if printf '%s' "$1" | grep -qE "$2"; then
+    if grep -qE "$2" < <(printf '%s' "$1"); then
         _bad "$3 — unexpected: $(printf '%s' "$1" | grep -E "$2" | head -1)"
     else _ok "$3"; fi
 }
@@ -103,6 +103,15 @@ done
 # 1. THE POSITIVE CONTROL, first. Everything in section 2 is only meaningful
 #    because these fire.
 # ---------------------------------------------------------------------------
+# The same app with health routed by #[FrontpageRoute] instead of a routes.php
+# line. Before attribute routes were read, gate-30 saw 1 finding here (metrics
+# only) and never judged health.
+if _run "${FIXTURES}/accidental-attribute"; then
+    _expect_gate 30 FAIL "accidental-attribute: an attribute-routed monitoring endpoint is judged"
+    _expect_log "${_PMLOG}" 'HealthController.php:[0-9]+ method=index' \
+        "accidental-attribute: the attribute-routed health endpoint is named"
+fi
+
 if _run "${FIXTURES}/accidental"; then
     _expect_gate 30 FAIL "accidental: an undeclared monitoring posture is still reported"
     _expect_log "${_PMLOG}" 'MetricsController.php:[0-9]+ method=index' \
@@ -173,7 +182,7 @@ fi
 #    by its own plumbing. Both wiring failures are asserted here.
 # ---------------------------------------------------------------------------
 _broken="$(mktemp -d "${TMPDIR:-/tmp}/hydra-gate-broken.XXXXXXXX")"
-cp -r "${PKG_ROOT}" "${_broken}/pkg" 2>/dev/null
+cp -R "${PKG_ROOT}" "${_broken}/pkg" 2>/dev/null
 _BROKEN_RUNNER="${_broken}/pkg/scripts/run-hydra-gates.sh"
 
 _expect_skip() {  # <runner> <description>

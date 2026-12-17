@@ -153,7 +153,7 @@ echo "== positive control: the subject IS present and findable in this tree =="
 # Without this, agreement between the arms is ambiguous between "the leak is
 # fixed" and "this fixture never contained anything to find". Run FIRST, always.
 _pc="$(cd "${WORK}/app" && env -u HYDRA_GATE_BASE_REF python3 "${CHECKER}" . 2>&1)"
-if grep -qiF "${SUBJECT}" <<<"${_pc}"; then
+if grep -qiF "${SUBJECT}" < <(printf '%s' "${_pc}"); then
     _ok "positive control: check_e2e_coverage.py NAMES ${SUBJECT} on an unscoped read"
 else
     echo "FAIL — the positive control did not fire. check_e2e_coverage.py, run with no base"
@@ -192,12 +192,12 @@ for _arm in arg env; do
     # any finding, note severity included).
     _ovar="_out_${_arm}"
     _o="${!_ovar}"
-    if grep -qF 'SCOPE-MODE: full' <<<"${_o}"; then
+    if grep -qF 'SCOPE-MODE: full' < <(printf '%s' "${_o}"); then
         _ok "arm ${_arm}: ran at FULL file scope"
     else
         _bad "arm ${_arm}: did NOT report 'SCOPE-MODE: full', so this is not the scope the property is about; the comparison below is uninterpretable"
     fi
-    if grep -qE "^\[hydra-gates\] Delta base: .*$(printf '%s' "${BASE}" | cut -c1-8)" <<<"${_o}"; then
+    if grep -qE "^\[hydra-gates\] Delta base: .*$(printf '%s' "${BASE}" | cut -c1-8)" < <(printf '%s' "${_o}"); then
         _ok "arm ${_arm}: resolved the delta base to the commit both arms were given"
     else
         _bad "arm ${_arm}: did not resolve the delta base to ${BASE:0:8}; the two arms are not comparing one base"
@@ -209,13 +209,13 @@ done
 # the value — the label is the only thing that distinguishes the channels, and
 # on 2026-08-12 checking the label instead of reasoning about the value is what
 # exposed this defect in the first place.
-if grep -qF 'Delta base:' <<<"${_out_arg}" \
-    && [[ "$(grep -F 'Delta base:' <<<"${_out_arg}")" == *'(--base)'* ]]; then
+if grep -qF 'Delta base:' < <(printf '%s' "${_out_arg}") \
+    && grep -qF -- '(--base)' < <(printf '%s' "${_out_arg}" | grep -F 'Delta base:'); then
     _ok "arm arg: the run labels its base source as (--base)"
 else
     _bad "arm arg: the run does not label its base source as (--base), so the two arms may have used the SAME channel and the parity assertion below would be vacuous"
 fi
-if [[ "$(grep -F 'Delta base:' <<<"${_out_env}")" == *'HYDRA_GATE_BASE_REF'* ]]; then
+if grep -qF 'HYDRA_GATE_BASE_REF' < <(printf '%s' "${_out_env}" | grep -F 'Delta base:'); then
     _ok "arm env: the run labels its base source as \$HYDRA_GATE_BASE_REF"
 else
     _bad "arm env: the run does not label its base source as \$HYDRA_GATE_BASE_REF, so the two arms may have used the SAME channel and the parity assertion below would be vacuous"
@@ -238,7 +238,7 @@ for _arm in arg env; do
     _v="$(gf_verdict "${_o}" 19)"
     case "${_v}" in
         *"NOT APPLICABLE"*)
-            if grep -qiF "${SUBJECT}" <<<"${_o}"; then
+            if grep -qiF "${SUBJECT}" < <(printf '%s' "${_o}"); then
                 _bad "arm ${_arm}: gate-19 declined AND named ${SUBJECT} — it swept the tree while saying it did not"
             else
                 _ok "arm ${_arm}: gate-19 declines by name on a diff that touches no spec — ${_v#*: }"
@@ -356,7 +356,7 @@ echo "== the environment variable is still an ACCEPTED INPUT to the runner =="
 # and this suite's parity assertion above would still pass, because both arms
 # would be equally deaf.
 _out_direct="$(HYDRA_GATE_BASE_REF="${BASE}" bash "${RUNNER}" --full "${WORK}/app" 2>&1)"
-if grep -qE '^\[hydra-gates\] Delta base: .* — [0-9]+ changed file\(s\)' <<<"${_out_direct}"; then
+if grep -qE '^\[hydra-gates\] Delta base: .* — [0-9]+ changed file\(s\)' < <(printf '%s' "${_out_direct}"); then
     _ok "the runner, invoked directly, still resolves a delta base from \$HYDRA_GATE_BASE_REF"
 else
     _bad "the runner invoked directly with \$HYDRA_GATE_BASE_REF set did NOT resolve a delta base. The variable was removed as an INPUT rather than as an ambient inheritance, which silently retires gates 16/29/47/48/61 for every direct caller. Preamble: $(printf '%s' "${_out_direct}" | grep -F 'Delta base:' | head -1)"

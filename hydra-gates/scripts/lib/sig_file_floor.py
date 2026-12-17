@@ -53,6 +53,7 @@ import os
 import re
 
 import check_sig_maintainability as sig
+from attribute_routes import collect as collect_attribute_routes
 
 LIST_PATH = ".sig/five-star-files.txt"
 BOUNDS = {"nloc": 15, "ccn": 5, "params": 2}
@@ -424,6 +425,11 @@ class Routes:
         if self.table is None:
             path = os.path.join(self.app, ROUTES_PATH)
             self.table = routes_of(sig.read_text(path)) if os.path.isfile(path) else {}
+            # Routes declared by #[FrontpageRoute]/#[ApiRoute] on a
+            # lib/Controller method fix the signature just the same.
+            for name, _kind, _verb, url, _loc in collect_attribute_routes(self.app)[0]:
+                controller, action = name.split("#", 1)
+                self.table.setdefault((controller + "Controller", action), []).append(set(PATH_PARAMETER.findall(url)))
         return self.table.get((cls, method), [])
 
 

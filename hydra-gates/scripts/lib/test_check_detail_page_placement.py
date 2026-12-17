@@ -230,6 +230,48 @@ class ContainerPlacementTest(unittest.TestCase):
         self.assertIn("widget 'thing-history' maps to 0 layout cell(s)", found[0])
 
 
+class HeaderWidgetPlacementTest(unittest.TestCase):
+
+    def test_the_header_widget_is_placed(self):
+        page = _page(
+            [{"id": "thing-data", "type": "data"}, {"id": "thing-steps", "type": "steps"}],
+            [_cell("thing-data")],
+            headerWidget="thing-steps",
+        )
+        self.assertEqual(_findings(page), [])
+
+    def test_control_a_widget_the_header_does_not_name_still_fails(self):
+        page = _page(
+            [{"id": "thing-data", "type": "data"}, {"id": "thing-steps", "type": "steps"}],
+            [_cell("thing-data")],
+            headerWidget="thing-data",
+        )
+        found = _findings(page)
+        self.assertTrue(
+            any("widget 'thing-steps' maps to 0 layout cell(s)" in f for f in found), found
+        )
+
+    def test_the_header_widget_with_a_grid_cell_renders_twice(self):
+        page = _page(
+            [{"id": "thing-data", "type": "data"}, {"id": "thing-steps", "type": "steps"}],
+            [_cell("thing-data"), _cell("thing-steps", y=2)],
+            headerWidget="thing-steps",
+        )
+        found = _findings(page)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("config.headerWidget AND has 1 layout cell(s)", found[0])
+
+    def test_a_header_widget_that_names_no_widget_is_reported(self):
+        page = _page(
+            [{"id": "thing-data", "type": "data"}],
+            [_cell("thing-data")],
+            headerWidget="thing-missing",
+        )
+        found = _findings(page)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("config.headerWidget names widget 'thing-missing'", found[0])
+
+
 class BandPlacementTest(unittest.TestCase):
 
     def test_a_widget_named_by_the_band_is_placed(self):

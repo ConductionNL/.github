@@ -234,6 +234,27 @@ def check(path, findings):
         hits = [s for s in steps if _targets_flows(s, page_ids, menu_ids)]
         tour_id = tour.get('id', f'tours[{t_index}]')
 
+        # Explicit, reviewable opt-out (coordinator decision 15 Dec 2026): a
+        # tour that runs where the app navigation does not exist (an admin
+        # settings page) cannot carry a nav-item stop. It declares
+        # "x-flows-stop": "not-applicable" WITH a non-empty
+        # "x-flows-stop-reason"; the skip is printed with its reason. A marker
+        # without a reason is no exemption and stays a finding.
+        if not hits and tour.get('x-flows-stop') == 'not-applicable':
+            reason = tour.get('x-flows-stop-reason')
+            if isinstance(reason, str) and reason.strip():
+                sys.stderr.write(
+                    f'[check_walkthrough_flows_stop] SKIPPED {path}:walkthrough.tours[{t_index}] '
+                    f'tour={tour_id} x-flows-stop=not-applicable reason: {reason.strip()}\n'
+                )
+                continue
+            findings.append(
+                f'{path}:walkthrough.tours[{t_index}] rule=flows-stop-optout-without-reason '
+                f'tour={tour_id} declares x-flows-stop "not-applicable" but no non-empty '
+                'x-flows-stop-reason; an exemption must say why.'
+            )
+            continue
+
         if not hits:
             # Name the near-miss when it is there: a step that references the
             # MENU id looks correct in review and resolves to nothing at

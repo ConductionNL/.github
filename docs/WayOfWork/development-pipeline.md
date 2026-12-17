@@ -53,7 +53,7 @@ Every app calls one shared workflow, `quality.yml` in [ConductionNL/.github](htt
 | Pull request ready for review | Full | Everything the app enables, including PHPUnit, Newman, Playwright and the Hydra gates. |
 | Push to an integration branch | Full | The same, with the complete PHP and Nextcloud matrix. |
 
-Two options make a ready pull request cheaper, and apps may switch them on. Path filtering skips PHPUnit and Playwright when the diff touches no code. Matrix reduction runs PHPUnit on one PHP version and the newest Nextcloud only, for pull requests into the app's development branch (`development` unless the app lists another in `reduce-pr-base-branches`). Both apply to pull requests, never to the push after the merge.
+Path filtering makes a ready pull request cheaper, and apps may switch it on: it skips PHPUnit and Playwright when the diff touches no code. The PHPUnit matrix is small on main by default ([ADR-142](../../openspec/architecture/adr-142-ci-matrix-small-on-main-full-towards-release.md)): a pull request into main and a push on main run the newest PHP version against the newest declared Nextcloud only. Pull requests and pushes towards beta and stable*, dispatch and the weekly schedule run the full matrix. An app opts out with `full-phpunit-matrix`.
 
 The Hydra gates judge only the lines the pull request changed (ADR-020).
 
@@ -126,7 +126,15 @@ A test that passes whatever the code does proves nothing. So the rules ask for t
 
 Code that works today can still be too hard to change tomorrow. We score maintainability per app on the ISO 25010 model, from one to five stars. It counts how much code sits in units that are too long, too complex or take too many parameters, plus duplication.
 
-Gate 122 holds the line on new work. A unit a pull request adds or edits fails when it has more than 60 lines of code, a McCabe complexity above 10, or five or more parameters. A new duplicated fragment of six lines or more fails too. A unit that was already over the bound, and did not get worse, is inherited.
+Gate 122 holds the line on new work at the five-star unit bounds. A unit a pull request adds fails when it has more than 15 lines of code, a McCabe complexity above 5, or three or more parameters, constructors included. A unit it edits fails when the edit pushes it over one of those bounds, or makes it worse while it is already over. A unit that was already over the bound, and did not get worse, is inherited, and so is every unit the change does not touch. A new duplicated fragment of six lines or more fails too. The bounds can be set per run with `--max-nloc`, `--max-ccn` and `--max-params`, or `HYDRA_GATE_SIG_MAX_NLOC`, `HYDRA_GATE_SIG_MAX_CCN` and `HYDRA_GATE_SIG_MAX_PARAMS`.
+
+#### Staying inside the unit bounds
+
+Constructors are the hard case: a new service easily injects three to eleven collaborators. Do not hide them in a "dependencies bundle" object that only exists to shrink the parameter list; that moves the coupling, it does not remove it.
+
+- Split a service by responsibility, so each part needs at most two collaborators.
+- Pass parameters that belong together as one value object (a request, a period, a target).
+- Keep extracted helpers to at most two parameters; when several helpers share state, put it on a small context object that the helpers receive.
 
 The gate ships as a warning for now, so the fleet can catch up before it blocks. The current rating of every app is on the [Quality matrix](../hydra/operations/quality-scores.mdx).
 
