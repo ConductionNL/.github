@@ -857,5 +857,30 @@ class ControlPlaneSchemasCarryNoDemoData(unittest.TestCase):
             self.assertIn("must carry none", output)
 
 
+class SeedReferencesAreNotJudgedAsObjects(unittest.TestCase):
+    """`@ref:<slug>` in a relation property is resolved by the importer."""
+
+    SCHEMA = {
+        "type": "object",
+        "properties": {
+            "provider": {"type": "object", "$ref": "organization"},
+            "uses": {"type": "array", "items": {"type": "object"}},
+            "name": {"type": "string"},
+        },
+        "required": ["provider"],
+    }
+
+    def test_seed_reference_satisfies_object_property(self):
+        obj = {"provider": "@ref:org-1", "uses": ["@ref:a", "@ref:b"], "name": "x"}
+        self.assertIsNone(gmr._validate(obj, self.SCHEMA))
+
+    def test_plain_string_in_object_property_still_fails(self):
+        self.assertIsNotNone(gmr._validate({"provider": "org-1"}, self.SCHEMA))
+
+    def test_seed_reference_does_not_excuse_other_properties(self):
+        obj = {"provider": "@ref:org-1", "name": 3}
+        self.assertIsNotNone(gmr._validate(obj, self.SCHEMA))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
