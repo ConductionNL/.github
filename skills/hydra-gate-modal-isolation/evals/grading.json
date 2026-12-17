@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-modal-isolation",
+  "gate_index": 13,
+  "run_at": "2026-06-11T09:22:50+00:00",
+  "scenarios": [
+    {
+      "id": "inline-ncmodal",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-13] modal-isolation: FAIL \u2014 1 file(s) with inline modal/dialog \u2014 see /tmp/hydra-gate-modal-isolation.log",
+      "passed": true
+    },
+    {
+      "id": "modal-in-isolated-file",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-13] modal-isolation: PASS",
+      "passed": true
+    },
+    {
+      "id": "dialog-in-dialogs-folder",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-13] modal-isolation: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

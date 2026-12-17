@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-admin-router",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 11,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "admin-component-in-router",
+      "description": "Positive \u2014 AdminRoot.vue imported into src/router/index.js \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p src/router && echo 'export default {}' > src/router/index.js && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/router/index.js <<'EOF'\nimport AdminRoot from '../views/settings/AdminRoot.vue'\nexport default { routes: [{ path: '/settings', component: AdminRoot }] }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-admin-route",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "non-admin-router-clean",
+      "description": "Negative \u2014 router only contains public views \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/router && echo 'export default {}' > src/router/index.js && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/router/index.js <<'EOF'\nimport HomeView from '../views/HomeView.vue'\nexport default { routes: [{ path: '/', component: HomeView }] }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-route",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "settings-path-without-admin-view",
+      "description": "Negative \u2014 settings path imports a user-scoped settings view (not admin) \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/router && echo 'export default {}' > src/router/index.js && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/router/index.js <<'EOF'\nimport UserSettings from '../views/UserSettings.vue'\nexport default { routes: [{ path: '/preferences', component: UserSettings }] }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-route",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "Import of views/settings/AdminRoot.vue in src/router/index.js",
+      "Route definition with path: '/settings' pointing at an Admin* view",
+      "Route definition with path: '/admin' in vue-router",
+      "AdminSettings.vue registered as a frontend route",
+      "AdminConfigView.vue imported into router",
+      "AdminDashboard.vue exposed via vue-router",
+      "Settings/AdminTab.vue in router config",
+      "AdminPanel.vue listed in routes array",
+      "AdminControlsView.vue routed via SPA",
+      "AdminUsersView.vue exposed to non-admin users"
+    ],
+    "should_not_trigger": [
+      "Router only contains user-facing routes",
+      "AdminRoot.vue exists but not imported into router",
+      "AdminSettings rendered via NC's AdminSettings.php framework only",
+      "Tests-only PR",
+      "PR removes an admin route (cleanup)",
+      "PR docs-only",
+      "Settings rendered in NcAppSettingsDialog (documented exception)",
+      "UserSettings.vue (non-admin scope) routed",
+      "Non-admin Settings components in router",
+      "PHP-only PR (no Vue router changes)"
+    ]
+  }
+}

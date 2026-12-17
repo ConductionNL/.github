@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-semantic-auth",
+  "gate_index": 9,
+  "run_at": "2026-06-11T09:22:56+00:00",
+  "scenarios": [
+    {
+      "id": "no-admin-with-require-admin-body",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-9] semantic-auth: FAIL \u2014 1 attribute-vs-body mismatch(es) \u2014 see /tmp/hydra-gate-semantic-auth.log",
+      "passed": true
+    },
+    {
+      "id": "consistent-public-page",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-9] semantic-auth: PASS",
+      "passed": true
+    },
+    {
+      "id": "authorized-admin-setting-correct-shape",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-9] semantic-auth: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

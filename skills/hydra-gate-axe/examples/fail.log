@@ -1,0 +1,2 @@
+# Sample output when this gate fails — serious/critical violations in tests/axe/report.json
+[gate-33] axe-core: FAIL — 3 serious/critical axe violation(s) — see /tmp/hydra-gate-axe.log

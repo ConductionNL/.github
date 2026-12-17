@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-modal-isolation",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 13,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "inline-ncmodal",
+      "description": "Positive \u2014 <NcModal> markup inside src/components/ChartView.vue (not in src/modals/) \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p src/components && echo '<template></template>' > src/components/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/components/ChartView.vue <<'EOF'\n<template>\n  <div>\n    <NcModal v-if=\"showModal\" @close=\"showModal=false\">\n      <p>Inline modal content</p>\n    </NcModal>\n  </div>\n</template>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-inline-modal",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "modal-in-isolated-file",
+      "description": "Negative \u2014 <NcModal> lives in src/modals/FooModal.vue \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/modals src/components && echo '<template></template>' > src/components/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/modals/FooModal.vue <<'EOF'\n<template>\n  <NcModal @close=\"$emit('close')\">\n    <p>Isolated modal</p>\n  </NcModal>\n</template>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-modal",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "dialog-in-dialogs-folder",
+      "description": "Negative \u2014 <NcDialog> in src/dialogs/ConfirmDialog.vue \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p src/dialogs src/components && echo '<template></template>' > src/components/Existing.vue && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > src/dialogs/ConfirmDialog.vue <<'EOF'\n<template>\n  <NcDialog @close=\"$emit('close')\">\n    <p>Confirm</p>\n  </NcDialog>\n</template>\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-dialog",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "<NcModal> inline in src/components/X.vue",
+      "<NcDialog> inline in src/views/X.vue",
+      "<NcModal> inside a parent component's template (not in src/modals/)",
+      "Modal markup as a v-if conditional inside a list view",
+      "Multiple inline <NcModal> blocks in the same parent",
+      "<NcDialog> for confirmation in a detail view",
+      "<NcModal> for editing inside a form component",
+      "<NcModal> wrapping form-fields in src/components/",
+      "Inline <NcModal> in src/views/UserView.vue",
+      "Mixed inline modals across components"
+    ],
+    "should_not_trigger": [
+      "<NcModal> in src/modals/FooModal.vue",
+      "<NcDialog> in src/dialogs/ConfirmDialog.vue",
+      "<NcAppSettingsDialog> in UserSettings.vue (documented exception)",
+      "Tests-only PR",
+      "PR removes inline modal (cleanup to isolated file)",
+      "PR-only changes are imports of an isolated modal",
+      "PR docs-only",
+      "PHP-only PR",
+      "Vue file uses <NcContent> not <NcModal>",
+      "No NcModal/NcDialog markup anywhere"
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+[hydra-gates] Scope: full repo
+...
+[gate-52] orphaned-write-capability: FAIL — 1 write-capable service method(s) with zero production callers — see /tmp/hydra-gate-orphaned-write-capability.log
+...
+
+# /tmp/hydra-gate-orphaned-write-capability.log contents:
+lib/Service/DisposalJournalEmitter.php:14 method=emit rule=orphaned-write-capability class=DisposalJournalEmitter

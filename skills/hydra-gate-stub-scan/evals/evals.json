@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-stub-scan",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 3,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "stub-comment-detected",
+      "description": "Positive \u2014 file has 'In a complete implementation' comment \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\nclass Foo {\n    public function run(): void {\n        // In a complete implementation this would call the API\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-stub",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "fleshed-out-implementation",
+      "description": "Negative \u2014 methods have real bodies \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/Foo.php <<'EOF'\n<?php\nclass Foo {\n    public function run(): int {\n        return 42;\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-real",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "empty-run-in-background-job",
+      "description": "Positive \u2014 empty run() body in BackgroundJob \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/BackgroundJob && cat > lib/BackgroundJob/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/BackgroundJob/SyncJob.php <<'EOF'\n<?php\nclass SyncJob {\n    protected function run($arg): void {\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-job",
+      "expected": {
+        "status": "FAIL"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "'In a complete implementation' comment in lib/Service/Foo.php",
+      "Empty run() body in BackgroundJob",
+      "'TODO: implement' comment marker",
+      "'stub' string in method docblock",
+      "Stub return value with todo comment",
+      "Hardcoded fetch URL pattern in Vue fetch*() method",
+      "Method body containing only a comment",
+      "BackgroundJob class with stub run() implementation",
+      "Method body containing only 'return null;' with TODO",
+      "Mock-style placeholder in production code"
+    ],
+    "should_not_trigger": [
+      "All methods have non-trivial bodies",
+      "BackgroundJob run() has actual logic",
+      "PR only touches tests/ (out of scope)",
+      "PR only changes composer.json",
+      "Method bodies contain real return values",
+      "Vue methods fetch from configured endpoints",
+      "Comments mention 'implementation' in passing",
+      "PR docs-only",
+      "PR only adds new fields to existing entities",
+      "PR removes stub code (deletions only)"
+    ]
+  }
+}

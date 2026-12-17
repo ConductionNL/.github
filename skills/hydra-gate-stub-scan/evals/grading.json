@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-stub-scan",
+  "gate_index": 3,
+  "run_at": "2026-06-11T09:22:57+00:00",
+  "scenarios": [
+    {
+      "id": "stub-comment-detected",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-3] stub-scan: FAIL \u2014 1 finding(s) \u2014 see /tmp/hydra-gate-stub-scan.log",
+      "passed": true
+    },
+    {
+      "id": "fleshed-out-implementation",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-3] stub-scan: PASS",
+      "passed": true
+    },
+    {
+      "id": "empty-run-in-background-job",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-3] stub-scan: FAIL \u2014 1 finding(s) \u2014 see /tmp/hydra-gate-stub-scan.log",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

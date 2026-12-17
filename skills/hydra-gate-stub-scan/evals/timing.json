@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-stub-scan",
+  "run_at": "2026-06-11T09:22:57+00:00",
+  "scenarios": [
+    {
+      "id": "stub-comment-detected",
+      "duration_s": 0.273
+    },
+    {
+      "id": "fleshed-out-implementation",
+      "duration_s": 0.249
+    },
+    {
+      "id": "empty-run-in-background-job",
+      "duration_s": 0.246
+    }
+  ]
+}

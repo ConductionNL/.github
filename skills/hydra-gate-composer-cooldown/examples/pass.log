@@ -1,0 +1,3 @@
+# Sample output when this gate passes — full-tree, so this is what a
+# compliant repo prints regardless of what the PR's diff touches.
+[gate-93] composer-cooldown-config: PASS

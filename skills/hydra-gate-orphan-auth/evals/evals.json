@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-orphan-auth",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 6,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "orphan-validate-method",
+      "description": "Positive \u2014 public validateFoo() defined but never called \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/AuthService.php <<'EOF'\n<?php\nclass AuthService {\n    public function validateOrphan(string $uid): bool {\n        return $uid !== '';\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-orphan",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "called-validate-method",
+      "description": "Negative \u2014 public validate() has a caller in lib/ \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service lib/Controller && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/AuthService.php <<'EOF'\n<?php\nclass AuthService {\n    public function validateUser(string $uid): bool {\n        return $uid !== '';\n    }\n}\nEOF\ncat > lib/Controller/CallerController.php <<'EOF'\n<?php\nclass CallerController {\n    public function check() {\n        return $this->auth->validateUser('x');\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-with-caller",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "ensure-pattern-not-called",
+      "description": "Positive \u2014 ensureFoo() pattern with no callers \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Service && cat > lib/Service/Existing.php <<'EOF'\n<?php\nclass Existing {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Service/PolicyService.php <<'EOF'\n<?php\nclass PolicyService {\n    public function ensureQuorum(int $n): void {\n        if ($n < 2) throw new \\Exception('need quorum');\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-orphan-ensure",
+      "expected": {
+        "status": "FAIL"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "New public validateFoo() with zero callers in lib/",
+      "ensurePermission() defined but never invoked",
+      "checkRole() public method orphaned in PolicyService",
+      "isAdminish() helper added without wiring it in",
+      "authorizeAction() drafted but no caller path",
+      "requireQuorum() declared in voting service but state-change method skips it",
+      "verifyOwnership() public method added unused",
+      "assertCanEdit() defined but never called by handlers",
+      "checkScope() helper with no consumers",
+      "validateInput() new public method orphaned"
+    ],
+    "should_not_trigger": [
+      "validateUser() has at least one external caller",
+      "ensureXxx() called from its intended controller",
+      "PR only renames methods (callers updated in same PR)",
+      "Private method (gate only checks public)",
+      "PR doesn't touch lib/Service or lib/Controller",
+      "PR only changes signatures (callers still present)",
+      "Method removed entirely (deletion \u2014 no orphan)",
+      "PR only touches tests/",
+      "PR docs-only",
+      "Vue-only PR"
+    ]
+  }
+}

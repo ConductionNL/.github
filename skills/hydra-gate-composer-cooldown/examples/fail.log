@@ -1,0 +1,16 @@
+# Sample output when this gate fails — paired with the per-gate detail log
+# at /tmp/hydra-gate-composer-cooldown-config.log. Captured from a real run
+# against openregister's actual pre-rollout state (2026-08-17): a
+# dependabot.yml with only an npm entry, no composer entry at all.
+[gate-93] composer-cooldown-config: FAIL — 1 composer cooldown setting(s) missing or too weak — see /tmp/hydra-gate-composer-cooldown-config.log
+# /tmp/hydra-gate-composer-cooldown-config.log content:
+#   FAIL  .github/dependabot.yml declares no composer package-ecosystem entry, so composer dependencies get no cooldown at all.
+#
+#   checked 1 composer cooldown setting(s) [full tree]: 1 failure(s)
+
+# A misconfigured-but-present composer entry (e.g. softwarecatalog's
+# pre-rollout state: default-days: 1, no exclude) looks like this instead:
+#   FAIL  dependabot.yml: composer `cooldown.default-days: 1` is below the fleet minimum of 2 days.
+#   FAIL  dependabot.yml: composer `cooldown.exclude` does not contain `conduction/*`. Without it the cooldown does not fail loudly on a fresh first-party release — it silently delays our OWN packages the same as anyone else's, which is the inverse of what the exclude exists to prevent (see gate 84's identical failure mode, measured 2026-08-15 on @conduction/nextcloud-vue).
+#
+#   checked 3 composer cooldown setting(s) [full tree]: 2 failure(s)
