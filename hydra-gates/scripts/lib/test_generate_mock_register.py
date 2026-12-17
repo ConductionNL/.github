@@ -42,6 +42,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -855,6 +856,214 @@ class ControlPlaneSchemasCarryNoDemoData(unittest.TestCase):
 
             self.assertEqual(code, 1, output)
             self.assertIn("must carry none", output)
+
+
+class ExampleSetsAreCheckedStatically(unittest.TestCase):
+    """ADR-138 Decision 8: example-set objects validate against the app's schemas.
+
+    Each arm plants one way a hand-written set is refused at install and
+    asserts the static check finds it, beside the clean set it must pass.
+    """
+
+    SET = "lib/Settings/example-sets/zuiddrecht.json"
+
+    def _app_with_schemas(self, root: Path) -> None:
+        _app(root)
+        _write(
+            root,
+            "lib/Settings/widget_register.json",
+            {
+                "components": {
+                    "registers": {"widget": {"slug": "widget", "schemas": ["case", "deadline"]}},
+                    "schemas": {
+                        "case": _schema(
+                            {
+                                "title": {"type": "string", "translatable": True},
+                                "status": {"type": "string", "enum": ["open", "closed"]},
+                                "applicant": {"type": "string", "pattern": "^kvk:[0-9]{8}$"},
+                                "verified": {"type": "boolean"},
+                                "number": {"type": "string", "computed": "{{ id }}"},
+                            },
+                            required=["title", "number"],
+                        ),
+                        "deadline": _schema(
+                            {
+                                "case": {"type": "string", "format": "uuid"},
+                                "due": {"type": "string", "format": "date"},
+                                "days": {"type": "integer"},
+                            },
+                            required=["case", "due"],
+                        ),
+                    },
+                }
+            },
+        )
+        # An overlay widens the enum, as OpenRegister's deep merge does.
+        _write(
+            root,
+            "lib/Settings/register.d/50-case-status.json",
+            {"components": {"schemas": {"case": {"properties": {"status": {"enum": ["parked"]}}}}}},
+        )
+
+    def _clean_set(self) -> dict:
+        return {
+            "set": "zuiddrecht",
+            "objects": [
+                {
+                    "key": "case-1",
+                    "register": "widget",
+                    "schema": "case",
+                    "data": {
+                        "title": {"nl": "Kapvergunning", "en": "Felling permit"},
+                        "status": "parked",
+                        "applicant": "kvk:{{cast:bakkerij.kvk}}",
+                        "verified": None,
+                    },
+                },
+                {
+                    "key": "deadline-1",
+                    "register": "widget",
+                    "schema": "deadline",
+                    "data": {"case": "{{object:case-1.id}}", "due": "{{date:+7@thu}}", "days": 7},
+                },
+                {
+                    "key": "elsewhere",
+                    "register": "pipelinq",
+                    "schema": "client",
+                    "data": {"name": 3},
+                },
+            ],
+        }
+
+    def _check(self, root: Path, only: set[str] | None = None) -> tuple[int, int, str]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            checked, failures = gmr.check_example_sets(str(root), "widget", only)
+        return checked, failures, buffer.getvalue()
+
+    def _planted(self, mutate) -> tuple[int, int, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._app_with_schemas(root)
+            example = self._clean_set()
+            mutate(example)
+            _write(root, self.SET, example)
+            return self._check(root)
+
+    def test_a_clean_set_passes_and_counts_its_own_objects(self):
+        checked, failures, output = self._planted(lambda example: None)
+        self.assertEqual(failures, 0, output)
+        # The pipelinq object is another app's register: skipped, not counted.
+        self.assertEqual(checked, 2, output)
+        self.assertIn("SKIP widget: 1 example-set object(s)", output)
+
+    def test_a_value_outside_the_enum_fails(self):
+        def mutate(example):
+            example["objects"][0]["data"]["status"] = "lost"
+
+        _checked, failures, output = self._planted(mutate)
+        self.assertEqual(failures, 1, output)
+        self.assertIn("'case-1'", output)
+
+    def test_a_missing_required_field_fails(self):
+        def mutate(example):
+            del example["objects"][1]["data"]["due"]
+
+        _checked, failures, output = self._planted(mutate)
+        self.assertEqual(failures, 1, output)
+        self.assertIn("'due' is a required property", output)
+
+    def test_a_placeholder_is_replaced_by_a_stand_in_of_its_own_shape(self):
+        # A date in an integer field: a stand-in derived from the property
+        # would hide this, so `date:` keeps the shape the loader writes.
+        def mutate(example):
+            example["objects"][1]["data"]["days"] = "{{date:+7}}"
+
+        _checked, failures, output = self._planted(mutate)
+        self.assertEqual(failures, 1, output)
+        self.assertIn("days", output)
+
+    def test_an_unknown_placeholder_kind_fails(self):
+        def mutate(example):
+            example["objects"][1]["data"]["case"] = "{{objekt:case-1.id}}"
+
+        _checked, failures, output = self._planted(mutate)
+        self.assertEqual(failures, 1, output)
+        self.assertIn("cannot fill", output)
+
+    def test_an_object_placeholder_outside_the_fragment_fails(self):
+        def mutate(example):
+            example["objects"][1]["data"]["case"] = "{{object:no-such-case.id}}"
+
+        _checked, failures, output = self._planted(mutate)
+        self.assertEqual(failures, 1, output)
+        self.assertIn("no-such-case", output)
+
+    def test_a_schema_the_app_does_not_define_fails(self):
+        def mutate(example):
+            example["objects"][1]["schema"] = "dedline"
+
+        _checked, failures, output = self._planted(mutate)
+        self.assertEqual(failures, 1, output)
+        self.assertIn("defines no such schema", output)
+
+    def test_verbatim_fields_keep_their_own_placeholders(self):
+        def mutate(example):
+            example["objects"][0]["data"]["applicant"] = "kvk:12345678"
+            example["objects"][0]["data"]["title"] = "Zaak {{zaakNummer}}"
+            example["objects"][0]["verbatimFields"] = ["title"]
+
+        _checked, failures, output = self._planted(mutate)
+        self.assertEqual(failures, 0, output)
+
+    def test_a_d_file_may_quote_an_object_of_the_main_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._app_with_schemas(root)
+            _write(root, self.SET, self._clean_set())
+            _write(
+                root,
+                "lib/Settings/example-sets/zuiddrecht.d/20-more.json",
+                {"objects": [{"key": "deadline-2", "register": "widget", "schema": "deadline",
+                              "data": {"case": "{{object:case-1.id}}", "due": "{{date:0}}"}}]},
+            )
+            checked, failures, output = self._check(root, {"lib/Settings/example-sets/zuiddrecht.d/20-more.json"})
+            self.assertEqual((checked, failures), (1, 0), output)
+
+    def test_only_the_touched_sets_are_judged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._app_with_schemas(root)
+            broken = self._clean_set()
+            broken["objects"][0]["data"]["status"] = "lost"
+            _write(root, self.SET, broken)
+            checked, failures, _output = self._check(root, {"lib/Settings/widget_register.json"})
+            self.assertEqual((checked, failures), (0, 0))
+
+    def test_the_gate_entry_point_fails_a_touched_broken_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._app_with_schemas(root)
+            broken = self._clean_set()
+            broken["objects"][0]["data"]["status"] = "lost"
+            _write(root, self.SET, broken)
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer), \
+                    unittest.mock.patch("sys.stdin", io.StringIO(self.SET + "\n")):
+                code = gmr.main(["gmr", str(root), "--check", "--only-changed"])
+            self.assertEqual(code, 1, buffer.getvalue())
+            self.assertIn("checked 0 schema(s), 2 example-set object(s)", buffer.getvalue())
+
+    def test_a_diff_that_inspects_nothing_is_not_applicable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _app(root)
+            _write(root, "lib/Settings/settings.json", {"theme": "dark"})
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer), \
+                    unittest.mock.patch("sys.stdin", io.StringIO("lib/Settings/settings.json\n")):
+                code = gmr.main(["gmr", str(root), "--check", "--only-changed"])
+            self.assertEqual(code, 4, buffer.getvalue())
 
 
 if __name__ == "__main__":

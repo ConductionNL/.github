@@ -108,6 +108,35 @@ json.dump(d, open(p, "w"), indent=2)
 PY
 git add -A && git commit --quiet -m "add a schema with demo data that fails its own schema"
 
+# example sets (ADR-138 Decision 8): an object in the baseline's register
+_example_set() {  # <status> -> a fragment with two objects, one quoting the other
+    cat <<JSON
+{
+  "set": "zuiddrecht",
+  "objects": [
+    {"key": "w1", "register": "inherited", "schema": "widget",
+     "data": {"name": "Lantaarnpaal Lindelaan", "status": "$1"}},
+    {"key": "w2", "register": "inherited", "schema": "widget",
+     "data": {"name": "Kopie van {{object:w1.name}}", "status": "closed"}}
+  ]
+}
+JSON
+}
+git checkout --quiet base && git checkout --quiet -b set-broken
+mkdir -p lib/Settings/example-sets
+_example_set lost > lib/Settings/example-sets/zuiddrecht.json
+git add -A && git commit --quiet -m "an example set whose object breaks its schema"
+
+git checkout --quiet base && git checkout --quiet -b set-clean
+mkdir -p lib/Settings/example-sets
+_example_set open > lib/Settings/example-sets/zuiddrecht.json
+git add -A && git commit --quiet -m "an example set that satisfies its schema"
+
+# lib-other: touches lib/ JSON that is neither a descriptor nor an example set
+git checkout --quiet base && git checkout --quiet -b lib-other
+echo '{"theme": "dark"}' > lib/Settings/settings.json
+git add -A && git commit --quiet -m "a lib JSON file that holds no demo data"
+
 # unrelated: touches no descriptor at all
 git checkout --quiet base && git checkout --quiet -b unrelated
 echo "y" >> README.md
@@ -146,6 +175,27 @@ _v="$(_verdict invalid)"
 case "${_v}" in
     *FAIL*) _ok "gate-101 FAILs when the count is met but an object breaks its own schema" ;;
     *)      _bad "expected FAIL on invalid: demo data that fails its schema fails at import, and a gate that only counts would have passed this. Got: ${_v:-<no gate-101 line>}" ;;
+esac
+
+echo "-- ARM 5: AN EXAMPLE-SET OBJECT THAT BREAKS ITS SCHEMA FAILS (ADR-138 Decision 8) --"
+_v="$(_verdict set-broken)"
+case "${_v}" in
+    *FAIL*) _ok "gate-101 FAILs an example-set object outside its schema's enum" ;;
+    *)      _bad "expected FAIL on set-broken: the loader refuses this set at install. Got: ${_v:-<no gate-101 line>}" ;;
+esac
+
+echo "-- ARM 6: THE SAME SET, VALID, WITH A PLACEHOLDER, PASSES --"
+_v="$(_verdict set-clean)"
+case "${_v}" in
+    *PASS*) _ok "gate-101 PASSes a valid example set and fills its placeholder" ;;
+    *)      _bad "expected PASS on set-clean, got: ${_v:-<no gate-101 line>}" ;;
+esac
+
+echo "-- ARM 7: LIB JSON WITH NO DEMO DATA IN IT IS NOT APPLICABLE, NOT PASS --"
+_v="$(_verdict lib-other)"
+case "${_v}" in
+    *PASS*|*FAIL*) _bad "a diff that inspected nothing must not read as a verdict: ${_v}" ;;
+    *)             _ok "a lib JSON file holding no descriptor or set is NOT APPLICABLE" ;;
 esac
 
 echo
