@@ -510,6 +510,11 @@ on:
         required: false
         type: number
         default: 1
+      phpunit-timeout-minutes:
+        description: "The PHPUnit job's `timeout-minutes`, per leg and per shard. Default 45, the cap every caller has always had. Each leg installs a full Nextcloud server before its suite runs, so a large sharded suite whose slowest database leg needs close to 45 minutes (openregister's mysql shard 1, cancelled at 99% on 17 Dec 2026) raises this instead of adding a shard to every leg."
+        required: false
+        type: number
+        default: 45
       e2e-timeout-minutes:
         description: "The Playwright job's `timeout-minutes`, per leg. Default 45, the cap every caller has always had. Setup (server, apps, frontend build, seed) takes 10 to 12 minutes of it before the first test runs, so a suite whose `globalTimeout` is near the remainder needs this raised."
         required: false
@@ -4193,7 +4198,8 @@ jobs:
     # installs a full Nextcloud server before the suite runs, so a tight bound
     # would newly fail shillinq's already-green runs. 45 min is ~2.4x the worst
     # observed green run and still cuts a hang from 6 hours to 45 minutes.
-    timeout-minutes: 45
+    # `phpunit-timeout-minutes` (default 45) lets a large suite raise it.
+    timeout-minutes: ${{ inputs.phpunit-timeout-minutes }}
     # READ-ONLY TOKEN, AND NO TOKEN ON DISK (keepiq#881). This job installs
     # code from OTHER repositories (`additional-apps`, cloned at a branch such
     # as `development`) and runs their composer scripts, migrations and app
