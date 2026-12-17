@@ -874,6 +874,12 @@ fi
 #                          the only core app shipping the file, with 0 findings.
 #                          Per-repo opt-in:
 #                          HYDRA_GATE_CONNECTIONS_DECLARATION_BLOCKING=1.
+#   117  l10n-source-coverage .github#782. A NEW gate, advisory under the fleet
+#                          rule that a new gate ships as a warning: it reads
+#                          PHP and schema strings as MISSING, which no vendored
+#                          check-l10n.js could, and 14 of 21 core repos carry
+#                          inherited findings. Promotion is a deliberate edit
+#                          to its block (drop --warn-only, _warn -> _fail).
 #   122  sig-maintainability .github#871. A NEW gate, advisory under the fleet
 #                          rule that a new gate ships as a warning. It holds
 #                          changed units to the SIG 4-star bounds, and
@@ -886,7 +892,7 @@ fi
 #
 # All of them are worked down per app and flipped back individually; the
 # findings print on every run either way, so none is hidden.
-_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 122 123 124"
+_ADVISORY_ALLOWED_GATES="7 19 46 67 112 113 114 115 116 117 122 123 124"
 
 _runner_src="${GF_PKG_ROOT}/scripts/run-hydra-gates.sh"
 _warn_gates="$(grep -oE '^[[:space:]]*_warn[[:space:]]+[0-9]+' "${_runner_src}" \
