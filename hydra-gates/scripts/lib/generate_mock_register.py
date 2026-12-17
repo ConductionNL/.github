@@ -1242,6 +1242,35 @@ def _drop_refs(node: Any) -> Any:
     return node
 
 
+def _stand_in_for_seed_refs(body: dict, schema: dict) -> dict:
+    """Swap an `@ref:<slug>` seed reference for a value of the property's type.
+
+    A seed object points at another seed object with the string `@ref:<slug>`;
+    OpenRegister's importer (SeedReferenceIndex) resolves it to the related
+    object before the schema validates anything. A property declared
+    `type: object` (a `$ref` relation) therefore legitimately holds a string
+    here, and judging that string against `type: object` reports a defect the
+    importer never sees. The relation is OpenRegister's to resolve, so the
+    checker judges the rest of the object against a stand-in of the right type.
+    """
+    props = schema.get("properties") or {}
+
+    def stand_in(value: object, sub: dict) -> object:
+        if isinstance(value, str) and value.startswith("@ref:"):
+            kind = sub.get("type") if isinstance(sub, dict) else None
+            if kind == "object":
+                return {}
+            if kind == "array":
+                return []
+            return value
+        if isinstance(value, list) and isinstance(sub, dict):
+            item_schema = sub.get("items") if isinstance(sub.get("items"), dict) else {}
+            return [stand_in(v, item_schema) for v in value]
+        return value
+
+    return {k: stand_in(v, props.get(k, {})) for k, v in body.items()}
+
+
 def _validate(obj: dict, schema: dict) -> str | None:
     """Validate one object against its schema. Returns the first error, or None.
 
@@ -1256,6 +1285,7 @@ def _validate(obj: dict, schema: dict) -> str | None:
     health.
     """
     body = {k: v for k, v in obj.items() if k != "@self"}
+    body = _stand_in_for_seed_refs(body, schema)
     try:
         import jsonschema  # noqa: PLC0415
 
