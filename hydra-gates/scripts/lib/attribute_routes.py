@@ -199,10 +199,12 @@ def routes_in_source(src: str):
         i = f.end()
 
 
-def main(argv: list[str]) -> int:
-    args = [a for a in argv[1:] if not a.startswith("--")]
-    flags = {a for a in argv[1:] if a.startswith("--")}
-    root = args[0] if args else "."
+def collect(root: str, lcfirst: bool = False) -> tuple[list[tuple[str, str, str, str, str]], int]:
+    """([(name, type, verb, url, file:line)], controller files read) for an app.
+
+    The library entry point for checkers that read routes.php themselves:
+    ``collect(app_root, lcfirst=True)`` gives names in routes.php spelling.
+    """
     ctrl_dir = os.path.join(root, "lib", "Controller")
     rows, files = [], 0
     if os.path.isdir(ctrl_dir):
@@ -212,12 +214,21 @@ def main(argv: list[str]) -> int:
                 continue
             files += 1
             short = fname[: -len(".php")][: -len("Controller")]
-            if "--lcfirst" in flags and short:
+            if lcfirst and short:
                 short = short[0].lower() + short[1:]
             with open(path, encoding="utf-8", errors="replace") as fh:
                 for method, line, kind, verb, url in routes_in_source(fh.read()):
                     rel = os.path.relpath(path, root)
                     rows.append((f"{short}#{method}", kind, verb, url, f"{rel}:{line}"))
+    return rows, files
+
+
+def main(argv: list[str]) -> int:
+    args = [a for a in argv[1:] if not a.startswith("--")]
+    flags = {a for a in argv[1:] if a.startswith("--")}
+    root = args[0] if args else "."
+    ctrl_dir = os.path.join(root, "lib", "Controller")
+    rows, files = collect(root, lcfirst="--lcfirst" in flags)
     # Attributes Nextcloud never reads: report, never count.
     lib = os.path.join(root, "lib")
     for dirpath, _dirs, fnames in os.walk(lib):
