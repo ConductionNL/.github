@@ -107,7 +107,7 @@ class Runner(unittest.TestCase):
             subprocess.run(["git", "init", "-q", app], check=True)
             os.makedirs(os.path.join(app, "lib"))
             with open(os.path.join(app, "lib", "A.php"), "w") as fh:
-                fh.write("<?php\n/**\n * @license EUPL-1.2\n * @copyright 2026 Conduction\n */\nclass A {}\n")
+                fh.write("<?php\n// SPDX-License-Identifier: EUPL-1.2\n/**\n * @license EUPL-1.2\n * @copyright 2026 Conduction\n */\nclass A {}\n")
             subprocess.run(["git", "-C", app, "add", "."], check=True)
             subprocess.run(["git", "-C", app, "-c", "user.email=f@example.invalid", "-c", "user.name=F",
                             "commit", "-qm", "a"], check=True)
