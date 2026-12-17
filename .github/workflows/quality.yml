@@ -950,7 +950,7 @@ jobs:
   # keeps its failure out of the run's. The heavy jobs carry `!cancelled()`,
   # so a skipped or failed check never stops them; only the cancel does.
   supersede-check:
-    needs: [route, changes]
+    needs: [route, changes, php-quality, vue-quality, frontend-tests]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.route.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     name: "Supersession check"
@@ -4134,7 +4134,11 @@ jobs:
     # repos and read as unremarkable. `'' != 'false'` runs the tests instead.
     # The cost of the filter being broken is runner minutes; the cost of it
     # being trusted while broken is a verdict nobody notices is missing.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     # ── INSTALL ONLY ON A database-install-matrix LEG ───────────────────────
     #
@@ -4166,7 +4170,7 @@ jobs:
     # `phpunit-plan` is a real edge too, with phpunit-shards 2 to 8: the shard
     # steps read the digest of its durations file. Unsharded it is skipped, and the
     # `!cancelled()` in the `if:` keeps a skipped need from skipping this job.
-    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, supersede-check]
+    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check]
     # Observed across 337 SUCCESSFUL executions: median 1.7 min, p95 13.6 min,
     # max 18.9 min (shillinq, green). The spread is huge because each leg
     # installs a full Nextcloud server before the suite runs, so a tight bound
@@ -5879,11 +5883,15 @@ jobs:
     # seconds, so keeping it costs no measurable time. No step here reads
     # `needs.*`.
     # Release-bound (ADR-145): the `changes` job's release-path verdict.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Integration Tests (Newman)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix, changes, supersede-check]
+    needs: [route, security, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # Observed across 39 executions: median 1.9 min, max 7.5 min (launchpad).
     # Also installs a full Nextcloud server first, so 30 min — 4x the worst run.
     timeout-minutes: 30
@@ -6683,7 +6691,11 @@ jobs:
     # `!= 'false'` for the same reason as `code` above: a `changes` job that
     # fails, is cancelled or is deleted publishes the EMPTY STRING, and the
     # suite must run rather than vanish.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     # The name carries a matrix expression on purpose. A matrix job whose name
     # does not mention `matrix` gets its values appended by GitHub, and the
@@ -6759,7 +6771,7 @@ jobs:
     # job run and simply rebuild the bundle itself.
     #
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, frontend-build, nextcloud-matrix, changes, supersede-check]
+    needs: [route, security, frontend-build, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # No job in this file declared a timeout, so a hung suite ran to GitHub's
     # 6-hour default. Observed durations once the suite is healthy: 4-10 min
     # (planix 0.8, doriath 4.2, zaakafhandelapp 5.3, softwarecatalog 6.1,
@@ -9028,11 +9040,15 @@ jobs:
     # measurable time. Unlike php-quality on the phpunit/newman/playwright jobs,
     # there was nothing here worth removing.
     # Release-bound (ADR-145): the `changes` job's release-path verdict.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Journeydoc Capture (screenshots)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix, changes, supersede-check]
+    needs: [route, security, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # UNMEASURED: no caller in the fleet currently sets
     # `enable-journeydoc-capture: true`, so this job has never executed (312
     # skipped records, 0 executions, across 15 repos). Its step list is a
@@ -9777,8 +9793,12 @@ jobs:
     # skipped, gates RAN each time) now belongs to `hydra-gates-axe` below,
     # which is the job that still carries the Playwright edge; the note lives
     # there.
-    needs: [route, supersede-check]
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates }}
+    needs: [route, php-quality, vue-quality, frontend-tests, supersede-check]
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Hydra Gates"
     # ── NO `needs:`, AND THAT IS THE POINT ─────────────────────────────────
