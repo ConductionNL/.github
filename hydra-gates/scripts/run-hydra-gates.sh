@@ -14389,9 +14389,13 @@ fi
 # PROMOTION TO BLOCKING is two deliberate edits here: drop `--warn-only` from
 # the invocation and swap `_warn` for `_fail`. Owner: the l10n debt sweep.
 #
-# FULL-TREE, not diff-scoped, for the reason gates 84, 93, 94, 95, 96 and 102
-# give: a string is either covered or it is not, and a diff-scoped version
-# reports clean on every PR that does not happen to touch a catalogue.
+# SCOPE follows the run (ADR-020 as superseded: full by default, diff opt-in).
+# A full run reads the whole tree. Under --scope-to-diff the checker gets the
+# changed-file list: MISSING counts only strings a changed file produces (a
+# changed l10n/en.json or nl.json widens that to the whole tree, because a
+# removed key orphans strings anywhere), and UNUSED is judged only when
+# l10n/en.json itself changed. A diff that touches no source and no catalogue
+# is an empty scope, never a PASS.
 #
 # NOTE ON PLACEMENT: top level, outside any `_FAILED` guard — a gate that only
 # runs once everything else passed is green-but-dead.
@@ -14400,7 +14404,13 @@ _lsc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-l10n-source-coverage.log
 : > "${_lsc_log}"
 if [ -f appinfo/info.xml ] && [ -f l10n/en.json ]; then
     set +e
-    node "${SCRIPT_DIR}/check-l10n.js" . --warn-only > "${_lsc_log}" 2>&1
+    _lsc_scope_args=()
+    if [ "${SCOPE_TO_DIFF}" = "1" ]; then
+        _lsc_changed=${HYDRA_GATE_LOG_DIR}/hydra-gate-l10n-source-coverage.changed
+        printf '%s\n' "${CHANGED_FILES}" > "${_lsc_changed}"
+        _lsc_scope_args=("--changed-files=${_lsc_changed}")
+    fi
+    node "${SCRIPT_DIR}/check-l10n.js" . --warn-only ${_lsc_scope_args[@]+"${_lsc_scope_args[@]}"} > "${_lsc_log}" 2>&1
     _lsc_rc=$?
     # `set +e`, not `set -e`: errexit off is the state this script actually
     # runs in. See the note at the top of this file.

@@ -76,6 +76,28 @@ else
     fails=$((fails + 1))
 fi
 
+# DIFF SCOPE (--changed-files). The same planted tree, judged by what a diff
+# touched: the changed controller brings its one hidden string in scope, an
+# untouched schema keeps its debt out, a catalogue change widens the scope to
+# the whole tree, and a diff touching nothing checkable is an EMPTY scope (4),
+# never a pass.
+CHANGED_DIR="$(mktemp -d)"
+trap 'rm -rf "${CHANGED_DIR}"' EXIT
+changed() {
+    local f="${CHANGED_DIR}/$1"
+    shift
+    printf '%s\n' "$@" > "${f}"
+    printf '%s' "${f}"
+}
+expect planted 1 1 "diff touches the controller only: its hidden PHP string is refused, the untouched schema title is not" \
+    "--changed-files=$(changed php lib/Controller/SearchController.php)"
+expect planted 0 0 "diff touches a covered .vue only: nothing of this diff is missing" \
+    "--changed-files=$(changed vue src/Page.vue)"
+expect planted 1 2 "diff touches l10n/en.json: a catalogue change can orphan any string, so the whole tree is judged" \
+    "--changed-files=$(changed cat l10n/en.json)"
+expect planted 4 0 "diff touches no source and no catalogue: empty scope, not a pass" \
+    "--changed-files=$(changed none README.md)"
+
 if [ "${fails}" -ne 0 ]; then
     echo "gate-117 acceptance: ${fails} case(s) failed"
     exit 1

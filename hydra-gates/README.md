@@ -137,6 +137,12 @@ unused one. Every per-app copy could only ever read `src/`. See
 [MIGRATION-check-l10n.md](MIGRATION-check-l10n.md) for how an app moves across
 and what to do with the findings it inherits.
 
+The gate follows the run's scope. A full run reads the whole tree. Under
+`--scope-to-diff` only strings a changed file produces can be MISSING (a
+changed `l10n/en.json` or `nl.json` widens that to the whole tree), and UNUSED
+keys are judged only when `l10n/en.json` changed. The checker takes the list as
+`--changed-files=<file>`, one path per line.
+
 ### Upgrading to `v1.1.0` from `v1.0.x`
 
 `^1.0` picks this up on the next `composer update`, and **verdicts move**. Three

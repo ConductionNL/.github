@@ -64,6 +64,17 @@
  *
  * USAGE
  *   node check-l10n.js [app-root] [--warn-only] [--json] [--source=SRC,PHP,...]
+ *                      [--changed-files=<list-file>]
+ *
+ * DIFF SCOPE (--changed-files, ADR-020 opt-in)
+ *   The list file holds one repo-relative path per line, the run's diff.
+ *   MISSING then counts only strings produced by a changed source file. A
+ *   changed l10n/en.json or l10n/nl.json can orphan a string anywhere, so it
+ *   widens MISSING to the whole tree. UNUSED is reported only when
+ *   l10n/en.json itself changed, judged against every source in the tree: a
+ *   key is unused only if NO file produces it, so the whole tree is read
+ *   either way. 'checked N' then counts the in-scope strings, and a diff that
+ *   touches no source and no catalogue is an empty scope (exit 4).
  *
  * EXIT CODES
  *   0  no findings, or --warn-only
@@ -99,6 +110,15 @@ const RENDERED_FIELDS = [
 // tiny helpers
 // ---------------------------------------------------------------------------
 
+// Set while a diff-scoped pass collects: a relative-path predicate that
+// decides which files the collectors open. Null means the whole tree.
+let activeFilter = null
+let activeRoot = null
+
+function inScope(file) {
+	return activeFilter === null || activeFilter(path.relative(activeRoot, file).split(path.sep).join('/'))
+}
+
 function walk(dir, exts) {
 	const out = []
 	if (!fs.existsSync(dir)) {
@@ -111,7 +131,7 @@ function walk(dir, exts) {
 		const full = path.join(dir, entry.name)
 		if (entry.isDirectory()) {
 			out.push(...walk(full, exts))
-		} else if (exts.some((e) => entry.name.endsWith(e))) {
+		} else if (exts.some((e) => entry.name.endsWith(e)) && inScope(full)) {
 			out.push(full)
 		}
 	}
@@ -340,7 +360,7 @@ function collectManifestStrings(root) {
 	const out = new Set()
 	const files = []
 	const main = path.join(root, 'src/manifest.json')
-	if (fs.existsSync(main)) {
+	if (fs.existsSync(main) && inScope(main)) {
 		files.push(main)
 	}
 	files.push(...walk(path.join(root, 'src/manifest.d'), ['.json']))
@@ -523,6 +543,22 @@ function main(argv) {
 		}
 	}
 
+	const changedArg = args.find((a) => a.startsWith('--changed-files='))
+	let changed = null
+	if (changedArg) {
+		try {
+			changed = new Set(
+				fs.readFileSync(changedArg.slice('--changed-files='.length), 'utf8')
+					.split('\n')
+					.map((l) => l.trim().replace(/^\.\//, ''))
+					.filter(Boolean),
+			)
+		} catch (e) {
+			process.stderr.write(`could not read the changed-files list: ${e.message}\n`)
+			return 9
+		}
+	}
+
 	try {
 		record('SRC', collectSrcStrings(root, appId))
 		record('PHP', collectPhpTranslated(root))
@@ -543,15 +579,51 @@ function main(argv) {
 		origins.delete(key)
 	}
 
-	const total = origins.size
-	if (total === 0 || en.size === 0) {
+	// Diff scope: the strings MISSING may judge. A catalogue change widens it
+	// to every origin; otherwise only strings a changed file produces.
+	const catalogueChanged = changed !== null && (changed.has('l10n/en.json') || changed.has('l10n/nl.json'))
+	let judged = origins
+	if (changed !== null && !catalogueChanged) {
+		judged = new Map()
+		activeRoot = root
+		activeFilter = (rel) => changed.has(rel)
+		const scopedRecord = (source, set) => {
+			if (!enabled.has(source)) {
+				return
+			}
+			for (const s of set) {
+				if (origins.has(s)) {
+					judged.set(s, origins.get(s))
+				}
+			}
+		}
+		try {
+			scopedRecord('SRC', collectSrcStrings(root, appId))
+			scopedRecord('PHP', collectPhpTranslated(root))
+			scopedRecord('MANIFEST', collectManifestStrings(root))
+			scopedRecord('SCHEMA', collectSchemaStrings(root))
+		} catch (e) {
+			process.stderr.write(`could not read a source: ${e.message}\n`)
+			return 9
+		} finally {
+			activeFilter = null
+			activeRoot = null
+		}
+	}
+	const reportUnused = changed === null || changed.has('l10n/en.json')
+	if (changed !== null) {
+		process.stdout.write(`scope: diff (${changed.size} changed file(s), ${judged.size} string(s) in scope, unused ${reportUnused ? 'judged' : 'not judged: l10n/en.json unchanged'})\n`)
+	}
+
+	const total = judged.size
+	if (en.size === 0 || origins.size === 0 || (total === 0 && !reportUnused)) {
 		process.stdout.write(`checked ${total} source string(s) against ${en.size} English key(s)\n`)
 		return 4
 	}
 
 	const missingEn = []
 	const missingNl = []
-	for (const [key, from] of origins) {
+	for (const [key, from] of judged) {
 		const label = [...from].sort().join('+')
 		if (!en.has(key)) {
 			missingEn.push({ key, source: label })
@@ -560,9 +632,9 @@ function main(argv) {
 			missingNl.push({ key, source: label })
 		}
 	}
-	const unused = [...en.keys()]
-		.filter((k) => !origins.has(k) && !suppressOnly.has(k) && !ignored.has(k))
-		.sort()
+	const unused = reportUnused
+		? [...en.keys()].filter((k) => !origins.has(k) && !suppressOnly.has(k) && !ignored.has(k)).sort()
+		: []
 
 	missingEn.sort((a, b) => a.key.localeCompare(b.key))
 	missingNl.sort((a, b) => a.key.localeCompare(b.key))
