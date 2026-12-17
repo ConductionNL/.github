@@ -427,7 +427,7 @@ class ScopeDisciplineTest(_Base):
         )
 
     def test_lifecycle_check_stays_top_level(self):
-        """Rule-10 names a property of the SCHEMA. A nested element property
+        """Check (e) names a property of the SCHEMA. A nested element property
         that happens to share the lifecycle field's name must not trip it."""
         doc = _register({"requirementOverrides": _nested_relation({
             "type": "string",
@@ -439,8 +439,79 @@ class ScopeDisciplineTest(_Base):
             "field": "requirementOverrides.items.skill"
         }
         msgs = self.run_check(doc)
-        self.assertFalse(any("permanently frozen" in m for m in msgs),
-                         f"rule-10 must not fire on a nested property: {msgs}")
+        self.assertFalse(any("with no transitions" in m for m in msgs),
+                         f"check (e) must not fire on a nested property: {msgs}")
+
+
+class StatusThroughTransitionsTest(_Base):
+    """Check (e), ADR-127 Decision 11: a status changes only through a
+    lifecycle transition. A status relation whose lifecycle declares no
+    transitions is a finding whether it is editable or readOnly, and the remedy
+    named is always a transition, never an editable picker."""
+
+    def _doc(self, status_prop, transitions=None):
+        doc = _register({"status": status_prop})
+        lifecycle = {"field": "status"}
+        if transitions is not None:
+            lifecycle["transitions"] = transitions
+        doc["components"]["schemas"]["character"]["x-openregister-lifecycle"] = lifecycle
+        doc["components"]["schemas"]["characterStatus"] = {
+            "title": "Character status",
+            "properties": {"name": {"type": "string"}},
+        }
+        return doc
+
+    def _status(self, **extra):
+        prop = {"type": "string", "format": "uuid", "$ref": "characterStatus", "title": "Status"}
+        prop.update(extra)
+        return prop
+
+    def _check(self, doc):
+        return self.run_check(doc, KEYS | {"characterStatus"})
+
+    def test_editable_status_without_transitions_is_a_finding(self):
+        msgs = self._check(self._doc(self._status()))
+        hits = [m for m in msgs if "character.status" in m and "with no transitions" in m]
+        self.assertEqual(len(hits), 1, msgs)
+        self.assertIn("editable status relation", hits[0])
+        self.assertIn("ADR-127 Decision 11", hits[0])
+        self.assertIn("declare the transitions", hits[0])
+
+    def test_readonly_status_without_transitions_names_a_transition_as_the_remedy(self):
+        msgs = self._check(self._doc(self._status(readOnly=True)))
+        hits = [m for m in msgs if "character.status" in m and "with no transitions" in m]
+        self.assertEqual(len(hits), 1, msgs)
+        self.assertIn("can never change", hits[0])
+        self.assertIn("declare the transitions", hits[0])
+        self.assertNotIn("drop readOnly", hits[0])
+        self.assertNotIn("editable picker", hits[0])
+
+    def test_status_with_transitions_is_clean(self):
+        transitions = [{"from": "draft", "to": "active"}]
+        for prop in (self._status(), self._status(readOnly=True)):
+            msgs = self._check(self._doc(prop, transitions))
+            self.assertFalse(any("with no transitions" in m for m in msgs), msgs)
+
+    def test_editable_status_without_any_lifecycle_is_a_finding(self):
+        """dossiq's case.status: an editable relation named `status` on a
+        schema with no x-openregister-lifecycle block at all."""
+        doc = self._doc(self._status())
+        del doc["components"]["schemas"]["character"]["x-openregister-lifecycle"]
+        msgs = self._check(doc)
+        hits = [m for m in msgs if "character.status" in m and "editable status relation" in m]
+        self.assertEqual(len(hits), 1, msgs)
+
+    def test_readonly_status_without_any_lifecycle_is_not_judged(self):
+        doc = self._doc(self._status(readOnly=True))
+        del doc["components"]["schemas"]["character"]["x-openregister-lifecycle"]
+        msgs = self._check(doc)
+        self.assertFalse(any("with no transitions" in m for m in msgs), msgs)
+
+    def test_a_non_status_relation_is_not_judged(self):
+        doc = self._doc(self._status())
+        doc["components"]["schemas"]["character"]["x-openregister-lifecycle"]["field"] = "phase"
+        msgs = self._check(doc)
+        self.assertFalse(any("with no transitions" in m for m in msgs), msgs)
 
 
 # --------------------------------------------------------------------------
