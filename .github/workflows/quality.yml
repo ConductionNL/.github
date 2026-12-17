@@ -686,7 +686,7 @@ on:
         type: boolean
         default: false
       enable-maintainability-floor:
-        description: "Enforce the app's maintainability floor (.maintainability-floor.json, hydra-gates scripts/lib/floor_check.py). On a PULL REQUEST the merge base and the head are both measured and no rating (overall or any property) may drop more than 0.01; the committed floor file may be raised, never lowered or deleted. On a PUSH the tree must measure at or above the committed floor. OPT-IN, default false. Requires a hydra-gates-ref that ships floor_check.py; the step fails loudly when it does not."
+        description: "Enforce the app's maintainability floor (.maintainability-floor.json, hydra-gates scripts/lib/floor_check.py). On a PULL REQUEST the merge base and the head are both measured and no rating (overall or any property) may drop more than 0.01, and the head is also held to the committed floor (no more than 0.01 below it; where main is already below the floor, no lower than main); the committed floor file may be raised, never lowered or deleted. On a PUSH the tree must measure at or above the committed floor. OPT-IN, default false. Requires a hydra-gates-ref that ships floor_check.py; the step fails loudly when it does not."
         required: false
         type: boolean
         default: false
@@ -10471,8 +10471,9 @@ jobs:
           exit 1
 
       # The maintainability floor: the same model as the coverage ratchet. A
-      # pull request is measured against its merge base; a push is held to the
-      # committed floor file. Exit 4 (no floor file, no measured source) is
+      # pull request is measured against its merge base AND held to the
+      # committed floor (floor_check.py compare), so 0.01 slides cannot add up
+      # across merges; a push is held to the committed floor file. Exit 4 (no floor file, no measured source) is
       # not applicable, not a failure.
       - name: Maintainability floor
         if: ${{ !cancelled() && inputs.enable-maintainability-floor }}
