@@ -304,7 +304,7 @@ if [ "${SCOPE_DIFF}" = "1" ]; then
         # The base for a diff-scoped gate run is the MAINLINE the work will
         # merge into, never the branch's own remote copy.
         _origin_head="$(_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-        for _cand in "${_origin_head}" origin/development origin/main origin/master; do
+        for _cand in "${_origin_head}" origin/main origin/development origin/master; do
             [ -n "${_cand}" ] || continue
             if _resolves "${_cand}"; then
                 BASE_REF="${_cand}"; BASE_SOURCE="auto-detected"
@@ -406,7 +406,7 @@ else
             # NOT in it for the reason spelled out there: a feature branch's
             # tracking ref is itself, so the diff is empty exactly when CI runs.
             _origin_head="$(_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-            for _cand in "${_origin_head}" origin/development origin/main origin/master; do
+            for _cand in "${_origin_head}" origin/main origin/development origin/master; do
                 [ -n "${_cand}" ] || continue
                 if _resolves "${_cand}"; then
                     BASE_REF="${_cand}"; _db_source="auto-detected"
