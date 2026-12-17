@@ -1944,7 +1944,7 @@ _lib_dirs_named() {
     for _n in "$@"; do printf 'lib/%s\n' "${_n}"; done
     if git -c safe.directory='*' rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         git -c safe.directory='*' ls-files -- lib 2>/dev/null \
-            | awk -F/ -v re="^(${_alt})$" '{ p = $1; for (i = 2; i < NF; i++) { p = p "/" $i; if ($i ~ re) print p } }'
+            | awk -F/ -v re="^(${_alt})$" '$0 !~ /^lib\/Resources\/template\// { p = $1; for (i = 2; i < NF; i++) { p = p "/" $i; if ($i ~ re) print p } }'
     elif [ -d lib ]; then
         find lib -type d \( -path '*/vendor' -o -path '*/node_modules' \) -prune -o -type d -print 2>/dev/null \
             | awk -F/ -v re="^(${_alt})$" '$NF ~ re'
