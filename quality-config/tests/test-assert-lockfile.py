@@ -67,6 +67,21 @@ CASES = [
      (DEPS, DEV, {**LOCK, "node_modules/a/node_modules/vue-router": {"version": "3.6.5"}},
       {"vue-router": "4.6.4", "eslint": "10.10.0",
        "a/node_modules/vue-router": "3.0.0"}), 0, "OK"),
+    ("local path in package.json fails, even before an install",
+     ({**DEPS, "@conduction/nextcloud-vue": "file:../nextcloud-vue"}, DEV, LOCK, None), 1,
+     "@conduction/nextcloud-vue -> file:../nextcloud-vue"),
+    ("relative path in the lockfile root fails",
+     (DEPS, DEV, {**LOCK, "": {"name": "app", "dependencies": {"@conduction/nextcloud-vue": "../nextcloud-vue"}}},
+      {"vue-router": "4.6.4", "eslint": "10.10.0"}), 1, "@conduction/nextcloud-vue -> ../nextcloud-vue"),
+    ("linked install in the lockfile fails",
+     (DEPS, DEV, {**LOCK, "node_modules/@conduction/nextcloud-vue": {"resolved": "../nextcloud-vue", "link": True}},
+      {"vue-router": "4.6.4", "eslint": "10.10.0"}), 1, "node_modules/@conduction/nextcloud-vue -> ../nextcloud-vue"),
+    ("registry-resolved nextcloud-vue passes",
+     ({**DEPS, "@conduction/nextcloud-vue": "^2.0.0"}, DEV,
+      {**LOCK, "node_modules/@conduction/nextcloud-vue": {
+          "version": "2.1.0",
+          "resolved": "https://registry.npmjs.org/@conduction/nextcloud-vue/-/nextcloud-vue-2.1.0.tgz"}},
+      {"vue-router": "4.6.4", "eslint": "10.10.0", "@conduction/nextcloud-vue": "2.1.0"}), 0, "OK"),
 ]
 
 
