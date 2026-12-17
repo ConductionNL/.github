@@ -212,7 +212,7 @@ Terminal label set on specific triggers (detailed in 8.7); once applied, every h
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | 8.3.4 D&D controls                                      | 9 mechanical gates + reviewer + security-reviewer + fixer; bounded fix scope (ADR-021).                   |
 | 8.5.1 Control of production                             | Quality.yml bank + gates + PHPUnit matrix.                                                                |
-| 8.5.2 Identification and traceability (downstream half) | `@spec` tags (ADR-003) anchor every source line to `tasks.md#task-N`; `Closes #N` closes the issue chain. |
+| 8.5.2 Identification and traceability (downstream half) | `@spec` tags (ADR-003) anchor every source line to `tasks.md#task-N`; `Closes #N` closes the issue chain for our own tracking issues; for an issue someone else reported the chain is `Refs #N` plus the reporter closing it. |
 | 8.7 Control of non-conforming outputs                   | Fixer for in-scope findings; `needs-input` terminal state with handler short-circuit for out-of-scope.    |
 | 9.1.1 Monitoring (per-PR)                               | quality-report.md + `hydra.json` at every stage.                                                          |
 | 10.2 Corrective action                                  | New mechanical gate per recurring class; ADR iteration.                                                   |
@@ -743,13 +743,13 @@ hydra.json cycles[], stages[], findings[]        (atomic, locked writer)
         ▼  builder stage writes code with @spec tag
 source file: @spec openspec/changes/{slug}/tasks.md#task-N
         │
-        ▼  commit with (#N), PR with "Closes #N"
+        ▼  commit with (#N), PR with "Closes #N" (own tracking issue) or "Refs #N" (reported by someone else)
 merged code on main
 ```
 
 - **Unique IDs** — slug at the change level; `canonical_features.id` at the evidence level; `@spec` tag at the source-line level; GitHub issue number at the workflow level.
 - **Status tracking** — at the evidence level: `app_specs.status` (`draft` / `created` / `pushed` / `merged`). At the workflow level: issue labels (`proposed`, `in-progress`, `code-review:queued`, `needs-input`, `ready-to-merge`, etc.). At the code level: `findings[].status` in `hydra.json`.
-- **Reverse chain works**: `git blame` → commit `(#N)` → PR `Closes #N` → issue → change folder → `@spec` tag matches tasks.md line.
+- **Reverse chain works**: `git blame` → commit `(#N)` → PR `Closes #N` (or `Refs #N` for a reported issue, which the reporter closes) → issue → change folder → `@spec` tag matches tasks.md line.
 
 **Where the chain breaks (honest).** Walking _backward_ from a merged PR through the GitHub issue lands at a change folder — but the link to `canonical_features.id` is in prose in the issue body, not as a machine-readable label or front-matter key. So today the last hop from "change folder" back to "the specific canonical feature and its source evidence" is a human step, not an automated one.
 
