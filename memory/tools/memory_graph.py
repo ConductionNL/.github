@@ -86,7 +86,8 @@ def link_target(raw):
 
 class Graph:
 	def __init__(self):
-		self.files = sorted(f for f in os.listdir(ROOT) if f.endswith('.md'))
+		# MEMORY-private.md is the private repo's own index, merged in beside MEMORY.md on the laptop: not a node.
+		self.files = sorted(f for f in os.listdir(ROOT) if f.endswith('.md') and f != 'MEMORY-private.md')
 		self.slug = {}       # slug -> filename
 		self.fm = {}         # filename -> frontmatter lines
 		self.body = {}       # filename -> body
