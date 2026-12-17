@@ -22,8 +22,9 @@ name: Backport
 #   on:
 #     issue_comment:
 #       types: [created]
-#     pull_request_target:
+#     pull_request:
 #       types: [closed, labeled]
+#       branches: [main, 'stable*']
 #   jobs:
 #     backport:
 #       permissions:
@@ -32,6 +33,16 @@ name: Backport
 #         issues: write
 #       uses: ConductionNL/.github/.github/workflows/backport.yml@main
 #       secrets: inherit
+#
+# `pull_request`, not `pull_request_target`. Every `pull_request_target` run
+# of this workflow ended in `startup_failure` before resolving it (no jobs,
+# no referenced workflow; ~800 runs a day fleet-wide, 15-16 Dec 2026), while
+# `issue_comment` runs of the same caller resolve it fine. A same-repository
+# pull request gets a writable token and the secrets under `pull_request`
+# too, and nothing from the pull request is executed here, so the event only
+# changes which runs start. A pull request from a fork gets a read-only token
+# and cannot be backported by label; use `/backport to` on it after merging
+# or backport it by hand. Both events stay accepted below during the switch.
 
 on:
   workflow_call:
@@ -45,7 +56,7 @@ jobs:
       (github.event_name == 'issue_comment'
         && github.event.issue.pull_request
         && startsWith(github.event.comment.body, '/backport'))
-      || (github.event_name == 'pull_request_target'
+      || ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
         && github.event.pull_request.merged == true
         && ((github.event.action == 'closed'
             && contains(join(github.event.pull_request.labels.*.name, ','), 'backport stable'))
@@ -59,6 +70,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          # A closed pull request's refs/pull/<n>/merge may be gone, so a
+          # `pull_request` run checks out the default branch; the script
+          # fetches the commits it picks itself.
+          ref: ${{ github.event_name == 'pull_request' && github.event.repository.default_branch || '' }}
           fetch-depth: 0
           persist-credentials: false
 
