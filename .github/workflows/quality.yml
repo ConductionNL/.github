@@ -819,8 +819,9 @@ concurrency:
   #
   # A CALLER'S OWN `concurrency:` block is evaluated first, and one that
   # does not cancel pushes holds the newer run as pending before it ever
-  # reaches this setting. The `supersede-watch` job covers those callers: a
-  # superseded push run cancels itself.
+  # reaches this setting. The first step of each expensive job (PHPUnit,
+  # Newman, Playwright, journeydoc capture, Hydra Gates) covers those callers:
+  # a superseded push run cancels itself before it boots anything.
   cancel-in-progress: true
 
 jobs:
@@ -926,88 +927,6 @@ jobs:
               lane true true "event '${EVENT}' is neither a push nor a pull request, so it runs in full." full
               ;;
           esac
-
-  # ── A superseded push run cancels ITSELF ──────────────────────────────────
-  #
-  # The workflow-level `cancel-in-progress` below cannot reach every caller.
-  # A caller's own `concurrency:` block is evaluated first, and most of the
-  # fleet's callers carry `cancel-in-progress: ${{ github.event_name !=
-  # 'push' }}`: the run for the newest merge is held PENDING behind the
-  # running one and never starts, so nothing in it can cancel anything.
-  #
-  # So the cancelling is done from the other end. While a push run is in
-  # progress, this job asks once a minute whether a NEWER run of the same
-  # workflow for the same branch is waiting. If one is, this run is no longer
-  # the current state of the branch: it cancels itself, which frees the
-  # caller's concurrency group, and the newest run starts. Five merges back
-  # to back end with one completed run, for the last one — in every caller,
-  # whatever its own `concurrency:` block says.
-  #
-  # It cancels only when a newer run EXISTS, not merely when the branch tip
-  # moved. A newer commit whose run skips itself (a release commit, a branch
-  # creation) must not cost the branch its only verdict.
-  #
-  # NOT in the Quality Report's `needs:` (allowlisted in
-  # scripts/assert-quality-report-gates-every-leg.py): it waits for the
-  # report to finish, so the report cannot wait for it. It renders no
-  # verdict, and `continue-on-error` keeps its own failure out of the run's.
-  #
-  # `actions: write` is inside every caller's grant already: journeydoc-capture
-  # declares it, and GitHub validates the called workflow's declared
-  # permissions against the caller's ceiling at startup.
-  supersede-watch:
-    needs: [route]
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.route.outputs.run != 'false' }}
-    runs-on: ubuntu-latest
-    name: "Supersession watch"
-    # Bounded above the longest run the report waits on (Playwright, 45 min).
-    timeout-minutes: 90
-    continue-on-error: true
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Cancel this run once a newer run for the branch is waiting
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.ref_name }}
-        run: |
-          set -uo pipefail
-          RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-
-          SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
-          if [ -z "$SELF" ]; then
-            echo "::warning::Could not read this run's workflow id — not watching for supersession."
-            exit 0
-          fi
-          read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
-          echo "Watching ${BRANCH} for a newer run than #${RUN_NUMBER} of workflow ${WORKFLOW_ID}."
-
-          while true; do
-            sleep 60
-
-            # The Quality Report is the last job. Once it has completed there
-            # is nothing left to save by cancelling.
-            REPORT="$(gh api --paginate "${RUN_URL}/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name | endswith("Quality Report")) | .status' 2>/dev/null | head -1 || true)"
-            if [ "$REPORT" = "completed" ]; then
-              echo "Quality Report has completed — this run was not superseded."
-              exit 0
-            fi
-
-            NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
-              --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
-            if [ -n "$NEWER" ]; then
-              echo "::notice::Superseded — run #${NEWER} for ${BRANCH} is waiting behind this one (#${RUN_NUMBER}). Cancelling this run so the newest head gets its verdict first."
-              {
-                echo "### ⏭️ Superseded"
-                echo ""
-                echo "Run #${NEWER} for \`${BRANCH}\` was waiting behind this one, so this run cancelled itself."
-              } >> "$GITHUB_STEP_SUMMARY"
-              gh api -X POST "${RUN_URL}/cancel" >/dev/null || echo "::warning::The cancel request failed; this run will complete instead."
-              exit 0
-            fi
-          done
 
   # ── STAGE 0 — what did this diff actually touch? ──────────────────────────
   #
@@ -4208,6 +4127,7 @@ jobs:
     # and passes the token to that one `git push` only.
     # Asserted by scripts/assert-sibling-jobs-read-only-token.py.
     permissions:
+      actions: write
       contents: read
 
     # The cache key of a commit's coverage report, without the commit (see "A
@@ -4346,6 +4266,33 @@ jobs:
       fail-fast: false
 
     steps:
+      # Superseded? (replaces the former `supersede-watch` job, which held a
+      # runner for the whole run polling once a minute). Push runs only: a
+      # pull request's older run is cancelled by `concurrency`. When a NEWER
+      # run of this workflow for the same branch is waiting, this run is no
+      # longer the branch's current state, so it cancels itself before the
+      # expensive steps start. A caller whose own `concurrency:` holds pushes
+      # pending is freed this way. Fails open: any API error runs the job.
+      - name: Stop early when a newer run for this branch is waiting
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
+          [ -n "$SELF" ] || { echo "::notice::Could not read this run; not checking for supersession."; exit 0; }
+          read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
+          NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
+          [ -n "$NEWER" ] || { echo "No newer run for ${BRANCH}; this run is current."; exit 0; }
+          echo "::notice::Superseded: run #${NEWER} for ${BRANCH} is waiting behind #${RUN_NUMBER}. Cancelling this run."
+          printf '### Superseded\n\nRun #%s for `%s` was waiting behind this one, so this run cancelled itself.\n' "$NEWER" "$BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "${RUN_URL}/cancel" >/dev/null || { echo "::warning::The cancel request failed; this run completes instead."; exit 0; }
+          # Hold here until the cancellation lands, so no expensive step starts.
+          sleep 120
       - name: Checkout Nextcloud server
         uses: actions/checkout@v4
         with:
@@ -5911,6 +5858,7 @@ jobs:
     # Read-only token, none persisted to disk: this job runs sibling apps'
     # code. See the comment on `phpunit` (keepiq#881).
     permissions:
+      actions: write
       contents: read
 
     services:
@@ -5929,6 +5877,33 @@ jobs:
           --health-retries=5
 
     steps:
+      # Superseded? (replaces the former `supersede-watch` job, which held a
+      # runner for the whole run polling once a minute). Push runs only: a
+      # pull request's older run is cancelled by `concurrency`. When a NEWER
+      # run of this workflow for the same branch is waiting, this run is no
+      # longer the branch's current state, so it cancels itself before the
+      # expensive steps start. A caller whose own `concurrency:` holds pushes
+      # pending is freed this way. Fails open: any API error runs the job.
+      - name: Stop early when a newer run for this branch is waiting
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
+          [ -n "$SELF" ] || { echo "::notice::Could not read this run; not checking for supersession."; exit 0; }
+          read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
+          NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
+          [ -n "$NEWER" ] || { echo "No newer run for ${BRANCH}; this run is current."; exit 0; }
+          echo "::notice::Superseded: run #${NEWER} for ${BRANCH} is waiting behind #${RUN_NUMBER}. Cancelling this run."
+          printf '### Superseded\n\nRun #%s for `%s` was waiting behind this one, so this run cancelled itself.\n' "$NEWER" "$BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "${RUN_URL}/cancel" >/dev/null || { echo "::warning::The cancel request failed; this run completes instead."; exit 0; }
+          # Hold here until the cancellation lands, so no expensive step starts.
+          sleep 120
       - name: Checkout Nextcloud server
         uses: actions/checkout@v4
         with:
@@ -6793,6 +6768,7 @@ jobs:
     # Read-only token, none persisted to disk: this job runs sibling apps'
     # code. See the comment on `phpunit` (keepiq#881).
     permissions:
+      actions: write
       contents: read
 
     services:
@@ -6822,6 +6798,33 @@ jobs:
           --health-retries=10
 
     steps:
+      # Superseded? (replaces the former `supersede-watch` job, which held a
+      # runner for the whole run polling once a minute). Push runs only: a
+      # pull request's older run is cancelled by `concurrency`. When a NEWER
+      # run of this workflow for the same branch is waiting, this run is no
+      # longer the branch's current state, so it cancels itself before the
+      # expensive steps start. A caller whose own `concurrency:` holds pushes
+      # pending is freed this way. Fails open: any API error runs the job.
+      - name: Stop early when a newer run for this branch is waiting
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
+          [ -n "$SELF" ] || { echo "::notice::Could not read this run; not checking for supersession."; exit 0; }
+          read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
+          NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
+          [ -n "$NEWER" ] || { echo "No newer run for ${BRANCH}; this run is current."; exit 0; }
+          echo "::notice::Superseded: run #${NEWER} for ${BRANCH} is waiting behind #${RUN_NUMBER}. Cancelling this run."
+          printf '### Superseded\n\nRun #%s for `%s` was waiting behind this one, so this run cancelled itself.\n' "$NEWER" "$BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "${RUN_URL}/cancel" >/dev/null || { echo "::warning::The cancel request failed; this run completes instead."; exit 0; }
+          # Hold here until the cancellation lands, so no expensive step starts.
+          sleep 120
       # ── `e2e-server`: WHAT THE SUITE RUNS AGAINST ───────────────────────────
       #
       # `nextcloud` (default) is this job as it always was. `none` skips every
@@ -9082,6 +9085,33 @@ jobs:
           --health-retries=5
 
     steps:
+      # Superseded? (replaces the former `supersede-watch` job, which held a
+      # runner for the whole run polling once a minute). Push runs only: a
+      # pull request's older run is cancelled by `concurrency`. When a NEWER
+      # run of this workflow for the same branch is waiting, this run is no
+      # longer the branch's current state, so it cancels itself before the
+      # expensive steps start. A caller whose own `concurrency:` holds pushes
+      # pending is freed this way. Fails open: any API error runs the job.
+      - name: Stop early when a newer run for this branch is waiting
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
+          [ -n "$SELF" ] || { echo "::notice::Could not read this run; not checking for supersession."; exit 0; }
+          read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
+          NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
+          [ -n "$NEWER" ] || { echo "No newer run for ${BRANCH}; this run is current."; exit 0; }
+          echo "::notice::Superseded: run #${NEWER} for ${BRANCH} is waiting behind #${RUN_NUMBER}. Cancelling this run."
+          printf '### Superseded\n\nRun #%s for `%s` was waiting behind this one, so this run cancelled itself.\n' "$NEWER" "$BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "${RUN_URL}/cancel" >/dev/null || { echo "::warning::The cancel request failed; this run completes instead."; exit 0; }
+          # Hold here until the cancellation lands, so no expensive step starts.
+          sleep 120
       - name: Checkout Nextcloud server
         uses: actions/checkout@v4
         with:
@@ -9850,9 +9880,37 @@ jobs:
     # from a sibling. Same rule as every other job that touches those repos
     # (keepiq#881), asserted by scripts/assert-sibling-jobs-read-only-token.py.
     permissions:
+      actions: write
       contents: read
 
     steps:
+      # Superseded? (replaces the former `supersede-watch` job, which held a
+      # runner for the whole run polling once a minute). Push runs only: a
+      # pull request's older run is cancelled by `concurrency`. When a NEWER
+      # run of this workflow for the same branch is waiting, this run is no
+      # longer the branch's current state, so it cancels itself before the
+      # expensive steps start. A caller whose own `concurrency:` holds pushes
+      # pending is freed this way. Fails open: any API error runs the job.
+      - name: Stop early when a newer run for this branch is waiting
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
+          [ -n "$SELF" ] || { echo "::notice::Could not read this run; not checking for supersession."; exit 0; }
+          read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
+          NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
+          [ -n "$NEWER" ] || { echo "No newer run for ${BRANCH}; this run is current."; exit 0; }
+          echo "::notice::Superseded: run #${NEWER} for ${BRANCH} is waiting behind #${RUN_NUMBER}. Cancelling this run."
+          printf '### Superseded\n\nRun #%s for `%s` was waiting behind this one, so this run cancelled itself.\n' "$NEWER" "$BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "${RUN_URL}/cancel" >/dev/null || { echo "::warning::The cancel request failed; this run completes instead."; exit 0; }
+          # Hold here until the cancellation lands, so no expensive step starts.
+          sleep 120
       - name: Checkout app
         uses: actions/checkout@v4
         with:
