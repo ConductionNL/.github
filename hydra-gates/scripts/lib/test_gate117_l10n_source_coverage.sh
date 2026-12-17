@@ -38,7 +38,7 @@ expect() {
 
     # A CHECKER THAT CRASHES MUST NOT READ AS CLEAN. The terminal summary is
     # how the runner tells the two apart, so the acceptance test asserts it.
-    if ! printf '%s\n' "${out}" | grep -qE '^checked [0-9]+ source string'; then
+    if ! grep -qE '^checked [0-9]+ source string' <<< "${out}"; then
         echo "FAIL ${tree}: the checker never printed its terminal summary, so a crash would read as a pass"
         fails=$((fails + 1))
         return
@@ -55,7 +55,7 @@ expect no-catalogue 4 0 "a repository with no l10n/en.json is NOT APPLICABLE, wh
 # planted tree reports ZERO missing. That is the defect this gate exists to
 # end, asserted rather than described.
 control="$(node "${CHECKER}" "${FIXTURES}/planted" --source=SRC,MANIFEST 2>&1)"
-if printf '%s\n' "${control}" | grep -q '^missing from en.json: 0 '; then
+if grep -q '^missing from en.json: 0 ' <<< "${control}"; then
     echo "ok   planted at the incumbent's scope: 0 missing — the blind spot is reproduced"
 else
     echo "FAIL planted at the incumbent's scope should report 0 missing, so the wider scope is what finds the two"
