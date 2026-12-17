@@ -404,6 +404,45 @@ function assert(cond, label) {
 	}
 }
 
+// --- library page templates (cn:*) and list spreads ------------------------
+// A pageInstance may name a template the library ships (cn:organisation-detail,
+// vendored in library-page-templates.json) without declaring it; an unknown cn:
+// ref is still a named error, a manifest's own template with the same id wins,
+// and "{{...param}}" spreads a list (nothing when the optional param is absent).
+{
+	const orgParams = {
+		id: 'OrgDetail', route: '/organisations/:id', register: 'crm', schema: 'organisation',
+		title: 'Organisation', identifierField: 'kvkNumber', identifierLabel: 'KvK number',
+		legalFormField: 'legalForm', casesList: { register: 'crm', schema: 'case' },
+		contactPersons: { id: 'contacts', type: 'parties' },
+		headerActions: [{ id: 'mail', label: 'Mail' }, { id: 'call', label: 'Call' }],
+	}
+	const res = expandPageTemplates({
+		pages: [],
+		pageInstances: [
+			{ templateRef: 'cn:organisation-detail', params: orgParams },
+			{ templateRef: 'cn:does-not-exist', params: { id: 'Ghost' } },
+		],
+	}, { throwOnError: false })
+	const org = res.manifest.pages.find((p) => p.id === 'OrgDetail')
+	assert(res.expandedCount === 1 && org && org.type === 'detail' && org.config.register === 'crm',
+		'expandPageTemplates: a cn:* library template resolves without a pageTemplates[] entry')
+	assert(res.errors.length === 1 && /unknown templateRef "cn:does-not-exist"/.test(res.errors[0]),
+		'expandPageTemplates: an unknown cn:* templateRef is still a NAMED error')
+	assert(org && Array.isArray(org.config.headerActions) && org.config.headerActions.length === 2
+		&& org.config.headerActions[0].id === 'mail',
+	'expandPageTemplates: "{{...param}}" spreads the list parameter into the array')
+	assert(org && Array.isArray(org.config.quickActions) && org.config.quickActions.length === 0,
+		'expandPageTemplates: "{{...param}}" with the optional param absent spreads nothing')
+
+	const own = expandPageTemplates({
+		pageTemplates: [{ id: 'cn:organisation-detail', params: [{ name: 'id', required: true }], page: { id: '{{id}}', type: 'custom' } }],
+		pageInstances: [{ templateRef: 'cn:organisation-detail', params: { id: 'Mine' } }],
+	}, { throwOnError: false })
+	assert(own.errors.length === 0 && own.manifest.pages[0].type === 'custom',
+		'expandPageTemplates: a manifest template with a library id wins over the library one')
+}
+
 console.log('')
 if (fails === 0) {
 	console.log('ALL build_effective_manifest merge-semantics assertions PASSED')
