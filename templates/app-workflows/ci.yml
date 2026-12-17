@@ -47,6 +47,17 @@ jobs:
     with:
       branch-model: main
 
+  # Fails a pull request that closes an issue someone else opened: write
+  # `Refs #N` there, the reporter closes it. The reusable job skips a draft
+  # itself, so it reports skipped, not pending (ADR-144).
+  issue-keywords:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: ConductionNL/.github/.github/workflows/issue-keywords.yml@@@PIN@@
+
   checks:
     # A draft pull request runs no CI (ADR-144).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
