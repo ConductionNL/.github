@@ -11,6 +11,17 @@ property without a ``title`` shows its raw technical key (``governanceBody``,
 
 Reference exemplars with 100%% coverage: docudesk, softwarecatalog.
 
+Secrets (ADR-132 Decision 8): a property named like a secret (``apikey``,
+``password``, ``secret``, ``jwt``, ``token``, ``signingSecret``,
+``clientSecret``, a private key) carries ``writeOnly: true``. OpenRegister strips
+``writeOnly`` on every render path, so without it the value is readable by
+everyone who may read the object. Those findings end in
+``— secret-named property without writeOnly: true`` so the gate can count them
+apart from the title findings. A name whose last word says it is not the
+secret itself (``tokenId``, ``authTokenUrl``, ``tokenExpiresAt``,
+``passwordVaultRef``, ``apiKeyPrefix``), a boolean flag (``isSecret``,
+``hasPassword``) and a non-string type are not secrets.
+
 Usage:
     check_schema_property_meta.py <register.json> [<register.json> ...]
 
@@ -224,9 +235,49 @@ def _is_tracked_at(file_path, base_ref):
 # --------------------------------------------------------------------------
 # Property walk — emits (line, message) findings.
 # --------------------------------------------------------------------------
+_SECRET_WORDS = {"password", "passwd", "secret", "jwt", "token", "apikey", "privatekey"}
+_NOT_THE_SECRET_TAIL = {
+    "id", "ids", "url", "uri", "at", "exp", "expiry", "expires", "expiration", "ref", "refs",
+    "prefix", "suffix", "type", "types", "name", "count", "length", "label", "hint", "endpoint",
+    "path", "field", "enabled", "required", "policy", "mode", "format", "version", "date",
+    "time", "status", "set", "header", "location", "provider", "scope", "scopes",
+}
+_FLAG_HEAD = {"is", "has", "can", "should", "requires", "uses", "allow", "allows"}
+
+
+def _name_words(name):
+    """`clientSecretHash` / `client_secret_hash` -> ['client', 'secret', 'hash']."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    words = [w.lower() for w in re.split(r"[\s_\-.]+", spaced) if w]
+    out = []
+    for w in words:
+        if out and out[-1] in ("api", "private") and w == "key":
+            out[-1] = out[-1] + "key"
+            continue
+        out.append(w)
+    return out
+
+
+def is_secret_name(name, prop=None):
+    """Whether a property is named like a secret (ADR-132 Decision 8)."""
+    words = _name_words(name)
+    if not words or not (_SECRET_WORDS & set(words)):
+        return False
+    if words[-1] in _NOT_THE_SECRET_TAIL or words[0] in _FLAG_HEAD:
+        return False
+    ptype = prop.get("type") if isinstance(prop, dict) else None
+    if ptype in ("boolean", "integer", "number"):
+        return False
+    return True
+
+
 def _is_schema_like(node):
     """A dict that looks like a JSON-schema object carrying properties."""
     return isinstance(node, dict) and isinstance(node.get("properties"), dict)
+
+
+SECRET_MARK = "secret-named property without writeOnly: true"
 
 
 def _check_property(file_path, schema_name, prop_path, prop, line, findings):
@@ -281,6 +332,14 @@ def _check_property(file_path, schema_name, prop_path, prop, line, findings):
                 line,
                 f"{file_path}: {schema_name}.{prop_path} — missing "
                 f"{' + '.join(missing)}",
+            )
+        )
+
+    if is_secret_name(leaf, prop) and prop.get("writeOnly") is not True:
+        findings.append(
+            (
+                line,
+                f"{file_path}: {schema_name}.{prop_path} — {SECRET_MARK}",
             )
         )
 
@@ -348,12 +407,66 @@ def check_file(file_path, findings):
         _check_schema(file_path, name, doc, findings)
 
 
+def _write_only_paths(node, prefix, out):
+    props = node.get("properties") if isinstance(node, dict) else None
+    if not isinstance(props, dict):
+        return
+    for key, prop in props.items():
+        if not isinstance(prop, dict):
+            continue
+        if prop.get("writeOnly") is True:
+            out.add(f"{prefix}.{key}")
+        _write_only_paths(prop, f"{prefix}.{key}", out)
+        items = prop.get("items")
+        if isinstance(items, dict):
+            _write_only_paths(items, f"{prefix}.{key}[]", out)
+
+
+def write_only_elsewhere(paths):
+    """`schema.prop` paths marked writeOnly in any register document of the app.
+
+    An ADR-037 fragment (`register.d/99-source-secrets-writeonly.json`) marks a
+    base register's secret `writeOnly` without restating it, and OpenRegister
+    deep-merges the two. So the secret check reads every register document
+    beside the ones in scope, not only the file that declares the property.
+    """
+    docs = set()
+    for path in paths:
+        d = os.path.dirname(os.path.abspath(path))
+        if os.path.basename(d) == "register.d":
+            d = os.path.dirname(d)
+        for name in os.listdir(d) if os.path.isdir(d) else []:
+            if "register" in name and name.endswith(".json"):
+                docs.add(os.path.join(d, name))
+        rd = os.path.join(d, "register.d")
+        for name in os.listdir(rd) if os.path.isdir(rd) else []:
+            if name.endswith(".json"):
+                docs.add(os.path.join(rd, name))
+    out = set()
+    for doc_path in sorted(docs):
+        try:
+            with open(doc_path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        schemas = (doc.get("components") or {}).get("schemas") if isinstance(doc, dict) else None
+        for name, schema in (schemas or {}).items() if isinstance(schemas, dict) else []:
+            _write_only_paths(schema, name, out)
+    return out
+
+
 def main(argv):
     base_ref = os.environ.get("HYDRA_GATE_BASE_REF", "").strip()
     emitted = 0
+    write_only = write_only_elsewhere(argv[1:])
     for path in argv[1:]:
         file_findings = []
         check_file(path, file_findings)
+        file_findings = [
+            (ln, msg) for (ln, msg) in file_findings
+            if not (msg.endswith(SECRET_MARK)
+                    and msg.split(": ", 1)[1].split(" — ", 1)[0] in write_only)
+        ]
         if base_ref:
             changed = _changed_lines(path, base_ref)
             if changed is not None:

@@ -11,12 +11,14 @@ untitled properties.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -190,6 +192,82 @@ class DiffScopeTest(unittest.TestCase):
         lines = self._run_scoped("HEAD")
         self.assertEqual(lines, [],
                          f"clean tree must flag nothing, got {lines}")
+
+
+def _titled(**extra):
+    prop = {"type": "string", "title": "T", "description": "D."}
+    prop.update(extra)
+    return prop
+
+
+class SecretWriteOnlyTest(unittest.TestCase):
+    """ADR-132 Decision 8: a property named like a secret carries writeOnly: true."""
+
+    def _main(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for rel, doc in files.items():
+                p = Path(d) / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps(doc, indent=2))
+                paths.append(str(p))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                g.main(["x"] + paths)
+        return [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+
+    @staticmethod
+    def _doc(props):
+        return {"components": {"schemas": {"source": {"properties": props}}}}
+
+    def test_names_like_a_secret(self):
+        for name in ("apikey", "apiKey", "password", "secret", "jwt", "token", "signingSecret",
+                     "clientSecret", "webhook_secret", "passwordHash", "privateKey", "accessToken"):
+            with self.subTest(name=name):
+                self.assertTrue(g.is_secret_name(name, {"type": "string"}))
+
+    def test_names_that_are_not_the_secret(self):
+        for name in ("isSecret", "hasPassword", "secretary", "secretaryUserId", "tokenId",
+                     "authTokenUrl", "tokenExpiresAt", "passwordVaultRef", "apiKeyPrefix",
+                     "tokenizer", "tokens", "jwtId"):
+            with self.subTest(name=name):
+                self.assertFalse(g.is_secret_name(name, {"type": "string"}))
+
+    def test_a_non_string_type_is_not_a_secret(self):
+        self.assertFalse(g.is_secret_name("token", {"type": "boolean"}))
+
+    def test_missing_write_only_is_reported_and_present_is_not(self):
+        out = self._main({"lib/Settings/app_register.json": self._doc({
+            "clientSecret": _titled(),
+            "apiKey": _titled(writeOnly=True),
+            "name": _titled(),
+        })})
+        self.assertEqual(len(out), 1)
+        self.assertIn("source.clientSecret", out[0])
+        self.assertTrue(out[0].endswith(g.SECRET_MARK))
+
+    def test_nested_and_array_item_secrets_are_reported(self):
+        out = self._main({"lib/Settings/app_register.json": self._doc({
+            "auth": _titled(type="object", properties={"password": _titled()}),
+            "keys": _titled(type="array", items={"type": "object", "properties": {"privateKey": _titled()}}),
+        })})
+        self.assertEqual(sorted(o.split(": ", 1)[1].split(" — ")[0] for o in out),
+                         ["source.auth.password", "source.keys[].privateKey"])
+
+    def test_a_write_only_fragment_in_register_d_covers_the_base(self):
+        files = {
+            "lib/Settings/app_register.json": self._doc({"apikey": _titled(), "jwt": _titled()}),
+            "lib/Settings/register.d/99-secrets-writeonly.json": self._doc({"apikey": {"writeOnly": True}}),
+        }
+        out = self._main({"lib/Settings/app_register.json": files["lib/Settings/app_register.json"],
+                          "lib/Settings/register.d/99-secrets-writeonly.json":
+                              files["lib/Settings/register.d/99-secrets-writeonly.json"]})
+        self.assertEqual(len(out), 1)
+        self.assertIn("source.jwt", out[0])
+
+    def test_write_only_false_is_not_write_only(self):
+        out = self._main({"lib/Settings/app_register.json": self._doc({"token": _titled(writeOnly=False)})})
+        self.assertEqual(len(out), 1)
 
 
 if __name__ == "__main__":
