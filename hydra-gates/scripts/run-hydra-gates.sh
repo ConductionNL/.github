@@ -11865,15 +11865,21 @@ if [ -f src/manifest.json ]; then
                 _skip 107 "app-chrome" wiring "check_app_chrome.js exited ${_ac_rc} without printing its \`findings=\` count — it did NOT finish, so the app's navigation chrome was left uninspected and ADR-114 is UNVERIFIED by this run. This is a broken checker, NOT a finding about the manifest. See ${_ac_log}."
                 ;;
             *)
+                # A manifest with no pages is NOT APPLICABLE through _skip, so
+                # the gate prints ONE verdict. It used to echo the words and then
+                # fall through to _pass, two verdict lines for one gate.
+                _ac_na=0
                 if grep -q 'NOT APPLICABLE' "${_ac_log}" 2>/dev/null; then
-                    echo "[gate-107] app-chrome: NOT APPLICABLE — the effective manifest declares no pages (ADR-040 Tier-0, ADR-114 Decision 7). Nothing was inspected; this is not evidence the app's navigation is right."
+                    _ac_na=1
                 fi
                 # THE COUNT IS PRINTED ON EVERY RUN, PASSING OR FAILING
                 # (ADR-114 D8). A gate that is silent when it passes cannot be
                 # shown to have run.
                 grep -E 'app-chrome: [0-9]+ of [0-9]+ declared chrome items' "${_ac_log}" 2>/dev/null | tail -1 | sed 's/^/[gate-107] /'
                 [ "${_ac_warns:-0}" -gt 0 ] && echo "[gate-107] app-chrome: ${_ac_warns} WARN finding(s) (non-blocking) — Store and Reports are on the ADR-114 D8 ratchet and promote to blocking once their rollouts land. See ${_ac_log}."
-                if [ "${_ac_rc}" -eq 0 ]; then
+                if [ "${_ac_na}" -eq 1 ] && [ "${_ac_rc}" -eq 0 ]; then
+                    _skip 107 "app-chrome" na "the effective manifest declares no pages (ADR-040 Tier-0, ADR-114 Decision 7). Nothing was inspected; this is not evidence the app's navigation is right."
+                elif [ "${_ac_rc}" -eq 0 ]; then
                     _pass 107 "app-chrome"
                 else
                     _fail 107 "app-chrome" "${_ac_reported} blocking finding(s) against ADR-114 (Documentation, Features & roadmap and Flows in every app, in their declared sections, and no hand-rolled Admin settings link) — see ${_ac_log}"
