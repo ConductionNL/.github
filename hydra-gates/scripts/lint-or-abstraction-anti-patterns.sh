@@ -20,6 +20,8 @@
 #   - consume-or-workflow-engine-fleet-wide → app-local *StatusTransition*Service / *WorkflowEngine*
 #   - consume-or-rbac-fleet-wide     → app-local *Permission*Service / *Authorization*Service for OR objects
 #   - optional-integration-pattern   → manifest entries without an optionalIntegrations clause where applicable
+#   - human-task-mechanism (rule 8)  → task-shaped schemas, task services and VTODO writers outside
+#                                      OpenRegister's task entity (ADR-135 Decision 7); own WARN epoch
 #
 # Plus (ADR-051 §4, exclusivity strengthening of ADR-022): a DATA-DRIVEN
 # capability rule table (OR_CAPABILITY_RULES below) — one row per ADR-022
@@ -375,8 +377,9 @@ fi
 #   Per path, after the path on the same line:
 #       - `lib/Service/TenantAuditTrailService.php` (gate 23 rules: 4)
 #
-# A rule is named by its number in this file (2 to 7) or by the key the gate
-# prints (`consume-or-tenant-fleet-wide`, `or-capability:tenant-boundary`).
+# A rule is named by its number in this file (2 to 8) or by the key the gate
+# prints (`consume-or-tenant-fleet-wide`, `or-capability:tenant-boundary`,
+# `human-task-mechanism`).
 # `7` covers every capability row; `or-capability:<row>` covers that row only.
 # A per-path list REPLACES the ADR-wide one for that path, everywhere in the
 # ADR: repeating the path in prose further down does not widen it. Once an ADR
@@ -422,7 +425,7 @@ function ruleset(s,    n, i, w, out, words) {
         gsub(/^[(]+/, "", w)
         gsub(/[).:]+$/, "", w)
         if (w == "" || w == "and" || w == "rule" || w == "rules") continue
-        if (w ~ /^[0-9]+$/ || w ~ /^consume-or-[a-z-]+-fleet-wide$/ || w ~ /^or-capability:[a-z0-9-]+$/) {
+        if (w ~ /^[0-9]+$/ || w ~ /^consume-or-[a-z-]+-fleet-wide$/ || w ~ /^or-capability:[a-z0-9-]+$/ || w == "human-task-mechanism") {
             out = out " " w
             continue
         }
@@ -528,6 +531,7 @@ _rule_aliases() {  # <rule-key> -> " <n> <key> "
         consume-or-tenant-fleet-wide)            printf ' 4 %s ' "$1" ;;
         consume-or-workflow-engine-fleet-wide)   printf ' 5 %s ' "$1" ;;
         consume-or-rbac-fleet-wide)              printf ' 6 %s ' "$1" ;;
+        human-task-mechanism)                    printf ' 8 %s ' "$1" ;;
         # "or-capability:avg-dsar-workflow (ADR-047)" answers to the key
         # without its parenthetical.
         or-capability:*)                         printf ' 7 %s ' "${1%% (*}" ;;
@@ -856,6 +860,95 @@ if [ "${IS_OR}" -eq 0 ]; then
     done
 fi
 
+# ---------------------------------------------------------------------------
+# 8. human-task-mechanism (ADR-135 Decision 7, from ADR-098 Decision 1).
+#
+# OpenRegister owns one native task entity, and its TaskService writes the
+# CalDAV VTODO projection. A leaf app that stores or delivers human tasks any
+# other way adds a further human-task mechanism instead of converging on the
+# entity. Three rows, detected by scripts/lib/check_human_task_mechanism.py:
+#
+#   schema   a task-shaped schema in a register JSON file under SEARCH_ROOT
+#   service  a task-named service, mapper, store or lib/Db entity
+#   vtodo    a file that writes a VTODO itself
+#
+# A service or VTODO file whose code uses OpenRegister's task classes is
+# printed as compliant and not counted. The exception clause applies as for
+# every rule: an app-local ADR covering `8` or `human-task-mechanism` for a
+# path suppresses that path, and stops once its sunset passes.
+#
+# WARN first, on its own epoch: the fleet carries the five-tier task migration
+# (ADR-135 Consequences) and this rule lands while it is in flight. WARN rows
+# are printed as `  (warn) [human-task-mechanism]` so a BLOCK verdict of rules
+# 1 to 7 never counts them. On the epoch they join gate-23's blocking mode.
+# ---------------------------------------------------------------------------
+HT_BLOCK_AFTER_EPOCH="${HYDRA_OR_HUMAN_TASK_GATE_BLOCK_AFTER_EPOCH:-1803859200}"  # 2027-03-01 00:00 UTC
+HT_MODE=0
+if [ "${NOW_EPOCH}" -ge "${HT_BLOCK_AFTER_EPOCH}" ]; then
+    HT_MODE=1
+fi
+HT_FINDINGS=0
+HT_STATE="NA"
+_ht_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/check_human_task_mechanism.py"
+
+if [ "${IS_OR}" -eq 0 ]; then
+    if ! command -v python3 >/dev/null 2>&1 || [ ! -f "${_ht_helper}" ]; then
+        echo "  ⚠️  [human-task-mechanism] NOT MEASURED: python3 or ${_ht_helper} is missing, so no schema, task service or VTODO writer was inspected."
+    elif ! _ht_out="$(python3 "${_ht_helper}" "${SEARCH_ROOT}" 2>&1)"; then
+        echo "  ⚠️  [human-task-mechanism] NOT MEASURED: the helper failed: $(printf '%s' "${_ht_out}" | head -3 | tr '\n' ' ')"
+    else
+        IFS=$'\t' read -r _ht_kind _ht_regs _ht_php <<< "$(printf '%s\n' "${_ht_out}" | grep '^inspected' | head -1)"
+        _ht_regs="${_ht_regs:-0}"
+        _ht_php="${_ht_php:-0}"
+        if [ "${_ht_regs}" -eq 0 ] && [ "${_ht_php}" -eq 0 ]; then
+            echo "  ℹ️  [human-task-mechanism] NOT APPLICABLE: no register JSON file and no PHP file under ${SEARCH_ROOT}."
+        else
+            HT_STATE="$([ "${HT_MODE}" -eq 1 ] && echo BLOCK || echo WARN)"
+            while IFS=$'\t' read -r _ht_kind _ht_row _ht_path _ht_detail; do
+                [ "${_ht_kind}" = "compliant" ] || continue
+                echo "  ℹ️  [human-task-mechanism:${_ht_row}] ${_ht_detail}, not counted: ${_ht_path}"
+            done <<< "${_ht_out}"
+            for _ht_want in schema service vtodo; do
+                case "${_ht_want}" in
+                    schema)  _ht_msg="task-shaped schema in an app register: the task belongs on OpenRegister's task entity" ;;
+                    service) _ht_msg="app-local task service or entity: create and read tasks through OpenRegister's TaskService" ;;
+                    vtodo)   _ht_msg="writes a VTODO itself: the calendar copy is a projection OpenRegister's TaskService writes" ;;
+                esac
+                _ht_hits=""
+                while IFS=$'\t' read -r _ht_kind _ht_row _ht_path _ht_detail; do
+                    [ "${_ht_kind}" = "finding" ] && [ "${_ht_row}" = "${_ht_want}" ] || continue
+                    _report_exception "human-task-mechanism" "${_ht_path}" || continue
+                    if [ "${_ht_want}" = "schema" ]; then
+                        _ht_hits="${_ht_hits}${_ht_path} (${_ht_detail})"$'\n'
+                    else
+                        _ht_hits="${_ht_hits}${_ht_path}"$'\n'
+                    fi
+                done <<< "${_ht_out}"
+                _ht_hits="$(printf '%s' "${_ht_hits}")"
+                [ -z "${_ht_hits}" ] && continue
+                if [ "${HT_FINDINGS}" -eq 0 ]; then
+                    if [ "${HT_MODE}" -eq 1 ]; then
+                        echo "❌ Human-task mechanism outside OpenRegister (ADR-135 Decision 7; BLOCK mode after $(date -u -d "@${HT_BLOCK_AFTER_EPOCH}" +%Y-%m-%d)):"
+                    else
+                        echo "⚠️  Human-task mechanism outside OpenRegister (ADR-135 Decision 7; WARN mode; switches to BLOCK on $(date -u -d "@${HT_BLOCK_AFTER_EPOCH}" +%Y-%m-%d)):"
+                    fi
+                fi
+                HT_FINDINGS=$((HT_FINDINGS + 1))
+                FOUND_ANY=1
+                FINDING_COUNT=$((FINDING_COUNT + 1))
+                if [ "${HT_MODE}" -eq 1 ]; then
+                    echo "  [human-task-mechanism] ${_ht_msg}"
+                    EXIT_CODE=1
+                else
+                    echo "  (warn) [human-task-mechanism] ${_ht_msg}"
+                fi
+                echo "${_ht_hits}" | sed 's/^/    /'
+            done
+            echo "  ℹ️  [human-task-mechanism] inspected ${_ht_regs} register file(s) and ${_ht_php} PHP file(s); ${HT_FINDINGS} row(s) matched (${HT_STATE})."
+        fi
+    fi
+fi
+
 if [ "${FOUND_ANY}" -eq 0 ]; then
     echo "✓ OR-abstraction anti-pattern gate clean."
 fi
@@ -865,6 +958,6 @@ fi
 # things and chose not to block" by the byte, which is exactly what gate-23 was
 # doing (it printed PASS over 33 findings on openregister and 1 on doriath).
 # The caller greps this line and states the number in its verdict.
-echo "or_abstraction_findings=${FINDING_COUNT} app_id=${APP_ID} mode=$([ "${MODE}" -eq 1 ] && echo BLOCK || echo WARN)"
+echo "or_abstraction_findings=${FINDING_COUNT} app_id=${APP_ID} mode=$([ "${MODE}" -eq 1 ] && echo BLOCK || echo WARN) human_task_findings=${HT_FINDINGS} human_task_mode=${HT_STATE}"
 
 exit "${EXIT_CODE}"
