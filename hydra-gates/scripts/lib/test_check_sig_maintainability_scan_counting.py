@@ -114,5 +114,51 @@ class CallFanInTest(unittest.TestCase):
         self.assertTrue(rep["highest_fan_in"][0].startswith("lib/Ref.php (fan-in 99"))
 
 
+class CountingTest(unittest.TestCase):
+    """build_report's `counting`: the committed floors were recorded with the plain
+    counting, so floor_check and gate 123 must measure with it (a floor compared under
+    the scan counting failed in every app on the counting change alone)."""
+
+    @classmethod
+    def setUpClass(cls):
+        lizard, why = tool.load_lizard()
+        if not lizard:
+            raise unittest.SkipTest(f"lizard unavailable: {why}")
+        cls.lizard = lizard
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        files = dict(FILES, **{"lib/Thing.php": PHP})
+        for rel, text in files.items():
+            path = os.path.join(self.dir.name, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def report(self, counting):
+        return tool.build_report(self.dir.name, self.lizard, None, counting=counting)
+
+    def test_plain_counts_modules_not_call_sites(self):
+        self.assertEqual(self.report("plain")["structure"]["php"]["fan_in"], "modules")
+        self.assertEqual(self.report("scan")["structure"]["php"]["fan_in"], "call sites")
+
+    def test_plain_has_no_file_units(self):
+        def has_file_unit(counting):
+            return any("<file>" in u for u in self.report(counting)["languages"]["php"]["largest_units"])
+        self.assertTrue(has_file_unit("scan"))
+        self.assertFalse(has_file_unit("plain"))
+
+    def test_unknown_counting_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.report("fitted")
+
+    def test_floor_check_measures_with_the_plain_counting(self):
+        import floor_check
+        self.assertEqual(floor_check.COUNTING, "plain")
+
+
 if __name__ == "__main__":
     unittest.main()

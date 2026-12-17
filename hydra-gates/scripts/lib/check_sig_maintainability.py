@@ -1414,14 +1414,26 @@ def structure(app, files, deps, prof=PROFILES[DEFAULT_PROFILE], fan_in=None):
     return out
 
 
-def build_report(app, lizard, jscpd, profile_name=DEFAULT_PROFILE, reader=None):
+COUNTINGS = ("scan", "plain")
+
+
+def build_report(app, lizard, jscpd, profile_name=DEFAULT_PROFILE, reader=None, counting="scan"):
     """The risk profile of one app. `jscpd` None skips the jscpd cross-check
-    (duplication_jscpd is then None); `reader` replaces the ScanUnitReader,
-    for a caller that caches units or counts differently."""
+    (duplication_jscpd is then None); `reader` replaces the default unit reader,
+    for a caller that caches units or counts differently.
+
+    `counting` "scan" (the default) counts like the external scan: PHP units by
+    ScanUnitReader and PHP module coupling per incoming call site. "plain" is the
+    counting every committed floor (.maintainability-floor.json, .github/sig-floor.json)
+    was recorded with: lizard's units (UnitReader) and module coupling by the number
+    of other modules that depend on a module. A floor compared under another
+    counting than its own fails on the counting change, not on the code."""
+    if counting not in COUNTINGS:
+        raise ValueError(f"unknown counting {counting!r}; choose one of {', '.join(COUNTINGS)}")
     prof = PROFILES[profile_name]
     scope = Scope(app)
     files = production_files(app, scope)
-    reader = reader or ScanUnitReader(lizard)
+    reader = reader or (ScanUnitReader(lizard) if counting == "scan" else UnitReader(lizard))
     units = []
     for rel, lang in sorted(files.items()):
         units.extend(reader.units(rel, lang, read_text(os.path.join(app, rel))))
@@ -1462,8 +1474,8 @@ def build_report(app, lizard, jscpd, profile_name=DEFAULT_PROFILE, reader=None):
     py = {f: lg for f, lg in files.items() if lg == "python"}
     report["structure"] = {}
     if php:
-        report["structure"]["php"] = structure(app, php, php_dependencies(app, php), prof,
-                                               fan_in=php_call_fan_in(app, php))
+        fan_in = php_call_fan_in(app, php) if counting == "scan" else None
+        report["structure"]["php"] = structure(app, php, php_dependencies(app, php), prof, fan_in=fan_in)
     if py:
         report["structure"]["python"] = structure(app, py, python_dependencies(app, py), prof)
     js = {f: lg for f, lg in files.items() if lg in JS_LANGS}
@@ -1804,7 +1816,7 @@ def markdown(report):
 
 
 def cmd_report(args, lizard, jscpd):
-    report = build_report(args.app, lizard, jscpd, args.profile)
+    report = build_report(args.app, lizard, jscpd, args.profile, counting=args.counting)
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(report, fh, indent=1)
@@ -1972,6 +1984,10 @@ def main(argv):
     p.add_argument("--profile", default=os.environ.get("HYDRA_GATE_SIG_PROFILE") or DEFAULT_PROFILE,
                    help="limits to report against: " + ", ".join(PROFILES)
                         + " (default: HYDRA_GATE_SIG_PROFILE, else " + DEFAULT_PROFILE + ")")
+    p.add_argument("--counting", choices=COUNTINGS, default="scan",
+                   help="scan (default): PHP units and module fan-in counted like the external scan; "
+                        "plain: lizard's units and module-count coupling, the counting the committed "
+                        "maintainability floors were recorded with (floor_check.py passes it)")
     p.add_argument("--components-from-scope", action="store_true",
                    help="take the components from the analysis scope file (sigrid.yaml) when it declares "
                         "component_depth, component_base_dirs or components")
