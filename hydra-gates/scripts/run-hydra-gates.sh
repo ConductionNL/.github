@@ -4155,6 +4155,16 @@ if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ];
                 ;;
         esac
 
+        # APP-TEMPLATE SCAFFOLD IS NOT THIS APP'S ENDPOINTS. lib/Resources/
+        # template/ is the tree a generator copies into a NEW app, where its
+        # controllers get routes of their own. Here they are source files with
+        # no route by design; judged, they are a permanent finding (buildiq:
+        # five missing-route lines on every run). One directory, not a blanket:
+        # lib/Controller/ is still judged (fixture app-template-scaffold).
+        case "${_ctrl_path}" in
+            lib/Resources/template/*) continue ;;
+        esac
+
         # Derive the controller route slug — strip lib/Controller/ prefix +
         # Controller.php suffix, lowercase the first character. Settings/
         # subnamespace becomes `Settings\Foo`.

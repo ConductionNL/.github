@@ -145,7 +145,8 @@ for _f in routes-standard routes-standard-missing-update \
           store-plane-engine store-plane-engine-shadowed \
           monitoring-capitalised monitoring-per-object monitoring-per-object-only \
           monitoring-none knr-braces \
-          apphost-engine-generics apphost-engine-generics-leaf; do
+          apphost-engine-generics apphost-engine-generics-leaf \
+          app-template-scaffold; do
     [ -d "${FIXTURES}/${_f}" ] || _bad "fixture ${FIXTURES}/${_f} does not exist — this suite would be green on nothing"
 done
 
@@ -494,6 +495,23 @@ if _run "${FIXTURES}/apphost-engine-generics-leaf"; then
         "apphost-engine-generics-leaf: gadget#run IS reported"
     _expect_lines "${_RRLOG}" 3 \
         "apphost-engine-generics-leaf: exactly THREE findings — the same tree minus the engine marker loses the exemption and nothing else changes"
+fi
+
+# ---------------------------------------------------------------------------
+# lib/Resources/template/ is app-template scaffold, not this app's endpoints.
+# It is copied into new apps, where its controllers get their own routes.
+# Judged here it is a permanent finding (buildiq: five missing-route lines on
+# every run). `gadget#run` in the real lib/Controller stays a finding, so the
+# exemption is that one directory, not a blanket.
+# ---------------------------------------------------------------------------
+if _run "${FIXTURES}/app-template-scaffold"; then
+    _expect_gate 14 "FAIL" "app-template-scaffold: the real unrouted controller is still a finding"
+    _expect_log "${_RRLOG}" "GadgetController\.php method=run .*rule=missing-route" \
+        "app-template-scaffold: gadget#run IS reported"
+    _expect_not_log "${_RRLOG}" "Resources/template" \
+        "app-template-scaffold: the scaffold controller is NOT reported"
+    _expect_lines "${_RRLOG}" 1 \
+        "app-template-scaffold: exactly ONE finding"
 fi
 
 echo
