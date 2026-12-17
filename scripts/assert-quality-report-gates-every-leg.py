@@ -52,6 +52,11 @@ REPORT_JOB_NAME = "Quality Report"
 # verdict, so every job belongs in the gate. An entry here is a claim that a
 # job CANNOT fail meaningfully, and it has to be argued.
 ALLOWLIST: dict[str, str] = {
+    "supersede-check": (
+        "renders no verdict: on a push it only cancels the run when a newer "
+        "run for the branch is waiting, and continue-on-error keeps its own "
+        "failure out of the run's."
+    ),
     "sig-floor-raise": (
         "renders no verdict: after a push to development it offers gate 123's "
         "raised floor file as a pull request. The floor's verdict is gate 123 "
