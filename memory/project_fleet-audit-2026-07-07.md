@@ -1,0 +1,29 @@
+---
+name: fleet-audit-2026-07-07
+description: 2026-07-07 fleet-wide competitor/abstraction/readiness audit — 48 openspec changes authored (NOT applied) across 18 leaf apps + shillinq flagship; OR capstone clean
+metadata:
+  node_type: memory
+  type: project
+  originSessionId: e44bda5b-d8eb-4063-b2ef-7eed9c68318b
+  hub: hub_history
+  visibility: public
+---
+
+Applied the procest/pipelinq re-audit methodology (Specter competitor+demand / gate-23 abstraction-deferral / readiness-honesty / net-new-from-market) across the WHOLE fleet. Authored **complete validated openspec change artifacts (proposal/design/specs-delta/tasks), committed as `openspec: propose <name>` and pushed to each repo's development — NOT applied (no code)**. All strict-valid.
+
+**48 changes / 18 leaf apps** (OR capstone = clean, no change):
+decidesk 3, docudesk 3, softwarecatalog 4, openconnector 3, opencatalogi 7, larpingapp 2, nldesign 3, launchpad 2, doriath 3, shillinq 6, hermiq 2, scholiq 2, zaakafhandelapp 1, planix 2, openbuild 1, app-versions 2, portaliq 1, hrmq 1.
+
+**Standout findings:** openconnector "fully standalone/OR-optional" claim REGRESSED to false (OR is a hard dep, every route 500s without it) + no inbound API-gateway rate-limiting; docudesk signing produces NO signed artifact despite "Beschikbaar" (stores unsigned original as signed ref); nldesign WCAG-AA "guaranteed" only checks custom uploads not the 41 shipped token sets; opencatalogi DIWOO sitemaps emit unbound values the national Woo-index rejects + README claims ElasticSearch (real=SOLR) + raw UNION SQL bypassing ObjectService; hermiq boot-fatal (registerTaskProcessingProvider @since 30 vs min-version 28); softwarecatalog dead vulnerability-notification rule with no backing feature; decidesk board-self-evaluation (demand 1431, 36 competitors).
+
+**Themes:** (1) abstraction-deferral to OR — decidesk RBAC, opencatalogi SQL, openbuild import, hermiq Algoritmeregister→OpenCatalogi; (2) readiness/honesty — mock-marked-stable, fleet-wide licence/SPDX hygiene; (3) net-new — doriath TOTP+emergency-access, planix Gantt, scholiq timetable, app-versions security-advisory, openconnector Digikoppeling.
+
+**Licence nuance (per-app, correct handling):** EUPL-1.2 in info.xml only valid at NC min-version≥31 (xsd). Apps ≥31 (scholiq32, planix→31): fix info.xml→EUPL-1.2. Apps <31 (zaakafhandelapp/hrmq min28): keep info.xml agpl store-workaround, fix SPDX headers→EUPL. app-versions genuinely AGPL (consistent — no drift; relicense = separate legal decision). larpingapp: don't touch (memory [[conduction-apps-eupl-license]]).
+
+**OR CAPSTONE = comprehensively covered** (no-invention discipline; NO new change): RBAC scope-projection covered (conditional scopes + dynamic vars $userId/$organisation + $in operator); Art-30 processing export covered (ProcessingLogService per-betrokkene + verwerkingsregister-api + active processing-activity-register); JSON-LD output (2026-06-11 HIGH "zero code") now RESOLVED (ObjectsController content-neg + ContextsController + JsonLd/ services + archived change); DSAR-escalation/archival gaps built earlier this session. OR has 52 active changes.
+
+**GOTCHAS learned:** (1) some repos have a git TAG named `development` colliding with the branch → `git push origin HEAD:development` fails "dst refspec matches more than one"; use `HEAD:refs/heads/development`. (2) openspec strict parser reads only the FIRST LINE of a requirement body for SHALL/MUST — keep MUST on line 1. (3) `git worktree remove --force` before verifying a push loses the ref; recover the commit via `git fsck --lost-found | grep dangling`. (4) main-loop authoring reliable when agents hit repeated session limits; finished 6 apps + shillinq flagship + capstone solo.
+
+**APPLY PHASE (later 2026-07-07, separate /goal): ✅ COMPLETE — ALL 48/48 APPLIED (code implemented) + archived + pushed to each app's development.** (launchpad dashboard-acknowledgements finished in MAIN LOOP — killed agent had staged the full impl+tests+archive, just committed+pushed; hermiq algoritmeregister-publication = fresh agent, delegates to OpenCatalogi via OR published-predicate seam, gate-27 no-phantom-cross-app + no national-portal call.) Per-app apply agents in worktrees /home/rubenlinde/gate19-worktrees/apply-<app>; each: opsx-apply per tasks.md → composer check:strict → PHPUnit CI-way (deployed `nextcloud` container or /tmp-overlay or php:8.3-cli+bootstrap+zip) → hydra gates diff-scoped → Playwright/vitest/Newman → openspec archive → push HEAD:refs/heads/development. Hardest changes landed with real proof: decidesk RBAC→OR migration (anti-pattern gate CLEAN, 17 tests prove unauthorized still blocked, honest deviation: per-body membership check at app boundary consuming OR-projected scope since OR property-RBAC can't template group-name+per-object-id); doriath zero-knowledge TOTP+emergency-access (no plaintext server-side, proven); openconnector Digikoppeling real WS-Security X.509 XML-DSig (openssl keypair in-test); docudesk signature-artifact fix (+ found verifier MAC mathematically unsatisfiable for base64 marker → made symmetric via canonical-form hashing); shillinq consolidate-order-subsidie UNBLOCKED abstract-order-primitive (field-union preserved, live re-point deferred to protect regulatory data); openbuild import = thin delegation to OR import endpoint (zero app PHP). **e2e reality: live Playwright DEFERRED fleet-wide** — apps not served in shared dev instance + no-deploy-to-shared-instance rule; deliverable = gate-19-annotated e2e specs + PHPUnit/vitest green the CI way + all hydra gates. GOTCHA: full PHPStan/Psalm can't run green locally (incomplete vendored OCP snapshots) — CI-only; agents ran phpunit + phpcs + gates instead. GOTCHA: hourly session-limit + process restarts — reconcile each worktree vs pushed origin/development, re-dispatch REMAINING changes only.
+
+Related: [[procest-pipelinq-readiness-2026-07-05]], [[conduction-apps-eupl-license]]
