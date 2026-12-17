@@ -42,8 +42,12 @@ grep -q "text/javascript mjs" /etc/nginx/nginx.conf 2>/dev/null ||
 
 # 3. Nextcloud 35, unpacked once; lanes copy it: cp -a /opt/nextcloud-35 ~/nextcloud
 if [ ! -f /opt/nextcloud-35/occ ]; then
-	mkdir -p /opt && curl -sL https://download.nextcloud.com/server/releases/latest-35.tar.bz2 | tar xj -C /opt &&
-		mv /opt/nextcloud /opt/nextcloud-35 || rm -rf /opt/nextcloud
+	mkdir -p /opt
+	if curl -sL https://download.nextcloud.com/server/releases/latest-35.tar.bz2 | tar xj -C /opt; then
+		mv /opt/nextcloud /opt/nextcloud-35
+	else
+		rm -rf /opt/nextcloud
+	fi
 fi
 # Without Full network, download.nextcloud.com is unreachable but GitHub is not: the server repo commits its built
 # dist/, so a tag plus the 3rdparty submodule is a working Nextcloud.
