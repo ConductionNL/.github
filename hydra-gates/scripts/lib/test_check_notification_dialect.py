@@ -226,11 +226,14 @@ class UnexecutableFilterTest(unittest.TestCase):
         self.assertEqual(1, len(out), out)
         self.assertIn("field=all[0]", out[0])
 
-    def test_a_map_shaped_created_filter_is_reported(self):
-        # openconnector call_log.call-failed: a field map handed to createdFilterMatches(), which reads $filter['field'].
-        out = self._created({"status": "failed"})
+    def test_a_map_shaped_created_filter_the_scheduled_parser_refuses_is_reported(self):
+        # A map-shaped created filter runs through the scheduled grammar (openregister #12241), so its errors are the scheduled ones.
+        out = self._created({"source": "self", "lifecycle": {"op": "eq", "value": "active"}})
         self.assertEqual(1, len(out), out)
-        self.assertIn("names status", out[0])
+        self.assertTrue(out[0].startswith("unexecutable-filter field=lifecycle "), out)
+
+    def test_an_empty_created_filter_is_reported(self):
+        self.assertEqual(1, len(self._created({})))
 
     def test_a_created_operator_the_matcher_reads_as_equals_is_reported(self):
         self.assertEqual(1, len(self._created({"field": "retries", "operator": "gte", "value": 3})))
@@ -253,6 +256,12 @@ class UnexecutableFilterTest(unittest.TestCase):
     def test_the_created_shape_the_matcher_reads_is_clean(self):
         self.assertEqual([], self._created({"field": "status", "value": "failed"}))
         self.assertEqual([], self._created({"field": "status", "operator": "in", "values": ["failed", "error"]}))
+
+    def test_a_map_shaped_created_filter_is_clean(self):
+        # learniq Enrolment selfSignedUp / signUpRequested: two fields, ANDed by the scheduled evaluator the created path delegates to.
+        self.assertEqual([], self._created({"source": "self", "lifecycle": "active"}))
+        self.assertEqual([], self._created({"status": "failed"}))
+        self.assertEqual([], self._created({"all": [{"field": "source", "operator": "equals", "value": "self"}, {"field": "lifecycle", "operator": "in", "values": ["active"]}]}))
 
     def test_a_rule_without_a_filter_is_not_judged(self):
         self.assertEqual([], _scan({"trigger": {"type": "scheduled"}, "channels": ["nc-notification"], "recipients": [{"kind": "owner"}]}))
