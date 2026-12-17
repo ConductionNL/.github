@@ -1494,5 +1494,30 @@ class RouteSeamTest(unittest.TestCase):
 
 
 
+class ExcludeAboveAMultiLineAttribute(unittest.TestCase):
+    """The exclusion is read above a multi-line attribute with ) ] in it."""
+
+    LINES = [
+        "    /**",
+        "     * Do it.",
+        "     *",
+        "     * @orphaned-write-capability exclude dormant until the import ships (pipelinq#764)",
+        "     */",
+        "    #[McpTool(",
+        "        name: 'a', // ) ]",
+        "        description: ')]',",
+        "    )]",
+        "    #[NoAdminRequired]",
+        "    public function run(): void {",
+    ]
+
+    def test_exclude_above_a_multi_line_attribute_counts(self):
+        self.assertTrue(owc._preceding_docblock_has_exclude(self.LINES, 10))
+
+    def test_CONTROL_without_exclude_is_not_excluded(self):
+        lines = [line.replace("@orphaned-write-capability exclude", "@see") for line in self.LINES]
+        self.assertFalse(owc._preceding_docblock_has_exclude(lines, 10))
+
+
 if __name__ == "__main__":
     unittest.main()
