@@ -60,6 +60,9 @@ _SPEC_IMPORT = re.compile(r"nextcloud-vue/testing/performance")
 _SPEC_CALL = re.compile(r"\bdefinePerformanceSpec\s*\(")
 _SHARED_WORKFLOW = re.compile(r"uses:\s*ConductionNL/\.github/\.github/workflows/quality\.yml@")
 _DIRECT_NEWMAN = re.compile(r"^(?!\s*#).*\bnewman\s+run\b", re.MULTILINE)
+# A workflow that runs Newman itself but first adds the budget to the collection
+# with this helper's `inject` holds its requests to the budget just the same.
+_INJECTS_BUDGET = re.compile(r"^(?!\s*#).*(?:check_perf_budget\.py|\$\{?PERF_HELPER\}?)\"?\s+inject\b", re.MULTILINE)
 _APP_ID = re.compile(r"<id>\s*([^<\s]+)\s*</id>")
 
 
@@ -230,7 +233,7 @@ def newman_findings(app_dir: Path) -> tuple[int, list[str]]:
         if not enabled:
             findings.append(f"{len(collections)} Postman collection(s), and {wf or 'the caller workflow'} does not set enable-newman: true, so no request is timed")
     for wf, text in texts.items():
-        if _DIRECT_NEWMAN.search(text):
+        if _DIRECT_NEWMAN.search(text) and not _INJECTS_BUDGET.search(text):
             findings.append(f"{wf.relative_to(app_dir)} runs `newman run` itself, outside the shared workflow, so its requests are not held to the budget")
     return len(collections), findings
 
