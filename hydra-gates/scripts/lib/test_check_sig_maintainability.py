@@ -355,7 +355,9 @@ class Ratchet(unittest.TestCase):
         rc, out = self.ratchet()
         self.assertEqual(rc, 1, out)
         self.assertIn("Fresh::wide: 5 or more parameters: 6", out)
-        self.assertNotIn("__construct", out)
+        self.assertIn("note (not blocking): lib/Service/Fresh.php:6 Fresh::__construct: constructor with 6 parameters", out)
+        self.assertNotIn("__construct: 5 or more parameters", out)
+        self.assertIn("FAIL: 1 finding(s)", out)
 
     def test_a_shared_use_list_is_not_a_new_clone(self):
         uses = "".join(f"use OCA\\Fx\\Model\\Thing{i}Mapper;\n" for i in range(12))

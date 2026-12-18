@@ -1930,7 +1930,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
 
     bounds, labels = ratchet_bounds(args)
     reader = UnitReader(lizard)
-    new_findings, inherited = [], []
+    new_findings, inherited, notes = [], [], []
     touched_units = 0
     added = {}
     for rel, (lang, old) in sorted(changed.items()):
@@ -1950,7 +1950,10 @@ def cmd_ratchet(args, lizard, jscpd_exe):
                 if u[key] <= bound:
                     continue
                 if key == "params" and is_constructor(lang, u["name"]):
-                    # A constructor's parameters are its injected dependencies; the report still counts them.
+                    # A constructor's parameters are its injected dependencies: a note, never blocking.
+                    # The report and the floor still count them.
+                    if touched:
+                        notes.append({"file": rel, "line": u["start"], "unit": u["name"], "value": u[key]})
                     continue
                 f = {"file": rel, "line": u["start"], "unit": u["name"], "metric": key,
                      "value": u[key], "rule": labels[key],
@@ -1988,6 +1991,9 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         was = f" (was {f['before']})" if f.get("before") is not None else ""
         extra = f", same as {f['other']}" if f.get("other") else ""
         print(f"  {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}{was}{extra}")
+    for f in notes:
+        print(f"  note (not blocking): {f['file']}:{f['line']} {f['unit']}: constructor with {f['value']} parameters "
+              f"(injected dependencies)")
     if inherited:
         print(f"  inherited, not counted: {len(inherited)} finding(s) on units this change did not touch "
               f"or did not make worse")
