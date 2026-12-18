@@ -38,7 +38,10 @@ WORKDIR /app
 COPY --from=frontend /app /app
 # The lock was resolved for the app's own platform; the composer image does not
 # carry Nextcloud's PHP extensions, so platform checks are left to Nextcloud.
-RUN composer install --no-dev --no-interaction --no-progress \
+# vendor-bin/ holds the dev toolchains (php-cs-fixer, psalm, phpunit, ...) that
+# bamarni/composer-bin-plugin installs on every `composer install`, --no-dev or
+# not: removing it first keeps them, and their downloads, out of the image.
+RUN rm -rf vendor-bin && composer install --no-dev --no-interaction --no-progress \
         --optimize-autoloader --classmap-authoritative --ignore-platform-reqs
 
 # ── Package: the same file set as the release tarball ──
@@ -54,7 +57,7 @@ RUN mkdir -p "/out/${APP_ID}" && rsync -a \
         --exclude='/Dockerfile' --exclude='/.dockerignore' \
         --exclude='/docker-compose*.yml' --exclude='/*-compose.yaml' \
         --exclude='/docs' --exclude='/docusaurus' --exclude='/website' \
-        --exclude='/node_modules' \
+        --exclude='/node_modules' --exclude='/vendor-bin' \
         --include='/src/' --include='/src/manifest.json' --exclude='/src/*' \
         --exclude='/tests' --exclude='/test-scenarios' --exclude='/openspec' \
         --exclude='/data' --exclude='/resources' --exclude='/phpcs-custom-sniffs' \
