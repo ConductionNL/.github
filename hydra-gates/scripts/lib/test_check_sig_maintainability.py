@@ -406,6 +406,35 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("duplicated fragment of 6+ lines", out)
 
+    def move_big_to_fresh(self, body):
+        """Take Legacy::big out of Legacy and put `body` in a new class Fresh (a class split)."""
+        self.edit(php_method("big", lines=70, tag="a"), "")
+        self.add_class([body])
+
+    def test_a_unit_moved_to_another_file_unchanged_is_not_new(self):
+        # shillinq#4026: a phpmd class split moved hundreds of methods into new
+        # helper classes, and every moved method counted as a new unit.
+        self.move_big_to_fresh(php_method("big", lines=70, tag="a"))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"Fresh::big: NLOC > 60: {nloc(70)}", out.split("inherited, not counted")[1])
+        self.assertIn("1 unit(s) compared with where they moved from", out)
+
+    def test_a_unit_moved_and_made_worse_is_new(self):
+        self.move_big_to_fresh(php_method("big", lines=70, tag="a").replace(
+            "$a5 = 5 + strlen('abig');", "$a5 = 5 + strlen('abig');\n        $grow = 1;"))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"lib/Service/Fresh.php:6 Fresh::big: NLOC > 60: {nloc(71)} (was {nloc(70)})", out)
+
+    def test_a_new_unit_does_not_borrow_a_departed_unit_of_another_name(self):
+        self.edit(php_method("big", lines=70, tag="a"), "")
+        self.add_class([php_method("other", lines=70, tag="a")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"Fresh::other: NLOC > 60: {nloc(70)}", out)
+        self.assertNotIn("(was", out)
+
     def test_a_change_with_no_measured_source_is_not_applicable(self):
         self.repo.write("README.md", "changed\n")
         self.repo.write("tests/Unit/FreshTest.php", php_class("FreshTest", [php_method("t", lines=80)]))

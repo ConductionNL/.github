@@ -25,6 +25,10 @@ ratchet   (the gate, on a delta base)
     bound or made an already-over unit worse. A changed unit that was already
     over the bound at the base and did not get worse is INHERITED, and so is
     every finding on a unit the diff did not touch. Only NEW findings count.
+    A unit MOVED to another file (a class split, an extracted helper) is
+    compared with the unit it came from, matched on an identical body or a
+    unique name among the units the change removed, just as a renamed file
+    is compared with its old path: a pure move adds nothing.
 
 report    (nightly, or a full-scope run with no base)
     The whole risk profile of one app, per language, against the 4-star limits:
@@ -1889,6 +1893,52 @@ def changed_paths(app, base):
     return paths
 
 
+def deleted_paths(app, base):
+    """Paths the change deleted (a rename is not a deletion)."""
+    rc, out = git(app, "diff", "--name-only", "-M", "--diff-filter=D", base, "HEAD")
+    return [p for p in out.splitlines() if p]
+
+
+def short_name(name):
+    """A unit's name without its class or namespace: what survives a move."""
+    return re.split(r"::|\.", name)[-1]
+
+
+def body_print(src_lines, unit):
+    """The unit's source with all whitespace removed and its own name's
+    qualifier dropped: equal for a unit moved unchanged between classes."""
+    body = "".join(src_lines[unit["start"] - 1:unit["end"]])
+    return re.sub(r"\s+", "", body)
+
+
+class DepartedUnits:
+    """Units the change took out of the base: units of deleted files, and units
+    of changed files that no longer exist under their name in that file. A head
+    unit with no namesake in its own file's base is looked up here, so a unit
+    MOVED to another file (a class split, an extracted helper) is compared with
+    what it was, as a rename already is. Matched first on an identical body, then
+    on a unique short name; each departed unit matches at most one head unit."""
+
+    def __init__(self):
+        self.by_print, self.by_name, self.used = {}, {}, set()
+
+    def add(self, unit, src_lines):
+        key = id(unit)
+        self.by_print.setdefault(body_print(src_lines, unit), []).append((key, unit))
+        self.by_name.setdefault(short_name(unit["name"]), []).append((key, unit))
+
+    def match(self, unit, src_lines):
+        for key, u in self.by_print.get(body_print(src_lines, unit), []):
+            if key not in self.used:
+                self.used.add(key)
+                return u
+        free = [(k, u) for k, u in self.by_name.get(short_name(unit["name"]), []) if k not in self.used]
+        if len(free) == 1:
+            self.used.add(free[0][0])
+            return free[0][1]
+        return None
+
+
 def cmd_ratchet(args, lizard, jscpd_exe):
     app = args.app
     rc, mb = git(app, "merge-base", args.base_ref, "HEAD")
@@ -1911,19 +1961,41 @@ def cmd_ratchet(args, lizard, jscpd_exe):
     new_findings, inherited = [], []
     touched_units = 0
     added = {}
+    heads, bases = {}, {}
+    departed = DepartedUnits()
     for rel, (lang, old) in sorted(changed.items()):
-        added[rel] = added_lines(app, mb, rel, old)
-        head_units = reader.units(rel, lang, read_text(os.path.join(app, rel)))
+        head_src = read_text(os.path.join(app, rel))
+        heads[rel] = (head_src.splitlines(keepends=True), reader.units(rel, lang, head_src))
         base_units = {}
         if old:
             rc, base_src = git(app, "show", f"{mb}:{old}")
             if rc == 0:
+                head_names = {u["name"] for u in heads[rel][1]}
+                lines = base_src.splitlines(keepends=True)
                 for u in reader.units(old, lang, base_src):
                     base_units.setdefault(u["name"], u)
+                    if u["name"] not in head_names:
+                        departed.add(u, lines)
+        bases[rel] = base_units
+    for gone in deleted_paths(app, mb):
+        lang = scope.language(gone)
+        rc, base_src = git(app, "show", f"{mb}:{gone}")
+        if lang and rc == 0:
+            lines = base_src.splitlines(keepends=True)
+            for u in reader.units(gone, lang, base_src):
+                departed.add(u, lines)
+    moved = 0
+    for rel, (lang, old) in sorted(changed.items()):
+        added[rel] = added_lines(app, mb, rel, old)
+        head_lines, head_units = heads[rel]
+        base_units = bases[rel]
         for u in head_units:
             touched = any(u["start"] <= n <= u["end"] for n in added[rel])
             touched_units += touched
             before = base_units.get(u["name"])
+            if before is None and touched:
+                before = departed.match(u, head_lines)
+                moved += before is not None
             for key, bound in bounds.items():
                 if u[key] <= bound:
                     continue
@@ -1969,6 +2041,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         for f in inherited[:10]:
             print(f"    {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}")
     tail = (f"lizard {LIZARD_VERSION}, jscpd {JSCPD_VERSION}; {len(inherited)} inherited"
+            + (f"; {moved} unit(s) compared with where they moved from" if moved else "")
             + (f"; {len(reader.skipped)} file(s) NOT measured" if reader.skipped else ""))
     if new_findings:
         print(f"{GATE}: FAIL: {len(new_findings)} finding(s) in {touched_units} changed unit(s) "
