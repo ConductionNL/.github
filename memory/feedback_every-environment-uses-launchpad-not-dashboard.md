@@ -10,7 +10,8 @@ metadata:
 Ruben, 18 Dec 2026: "all envornoments should use launchpad and not have dashbaor active", "the offce env should also have mail", "the iffice eu demo should also contain pipelinq", "our demo repository should contain a use cases folder where we hold the brands as markdowns with thier use cases (users passwords etc)".
 
 **Rule:**
-- `defaultapp` = launchpad and `occ app:disable dashboard` everywhere: cloud.conduction.nl (done 18 Dec through the provisioning API), every workspace-demo seed, smoke checks enforce it. thematiq `menu.pinned` names launchpad, never dashboard.
+- `defaultapp` = launchpad everywhere and thematiq `menu.pinned` names launchpad, never dashboard.
+- 🔴 **Do NOT disable the dashboard app yet.** Launchpad reads its widget cards from the dashboard APP's OCS API (`/ocs/v2.php/apps/dashboard/api/v2/widget-items`); disabling it on cloud on 18 Dec made that 404 and emptied the cards, so it was re-enabled the same morning. Disabling becomes safe only after lane launchpad-widgets-without-dashboard-1218 moves Launchpad onto core's `OCP\Dashboard\IManager`. Until then smoke checks assert defaultapp and pins, not a disabled app.
 - Demos carry Mail and Pipelinq (Office EU included).
 - ConductionNL/workspace-demo is PUBLIC: `use-cases/<setup>.md` lists accounts with LOCAL DEMO passwords only (the ones seeds set and compdiff already publishes); never a hosted environment's admin or user credential.
 
