@@ -15,11 +15,20 @@ TWO MODES
 ratchet   (the gate, on a delta base)
     For every unit the diff ADDS or CHANGES (a unit whose line range holds an
     added line), a finding when
-        NLOC > 15, McCabe > 5, or 3 or more parameters (constructors included)
+        NLOC > 15, McCabe > 5, or 3 or more parameters
     (the five-star unit bounds; --max-nloc/--max-ccn/--max-params or
     HYDRA_GATE_SIG_MAX_NLOC/_CCN/_PARAMS change them)
     and for every duplicated fragment of 6 or more lines the diff INTRODUCES
     (one occurrence of the clone has at least 6 added lines).
+
+    Two exceptions, both in the ratchet only (the report and the floors still
+    count everything):
+      * A constructor's parameter count is a NOTE, not a finding: in a
+        Nextcloud app `__construct` is dependency injection, and a controller
+        alone needs appName and request. Its size and complexity still count.
+      * A file's header (every line above its first class, interface, trait
+        or enum line: licence docblock, declare, namespace, the use list) is
+        not part of a clone. Only clone lines below it count toward the 6.
 
     A finding is NEW when the unit is new, or when the change pushed it over a
     bound or made an already-over unit worse. A changed unit that was already
@@ -153,7 +162,8 @@ LANG_OF_EXT = {
 
 # Ratchet bounds: a changed unit is a finding ABOVE these.
 # The five-star unit bounds every new or changed unit is held to (Ruben, 14 Dec 2026): at most 15 code
-# lines, McCabe at most 5, at most 2 parameters (constructors included). A value is a finding ABOVE its
+# lines, McCabe at most 5, at most 2 parameters (a constructor's parameters are a note, see is_constructor).
+# A value is a finding ABOVE its
 # bound. Override per run with --max-nloc / --max-ccn / --max-params or HYDRA_GATE_SIG_MAX_NLOC /
 # HYDRA_GATE_SIG_MAX_CCN / HYDRA_GATE_SIG_MAX_PARAMS (the flag wins).
 RATCHET = {"nloc": 15, "ccn": 5, "params": 2}
@@ -172,6 +182,24 @@ def ratchet_bounds(args=None):
               "params": f"{bounds['params'] + 1} or more parameters"}
     return bounds, labels
 DUP_MIN_LINES = 6
+
+# The line that ends a file's header for clone detection: the first class, interface, trait or enum
+# declaration. Everything above it (licence docblock, declare, namespace, use list) is not a clone.
+HEADER_END = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:(?:abstract|final|readonly)\s+)*"
+                        r"(?:class|interface|trait|enum)\s+[A-Za-z_]")
+
+
+def header_lines(text):
+    """Line numbers above the first class/interface/trait/enum line; empty when the file has none."""
+    for number, line in enumerate(text.splitlines(), 1):
+        if HEADER_END.match(line):
+            return set(range(1, number))
+    return set()
+
+
+def is_constructor(name):
+    """Whether a unit is a PHP constructor (`Class::__construct`)."""
+    return re.split(r"::|\.", name)[-1] == "__construct"
 VUE_PIECES_ASSUMPTION = ("Vue duplication treats template, script and style as separate pieces, so no 6-line "
                          "window crosses a block boundary. This is our assumption until a real Sigrid scan confirms it.")
 
@@ -1908,7 +1936,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
 
     bounds, labels = ratchet_bounds(args)
     reader = UnitReader(lizard)
-    new_findings, inherited = [], []
+    new_findings, inherited, notes = [], [], []
     touched_units = 0
     added = {}
     for rel, (lang, old) in sorted(changed.items()):
@@ -1933,7 +1961,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
                 if not touched:
                     inherited.append(f)
                 elif before is None or before[key] <= bound or u[key] > before[key]:
-                    new_findings.append(f)
+                    (notes if key == "params" and is_constructor(u["name"]) else new_findings).append(f)
                 else:
                     inherited.append(f)
 
@@ -1943,11 +1971,16 @@ def cmd_ratchet(args, lizard, jscpd_exe):
     if not any(len(lines) >= DUP_MIN_LINES for lines in added.values()):
         corpus = []  # no file gained 6 lines, so no new clone is possible
     dup_new = 0
+    headers = {}
     for c in run_jscpd(app, jscpd_exe, corpus):
         hits = []
         for occ in (c["a"], c["b"]):
             f, s, e = occ
-            if f in added and len(added[f] & c["code"][occ]) >= DUP_MIN_LINES:
+            if f not in added:
+                continue
+            if f not in headers:
+                headers[f] = header_lines(read_text(os.path.join(app, f)))
+            if len(added[f] & (c["code"][occ] - headers[f])) >= DUP_MIN_LINES:
                 hits.append(occ)
         if hits:
             f, s, e = hits[0]
@@ -1963,12 +1996,18 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         was = f" (was {f['before']})" if f.get("before") is not None else ""
         extra = f", same as {f['other']}" if f.get("other") else ""
         print(f"  {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}{was}{extra}")
+    if notes:
+        print(f"  note, not counted: {len(notes)} constructor(s) with {bounds['params'] + 1} or more "
+              f"parameters (dependency injection)")
+        for f in notes:
+            print(f"    {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}")
     if inherited:
         print(f"  inherited, not counted: {len(inherited)} finding(s) on units this change did not touch "
               f"or did not make worse")
         for f in inherited[:10]:
             print(f"    {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}")
     tail = (f"lizard {LIZARD_VERSION}, jscpd {JSCPD_VERSION}; {len(inherited)} inherited"
+            + (f"; {len(notes)} constructor note(s)" if notes else "")
             + (f"; {len(reader.skipped)} file(s) NOT measured" if reader.skipped else ""))
     if new_findings:
         print(f"{GATE}: FAIL: {len(new_findings)} finding(s) in {touched_units} changed unit(s) "

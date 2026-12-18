@@ -479,6 +479,89 @@ class RatchetFiveStarBounds(unittest.TestCase):
         self.assertIn("Fresh::wide: 3 or more parameters: 3", out)
 
 
+def php_headed_class(name, methods, uses=8):
+    """A PHP class under a realistic header: licence docblock, declare, namespace and a use list."""
+    use_list = "".join(f"use OCA\\Fx\\Db\\Mapper{i}Repository;\n" for i in range(uses))
+    return ("<?php\n\n/**\n * Fixture.\n *\n * @license EUPL-1.2\n */\n\ndeclare(strict_types=1);\n\n"
+            "namespace OCA\\Fx\\Service;\n\n" + use_list + "\n/**\n * The class.\n */\n"
+            f"class {name}\n{{\n" + "".join(methods) + "}\n")
+
+
+class RatchetScope(unittest.TestCase):
+    """What the ratchet does not count: a file header as a clone, a constructor's parameters as a finding."""
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {})
+        env.start()
+        self.addCleanup(env.stop)
+        for key in sig.RATCHET_ENV.values():
+            os.environ.pop(key, None)
+        self.repo = Repo()
+        self.repo.write("lib/Service/Legacy.php", php_headed_class("Legacy", [php_method("old", lines=2, tag="a")]))
+        self.repo.write("README.md", "fixture\n")
+        self.repo.commit("base")
+        self.repo.git("branch", "-M", "base")
+        self.repo.git("checkout", "-q", "-b", "change")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def ratchet(self):
+        self.repo.commit("change")
+        return run("ratchet", self.repo.dir, "--base-ref", "base")
+
+    def test_header_lines_end_at_the_first_class_interface_trait_or_enum(self):
+        self.assertEqual(sig.header_lines("<?php\nnamespace A;\nuse B;\nfinal class C\n{\n}\n"), {1, 2, 3})
+        self.assertEqual(sig.header_lines("<?php\nnamespace A;\nenum Kind: string\n{\n}\n"), {1, 2})
+        self.assertEqual(sig.header_lines("import a from 'a'\nexport default class B {}\n"), {1})
+        self.assertEqual(sig.header_lines("import a from 'a'\nexport default {}\n"), set())
+
+    def test_a_file_whose_only_clone_is_its_header_passes(self):
+        self.repo.write("lib/Service/Fresh.php", php_headed_class("Fresh", [php_method("run", lines=2, tag="f")]))
+        rc, out = self.ratchet()
+        clones = sig.run_jscpd(self.repo.dir, JSCPD, ["lib/Service/Fresh.php", "lib/Service/Legacy.php"])
+        self.assertTrue(clones, "the fixture must give jscpd a header clone to ignore")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("duplicated fragment", out)
+
+    def test_a_real_clone_in_a_method_body_still_fails(self):
+        self.repo.write("lib/Service/Legacy.php", php_headed_class("Legacy", [
+            php_method("old", lines=2, tag="a"),
+            php_method("copyOne", lines=1, tag="c").replace("        return 0;", DUP_BLOCK + "        return 0;")]))
+        self.repo.commit("legacy clone source")
+        self.repo.git("branch", "-f", "base")
+        self.repo.write("lib/Service/Fresh.php", php_headed_class("Fresh", [
+            php_method("copyTwo", lines=1, tag="d").replace("        return 0;", DUP_BLOCK + "        return 0;")]))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("duplicated fragment of 6+ lines", out)
+        self.assertIn("same as lib/Service/Legacy.php:", out)
+
+    def test_a_three_parameter_constructor_is_a_note(self):
+        self.repo.write("lib/Service/Fresh.php", php_headed_class("Fresh", [
+            php_method("__construct", lines=2, params=3, tag="k")]))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("note, not counted: 1 constructor(s) with 3 or more parameters", out)
+        self.assertIn("Fresh::__construct: 3 or more parameters: 3", out)
+        self.assertIn("1 constructor note(s)", out)
+
+    def test_a_three_parameter_method_still_fails(self):
+        self.repo.write("lib/Service/Fresh.php", php_headed_class("Fresh", [
+            php_method("__construct", lines=2, params=3, tag="k"), php_method("wide", lines=2, params=3, tag="w")]))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL: 1 finding(s)", out)
+        self.assertIn("Fresh::wide: 3 or more parameters: 3", out)
+
+    def test_a_long_constructor_still_fails_on_size(self):
+        self.repo.write("lib/Service/Fresh.php", php_headed_class("Fresh", [
+            php_method("__construct", lines=14, params=3, tag="k")]))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::__construct: NLOC > 15", out)
+
+
 class Report(unittest.TestCase):
     def setUp(self):
         self.repo = Repo()
