@@ -349,6 +349,28 @@ class Ratchet(unittest.TestCase):
         clones = sig.run_jscpd(self.repo.dir, JSCPD, ["lib/Service/First.php", "lib/Service/Second.php"])
         self.assertEqual(clones, [])
 
+    def test_a_wide_constructor_is_not_a_parameter_finding(self):
+        ctor = php_method("__construct", params=6, tag="k").replace("): int", ")")
+        self.add_class([ctor, php_method("wide", params=6, tag="w")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::wide: 5 or more parameters: 6", out)
+        self.assertNotIn("__construct", out)
+
+    def test_a_shared_use_list_is_not_a_new_clone(self):
+        uses = "".join(f"use OCA\\Fx\\Model\\Thing{i}Mapper;\n" for i in range(12))
+        def with_uses(name, tag):
+            return php_class(name, [php_method("one", lines=2, tag=tag)]).replace(
+                "namespace OCA\\Fx\\Service;\n", "namespace OCA\\Fx\\Service;\n\n" + uses)
+        self.repo.git("checkout", "-q", "base")
+        self.repo.write("lib/Service/First.php", with_uses("First", "o"))
+        self.repo.commit("base with a use list")
+        self.repo.git("checkout", "-q", "-B", "change", "base")
+        self.repo.write("lib/Service/Second.php", with_uses("Second", "t"))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("duplicated fragment", out)
+
     def test_edit_inside_an_existing_clone_is_not_new(self):
         self.repo.git("checkout", "-q", "base")
         self.repo.write("lib/Service/Twin.php", php_class("Twin", [
