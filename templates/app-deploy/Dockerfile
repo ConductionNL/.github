@@ -14,8 +14,9 @@
 # SPDX-FileCopyrightText: 2026 Conduction B.V. <info@conduction.nl>
 # SPDX-License-Identifier: EUPL-1.2
 
-# Nextcloud 33 is the newest major whose image still ships PHP 8.3. The 34 and
-# 35 images ship PHP 8.5, which some apps in the fleet do not support yet.
+# Nextcloud 33 is the newest major whose image ships PHP 8.4 (33.0.10 carries
+# 8.4.27), the version the fleet requires. The 34 and 35 images ship PHP 8.5,
+# which some apps in the fleet do not support yet.
 ARG NEXTCLOUD_IMAGE=nextcloud:33.0.10-apache
 ARG APP_ID=__APP_ID__
 

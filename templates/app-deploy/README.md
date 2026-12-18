@@ -31,7 +31,7 @@ helm dependency build charts/<app> && helm lint charts/<app> && helm template t 
 
 ## Choices
 
-- **Nextcloud 33.** The newest image that still ships PHP 8.3; the 34 and 35 images ship PHP 8.5, which not every app supports yet. Every fleet app supports 32 to 34 or later.
+- **Nextcloud 33.** The newest image that ships PHP 8.4 (33.0.10 carries 8.4.27), the version the fleet requires; the 34 and 35 images ship PHP 8.5, which not every app supports yet. Every fleet app supports 32 to 34 or later.
 - **OpenRegister version.** The newest stable release at build time, never a prerelease, checked against its published SHA-256. Pass `--build-arg OPENREGISTER_VERSION=<version>` to pin it; the baked version and hash are written to `custom_apps/openregister/.image-release`.
 - **Root.** Apache starts as root to bind port 80 and serves every request as `www-data`; the entrypoint and the hook run `occ` as `www-data`.
 - **Image visibility.** A new GHCR package is private until an organisation owner makes it public.
