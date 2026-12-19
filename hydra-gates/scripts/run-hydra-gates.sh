@@ -1948,7 +1948,34 @@ _lib_dirs_named() {
     elif [ -d lib ]; then
         find lib -type d \( -path '*/vendor' -o -path '*/node_modules' \) -prune -o -type d -print 2>/dev/null \
             | awk -F/ -v re="^(${_alt})$" '$NF ~ re'
-    fi | sort -u
+    fi | _drop_nested_app_dirs | sort -u
+}
+
+# _drop_nested_app_dirs — filter stdin's lib/ directories, dropping every one
+# that sits inside a NESTED APP ROOT: a directory under lib/ with its own
+# appinfo/info.xml. Such a tree is an app the app ships as data (buildiq's
+# lib/Resources/template, the scaffold ExportService copies into a generated
+# app), with its own appinfo/routes.php and its own namespace. Its controllers
+# are routed by THAT routes.php, never by this app's, so judging them against
+# this app's routes reported every scaffold endpoint as unrouted (gate-14 on
+# buildiq main, 5 'missing-route' findings, 17 Dec 2026). PHPStan, Psalm and
+# PHPMD already exclude the same tree in that app. The nested root itself must
+# carry appinfo/info.xml: a plain lib/Foo/appinfo/ directory is not enough.
+_drop_nested_app_dirs() {
+    local _d _p _rest _skip
+    while IFS= read -r _d; do
+        [ -n "${_d}" ] || continue
+        _skip=0
+        _p="lib"
+        _rest="${_d#lib/}"
+        [ "${_rest}" = "${_d}" ] && { printf '%s\n' "${_d}"; continue; }
+        while [ -n "${_rest}" ]; do
+            _p="${_p}/${_rest%%/*}"
+            case "${_rest}" in */*) _rest="${_rest#*/}" ;; *) _rest="" ;; esac
+            if [ -f "${_p}/appinfo/info.xml" ]; then _skip=1; break; fi
+        done
+        [ "${_skip}" -eq 0 ] && printf '%s\n' "${_d}"
+    done
 }
 
 # _enum_role <tracked|scoped> <basename-regex> <Name>... — `_enum_tracked` or
@@ -11875,15 +11902,21 @@ if [ -f src/manifest.json ]; then
                 _skip 107 "app-chrome" wiring "check_app_chrome.js exited ${_ac_rc} without printing its \`findings=\` count — it did NOT finish, so the app's navigation chrome was left uninspected and ADR-114 is UNVERIFIED by this run. This is a broken checker, NOT a finding about the manifest. See ${_ac_log}."
                 ;;
             *)
+                # A manifest with no pages is NOT APPLICABLE through _skip, so
+                # the gate prints ONE verdict. It used to echo the words and then
+                # fall through to _pass, two verdict lines for one gate.
+                _ac_na=0
                 if grep -q 'NOT APPLICABLE' "${_ac_log}" 2>/dev/null; then
-                    echo "[gate-107] app-chrome: NOT APPLICABLE — the effective manifest declares no pages (ADR-040 Tier-0, ADR-114 Decision 7). Nothing was inspected; this is not evidence the app's navigation is right."
+                    _ac_na=1
                 fi
                 # THE COUNT IS PRINTED ON EVERY RUN, PASSING OR FAILING
                 # (ADR-114 D8). A gate that is silent when it passes cannot be
                 # shown to have run.
                 grep -E 'app-chrome: [0-9]+ of [0-9]+ declared chrome items' "${_ac_log}" 2>/dev/null | tail -1 | sed 's/^/[gate-107] /'
                 [ "${_ac_warns:-0}" -gt 0 ] && echo "[gate-107] app-chrome: ${_ac_warns} WARN finding(s) (non-blocking) — Store and Reports are on the ADR-114 D8 ratchet and promote to blocking once their rollouts land. See ${_ac_log}."
-                if [ "${_ac_rc}" -eq 0 ]; then
+                if [ "${_ac_na}" -eq 1 ] && [ "${_ac_rc}" -eq 0 ]; then
+                    _skip 107 "app-chrome" na "the effective manifest declares no pages (ADR-040 Tier-0, ADR-114 Decision 7). Nothing was inspected; this is not evidence the app's navigation is right."
+                elif [ "${_ac_rc}" -eq 0 ]; then
                     _pass 107 "app-chrome"
                 else
                     _fail 107 "app-chrome" "${_ac_reported} blocking finding(s) against ADR-114 (Documentation, Features & roadmap and Flows in every app, in their declared sections, and no hand-rolled Admin settings link) — see ${_ac_log}"
@@ -14361,6 +14394,101 @@ else
             _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited ${_ds_rc} without a verdict, so nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
             ;;
     esac
+fi
+
+# ---------------------------------------------------------------------------
+# GATE 117 — l10n-source-coverage  (WARNING ONLY, launch 2026-09-19)
+#
+# A user-visible string with no key in l10n/en.json renders its source text to
+# every reader, in every locale, and nothing downstream notices.
+#
+# WHY THIS IS A GATE AND NOT TWENTY-ONE SCRIPTS. Twenty-one apps vendored a
+# `check-l10n.js`, and by 2026-09-19 those copies had drifted into THIRTEEN
+# distinct versions across fifteen repositories (three repos ship none at all,
+# and three carry two copies each at different paths). Drift was not the worst
+# of it. EVERY ONE of the thirteen computed `missing` the same way:
+#
+#     const missing = [...usedKeys].filter((k) => !keys.has(k))
+#
+# with `usedKeys` built by walking src/ for t() calls. PHP and schema JSON
+# appeared in the better copies only as things that SUPPRESS an "unused"
+# warning. So no app in the fleet could see a server-side or schema string
+# that had reached no catalogue at all: a `->t('…')` could clear a warning and
+# could never raise one.
+#
+# MEASURED on opencatalogi at development@4af8e55a: 49 strings passed to a PHP
+# translate call and 319 register/schema strings have no key in en.json — 368
+# findings on a repo whose own vendored check reports zero, because the src/
+# leg really is clean.
+# The src/ leg agreeing with the incumbent is the control: the new findings
+# come from the new sources, not from a different reading of the old one.
+#
+# WARNING FIRST, per the fleet rule that a new gate never lands blocking. All
+# 21 core repos set `enable-hydra-gates: true` and resolve this file at @main,
+# so a blocking merge reddens them the same minute. openregister alone carries
+# 1,273 findings. The runner passes `--warn-only`, so the checker's exit code
+# is 0 whatever it finds, and this block calls `_warn`, never `_fail`.
+#
+# PROMOTION TO BLOCKING is two deliberate edits here: drop `--warn-only` from
+# the invocation and swap `_warn` for `_fail`. Owner: the l10n debt sweep.
+#
+# SCOPE follows the run (ADR-020 as superseded: full by default, diff opt-in).
+# A full run reads the whole tree. Under --scope-to-diff the checker gets the
+# changed-file list: MISSING counts only strings a changed file produces (a
+# changed l10n/en.json or nl.json widens that to the whole tree, because a
+# removed key orphans strings anywhere), and UNUSED is judged only when
+# l10n/en.json itself changed. A diff that touches no source and no catalogue
+# is an empty scope, never a PASS.
+#
+# NOTE ON PLACEMENT: top level, outside any `_FAILED` guard — a gate that only
+# runs once everything else passed is green-but-dead.
+# ---------------------------------------------------------------------------
+_lsc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-l10n-source-coverage.log
+: > "${_lsc_log}"
+if [ -f appinfo/info.xml ] && [ -f l10n/en.json ]; then
+    set +e
+    _lsc_scope_args=()
+    if [ "${SCOPE_TO_DIFF}" = "1" ]; then
+        _lsc_changed=${HYDRA_GATE_LOG_DIR}/hydra-gate-l10n-source-coverage.changed
+        printf '%s\n' "${CHANGED_FILES}" > "${_lsc_changed}"
+        _lsc_scope_args=("--changed-files=${_lsc_changed}")
+    fi
+    node "${SCRIPT_DIR}/check-l10n.js" . --warn-only ${_lsc_scope_args[@]+"${_lsc_scope_args[@]}"} > "${_lsc_log}" 2>&1
+    _lsc_rc=$?
+    # `set +e`, not `set -e`: errexit off is the state this script actually
+    # runs in. See the note at the top of this file.
+    set +e
+
+    # An empty scope must not print the same word as a clean full-tree read.
+    _lsc_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) source string.*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+    case "${_lsc_checked}" in ''|*[!0-9]*) _lsc_checked=0 ;; esac
+
+    if [ "${_lsc_rc}" -eq 4 ] || { [ "${_lsc_rc}" -eq 0 ] && [ "${_lsc_checked}" -eq 0 ]; }; then
+        _skip_empty_scope 117 "l10n-source-coverage" "user-visible string checkable against an English catalogue (a src/ t() call, a PHP ->t(), a manifest field or a lib/Settings schema title, plus l10n/en.json)"
+    elif ! _helper_finished "${_lsc_log}" '^checked [0-9]+ source string'; then
+        # A CRASH IS NOT A FINDING. The checker prints findings as it goes, so
+        # a run that died halfway looks exactly like one that finished with
+        # findings unless the terminal marker is required.
+        _lsc_why=$(head -3 "${_lsc_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 117 "l10n-source-coverage" wiring "check-l10n.js exited ${_lsc_rc} without printing its terminal 'checked N source string(s)' summary, so translation coverage is UNVERIFIED by this run. Checker output: ${_lsc_why:-<empty>}. See ${_lsc_log}."
+    else
+        _lsc_en=$(sed -n 's/^missing from en.json: \([0-9]\{1,\}\).*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+        case "${_lsc_en}" in ''|*[!0-9]*) _lsc_en=0 ;; esac
+        _lsc_nl=$(sed -n 's/^missing from nl.json: \([0-9]\{1,\}\).*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+        case "${_lsc_nl}" in ''|*[!0-9]*) _lsc_nl=0 ;; esac
+        _lsc_unused=$(sed -n 's/^unused in en.json: \([0-9]\{1,\}\).*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+        case "${_lsc_unused}" in ''|*[!0-9]*) _lsc_unused=0 ;; esac
+
+        if [ "${_lsc_en}" -eq 0 ] && [ "${_lsc_nl}" -eq 0 ] && [ "${_lsc_unused}" -eq 0 ]; then
+            _pass 117 "l10n-source-coverage"
+        else
+            _warn 117 "l10n-source-coverage" "${_lsc_en} user-visible string(s) have no key in l10n/en.json, ${_lsc_nl} none in l10n/nl.json, and ${_lsc_unused} catalogue key(s) no source produces. Each finding names the source that produced it: SRC, PHP, MANIFEST or SCHEMA. The PHP and SCHEMA lines are what the vendored per-app copies could never report. Report-only at launch (2026-09-19) because 14 of 21 repos carry inherited findings; promotion to blocking is a deliberate edit to this block. See ${_lsc_log}"
+        fi
+    fi
+elif [ -f appinfo/info.xml ]; then
+    _skip 117 "l10n-source-coverage" na "this app ships no l10n/en.json, so there is no English catalogue to check any string against."
+else
+    _skip 117 "l10n-source-coverage" na "no appinfo/info.xml, so this is not a Nextcloud app and declares no app id for t() calls to be keyed on."
 fi
 
 # ---------------------------------------------------------------------------

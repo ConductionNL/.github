@@ -92,7 +92,8 @@ def heredoc(workflow: Path, opener: str, closer: str, step_id: str | None = None
     data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
     steps = [
         step
-        for job in (data.get("jobs") or {}).values()
+        # A YAML-aliased steps list (phpunit-canary) is the same object; count it once.
+        for job in {id(j.get("steps")): j for j in (data.get("jobs") or {}).values()}.values()
         for step in (job.get("steps") or [])
         if (step_id is not None and step.get("id") == step_id) or (name is not None and step.get("name") == name)
     ]

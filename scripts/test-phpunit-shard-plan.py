@@ -89,7 +89,10 @@ NOT_SELECTED = [
 
 def extract(workflow: Path) -> str:
     doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    steps = [s for job in doc["jobs"].values() for s in (job.get("steps") or []) if s.get("id") == STEP_ID]
+    # A job whose steps are a YAML alias of another's (phpunit-canary) shares the
+    # same list object; count each list once.
+    jobs = {id(job.get("steps")): job for job in doc["jobs"].values()}.values()
+    steps = [s for job in jobs for s in (job.get("steps") or []) if s.get("id") == STEP_ID]
     if len(steps) != 1:
         raise SystemExit(f"FATAL: expected exactly one step with id {STEP_ID!r}, found {len(steps)}.")
     run = steps[0]["run"]

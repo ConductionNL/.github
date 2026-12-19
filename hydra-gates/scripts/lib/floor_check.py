@@ -58,6 +58,17 @@ raise <clone>                    write a new floor (or --floor FILE) only when
                                  is higher; with no floor file, write the first.
 measure <clone>                  print the clone's floor values, write nothing.
 
+SINGLE COMPONENTS
+-----------------
+A language whose modules all fall into one component (a sigrid.yaml with
+`component_base_dirs: [""]` puts every PHP file in lib/) has trivial
+component independence and entanglement. Until 17 Nov 2026 the estimator rated
+both 5.50 there; since then it leaves them unrated, and they drop out of the
+overall rating. A floor that records either property was written under the
+first counting and is measured with `--single-component trivial`, the base too,
+so it is compared under the counting it was recorded with and does not fail on
+"none". A floor that records neither is measured as today.
+
 A tree argument is a directory (measured) or a JSON file: a gate 122 report
 or a floor file, read as is. The JSON form is what tests and callers that
 already measured pass.
@@ -94,6 +105,12 @@ COUNTING = "plain"
 PROPERTIES = ("volume", "duplication", "unit_size", "unit_complexity", "unit_interfacing",
               "module_coupling", "component_independence", "component_entanglement")
 EPS = 1e-9
+# Component properties: before 17 Nov 2026 (ConductionNL/.github 079b2ee) the
+# estimator rated a language whose modules all sit in one component as fully
+# independent and not entangled (5.50 each); since then it leaves them unrated.
+# A floor that records a value for either was written under the first counting,
+# so it is measured with --single-component trivial (see single_component_mode).
+COMPONENT_PROPERTIES = ("component_independence", "component_entanglement")
 
 OK, DROP, USAGE, NOTHING, NOT_APPLICABLE, TOOLING = 0, 1, 2, 3, 4, 5
 
@@ -168,7 +185,15 @@ def clean_commit(clone):
     return head if rc == 0 and not dirty else None
 
 
-def measure_dir(clone):
+def single_component_mode(floor):
+    """The estimator's --single-component counting for a floor: "trivial" when
+    the floor records a component property (it predates unrated single
+    components), else "unrated"."""
+    props = (floor or {}).get("properties") or {}
+    return "trivial" if any(props.get(k) is not None for k in COMPONENT_PROPERTIES) else "unrated"
+
+
+def measure_dir(clone, single="unrated"):
     est = estimator_path()
     if not os.path.isfile(est):
         raise FloorError(f"estimator not found at {est}", TOOLING)
@@ -176,7 +201,7 @@ def measure_dir(clone):
     commit = clean_commit(clone)
     cached = None
     if commit:
-        key = hashlib.sha256(f"{commit}\n{version}".encode()).hexdigest()[:24]
+        key = hashlib.sha256(f"{commit}\n{version}\nsingle-component {single}".encode()).hexdigest()[:24]
         cached = os.path.join(cache_dir(), f"{key}.json")
         if os.path.isfile(cached):
             try:
@@ -187,7 +212,8 @@ def measure_dir(clone):
     with tempfile.TemporaryDirectory(prefix="floor-") as tmp:
         out = os.path.join(tmp, "report.json")
         p = subprocess.run([sys.executable, est, "report", clone, "--profile", PROFILE,
-                            "--components-from-scope", "--counting", COUNTING, "--json", out],
+                            "--components-from-scope", "--counting", COUNTING,
+                            "--single-component", single, "--json", out],
                            capture_output=True, text=True, errors="replace")
         tail = (p.stdout + p.stderr).strip().splitlines()[-3:]
         if p.returncode == 4:
@@ -200,6 +226,7 @@ def measure_dir(clone):
             values = values_from_report(json.load(fh))
     values["commit"] = commit or git(clone, "rev-parse", "HEAD")[1]
     values["tool_version"] = version
+    values["single_component"] = single
     if cached:
         os.makedirs(os.path.dirname(cached), exist_ok=True)
         with open(cached, "w") as fh:
@@ -207,9 +234,9 @@ def measure_dir(clone):
     return values
 
 
-def measure(tree):
+def measure(tree, single="unrated"):
     if os.path.isdir(tree):
-        return measure_dir(os.path.abspath(tree))
+        return measure_dir(os.path.abspath(tree), single)
     if os.path.isfile(tree):
         return read_json_tree(tree)
     raise FloorError(f"{tree} is neither a directory nor a JSON file")
@@ -360,12 +387,13 @@ def cmd_compare(args):
                 raise FloorError("compare takes <base> <head>, or <head> --base-ref REF")
             base_tree, head_tree = args.trees
             label = "base"
-        base = measure(base_tree)
-        head = measure(head_tree)
+        floor = committed_floor_for(args, base_tree, head_tree)
+        single = single_component_mode(floor)
+        base = measure(base_tree, single)
+        head = measure(head_tree, single)
         problems = []
         if os.path.isdir(base_tree) and os.path.isdir(head_tree):
             problems = committed_floor_lowered(base_tree, head_tree)
-        floor = committed_floor_for(args, base_tree, head_tree)
     found = drops(base, head, args.tolerance)
     breaches = floor_breaches(floor, base, head, args.tolerance) if floor is not None else []
     for k, f, h, b in breaches:
@@ -406,7 +434,7 @@ def cmd_against(args):
     if floor is None:
         print(f"{TAG} NOT APPLICABLE: no {FLOOR_FILE} at {path}")
         return NOT_APPLICABLE
-    head = measure(args.trees[0])
+    head = measure(args.trees[0], single_component_mode(floor))
     found = drops(floor, head, args.tolerance)
     emit(args, {"mode": "against-floor", "floor": floor, "head": head, "drops": found})
     print(table(floor, head, "floor", "measured"))
@@ -422,7 +450,7 @@ def cmd_raise(args):
     clone = args.trees[0]
     path = floor_path(args, clone)
     old = read_floor(path)
-    new = measure(clone)
+    new = measure(clone, single_component_mode(old))
     emit(args, {"mode": "raise", "floor": old, "head": new})
     if old is None:
         write_floor(path, new, args.tolerance)
@@ -442,7 +470,10 @@ def cmd_raise(args):
 
 
 def cmd_measure(args):
-    values = measure(args.trees[0])
+    tree = args.trees[0]
+    floor = read_floor(args.floor) if args.floor else (
+        read_floor(os.path.join(tree, FLOOR_FILE)) if os.path.isdir(tree) else None)
+    values = measure(tree, single_component_mode(floor))
     emit(args, {"mode": "measure", "head": values})
     print(json.dumps(floor_document(values, args.tolerance), indent=2))
     print(f"{TAG} measured: overall {fmt(values.get('overall'))}")

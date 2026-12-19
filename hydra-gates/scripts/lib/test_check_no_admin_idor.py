@@ -4137,6 +4137,90 @@ class C extends Controller {
         self.assertEqual([], _scan(src))
 
 
+class TraitGuardHelperTest(unittest.TestCase):
+    """Pattern 1 follows a guard helper into a trait of the app's own lib/."""
+
+    _TRAIT = """\
+<?php
+namespace OCA\\Demo\\Controller\\Support;
+trait AnswersNotYours {
+    private function notYours(): JSONResponse {
+        return new JSONResponse(['error' => 'no'], Http::STATUS_FORBIDDEN);
+    }
+    private function plainHelper(): array {
+        return ['a' => 1];
+    }
+}
+"""
+
+    def _controller(self, call: str) -> str:
+        return f"""\
+<?php
+namespace OCA\\Demo\\Controller;
+class TestController extends Controller {{
+    use AnswersNotYours;
+    /**
+     * @NoAdminRequired
+     */
+    public function act(string $id): JSONResponse {{
+        $this->store->write($id);
+        return {call};
+    }}
+    /**
+     * @NoAdminRequired
+     */
+    public function guarded(string $id): JSONResponse {{
+        $user = $this->userSession->getUser();
+        if ($user === null || $this->guard->allows($id, $user) === false) {{
+            return $this->notYours();
+        }}
+        $this->store->write($id);
+        return new JSONResponse([]);
+    }}
+}}
+"""
+
+    def _scan_with_trait(self, controller: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as root:
+            ctl_dir = Path(root) / "lib" / "Controller"
+            sup_dir = ctl_dir / "Support"
+            sup_dir.mkdir(parents=True)
+            (sup_dir / "AnswersNotYours.php").write_text(self._TRAIT, encoding="utf-8")
+            ctl = ctl_dir / "TestController.php"
+            ctl.write_text(controller, encoding="utf-8")
+            for cache in (cni._CLASS_INDEX_CACHE, cni._TYPE_RESOLVE_CACHE):
+                cache.clear()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                cni.scan_file(str(ctl))
+            for cache in (cni._CLASS_INDEX_CACHE, cni._TYPE_RESOLVE_CACHE):
+                cache.clear()
+        return [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+
+    def test_a_guard_helper_from_a_trait_clears_the_method_that_calls_it(self) -> None:
+        out = self._scan_with_trait(self._controller("new JSONResponse([])"))
+        self.assertFalse([ln for ln in out if "method=guarded" in ln], out)
+
+    def test_a_trait_method_that_never_guards_does_not_clear(self) -> None:
+        out = self._scan_with_trait(self._controller("new JSONResponse($this->plainHelper())"))
+        self.assertTrue([ln for ln in out if "method=act" in ln], out)
+
+    def test_a_trait_that_cannot_be_found_clears_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            ctl_dir = Path(root) / "lib" / "Controller"
+            ctl_dir.mkdir(parents=True)
+            ctl = ctl_dir / "TestController.php"
+            ctl.write_text(self._controller("new JSONResponse([])"), encoding="utf-8")
+            cni._CLASS_INDEX_CACHE.clear()
+            cni._TYPE_RESOLVE_CACHE.clear()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                cni.scan_file(str(ctl))
+            cni._CLASS_INDEX_CACHE.clear()
+            cni._TYPE_RESOLVE_CACHE.clear()
+        self.assertTrue([ln for ln in buf.getvalue().splitlines() if "method=guarded" in ln])
+
+
 # Keep this block LAST in the file. `tests/run-helper-suites.sh` invokes this
 # suite as `python3 scripts/lib/test_check_no_admin_idor.py`, so `unittest.main()`
 # runs — and exits — at the point it is reached. A test class appended BELOW it

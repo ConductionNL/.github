@@ -648,5 +648,33 @@ class RoutedControllerOutsideLibController(unittest.TestCase):
         self.assertEqual(_scan_in_repo("lib/Controller/Settings/LiveTileController.php", src, extra), [])
 
 
+class ExclusionAboveAMultiLineAttribute(unittest.TestCase):
+    """The exclusion marker is read above a whole multi-line attribute stack."""
+
+    SRC = (
+        "<?php\n"
+        "class X {\n"
+        "    /**\n"
+        "     * @orphan-auth exclude dormant until the review queue ships (pipelinq#764)\n"
+        "     */\n"
+        "    #[McpTool(\n"
+        "        name: 'check',\n"
+        "        description: 'a ) ] inside a string',\n"
+        "    )]\n"
+        "    #[NoAdminRequired]\n"
+        "    public function canReview(): bool {\n"
+        "        return true;\n"
+        "    }\n"
+        "}\n"
+    )
+
+    def test_marker_above_a_multi_line_attribute_counts(self):
+        self.assertTrue(coa._is_excluded(self.SRC, 11))
+
+    def test_CONTROL_without_marker_is_not_excluded(self):
+        src = self.SRC.replace("@orphan-auth exclude dormant until the review queue ships (pipelinq#764)", "Checks.")
+        self.assertFalse(coa._is_excluded(src, 11))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

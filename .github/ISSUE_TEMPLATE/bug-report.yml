@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         ## Bug Report
-        Beschrijf het probleem zo concreet mogelijk zodat het reproduceerbaar is.
+        Alleen een titel en beschrijving zijn verplicht. Vul de rest in als je het weet.
 
   - type: textarea
     id: description
@@ -28,7 +28,7 @@ body:
         2. Doe ...
         3. Zie fout ...
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: expected
@@ -36,7 +36,7 @@ body:
       label: "Verwacht gedrag"
       placeholder: "Het document wordt anonimiseerd en gedownload."
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: actual
@@ -44,7 +44,7 @@ body:
       label: "Werkelijk gedrag"
       placeholder: "HTTP 500 na ~30 seconden, geen output."
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: environment
@@ -77,7 +77,7 @@ body:
         - [ ] Geen nieuwe security findings
         - [ ] Code gereviewd (4-eyes)
     validations:
-      required: true
+      required: false
 
   - type: dropdown
     id: severity
@@ -88,5 +88,6 @@ body:
         - "🟠 High — grote impact, workaround aanwezig"
         - "🟡 Medium — beperkte impact"
         - "🟢 Low — cosmetic / minor"
+      default: 3
     validations:
-      required: true
+      required: false

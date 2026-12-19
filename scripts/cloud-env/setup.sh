@@ -27,7 +27,7 @@ PHPV=8.4
 apt-get install -y -q \
 	php$PHPV-fpm php$PHPV-mysql php$PHPV-pgsql php$PHPV-sqlite3 php$PHPV-gd php$PHPV-zip php$PHPV-intl \
 	php$PHPV-mbstring php$PHPV-xml php$PHPV-curl php$PHPV-bcmath php$PHPV-gmp php$PHPV-apcu php$PHPV-redis \
-	php$PHPV-cli php$PHPV-pcov php$PHPV-xdebug mariadb-server postgresql nginx redis-server qpdf jq >/dev/null 2>&1 || echo "setup: apt install had errors"
+	php$PHPV-cli php$PHPV-pcov php$PHPV-xdebug php$PHPV-soap mariadb-server postgresql nginx redis-server qpdf jq >/dev/null 2>&1 || echo "setup: apt install had errors"
 update-alternatives --set php /usr/bin/php$PHPV >/dev/null 2>&1 || true
 
 # 2. pcov makes php -S and php-fpm about 5x slower and is only needed for coverage runs;

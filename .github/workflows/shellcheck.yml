@@ -32,3 +32,8 @@ jobs:
           # turned every PR touching a .sh file red overnight. A newer release
           # is adopted by bumping this pin in a PR that also fixes its findings.
           version: v0.12.0
+          # Mirrors whose source lives elsewhere: memory/ is synced from the coordinator's memory graph
+          # (memory-sync), skills/ from hydra's .claude/skills. Lint them at their source.
+          ignore_paths: >-
+            memory
+            skills

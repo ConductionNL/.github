@@ -1016,7 +1016,7 @@ jobs:
     if: ${{ !cancelled() && needs.route.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     name: "Changed paths"
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       code: ${{ steps.decide.outputs.code }}
       reason: ${{ steps.decide.outputs.reason }}
@@ -1043,6 +1043,14 @@ jobs:
           # here would make every diff unreadable, which fails safe (runs
           # everything) but would make the whole filter inert and silent.
           fetch-depth: 0
+          # Without blobs: every step here reads commits and trees only
+          # (`git diff --name-only`, `merge-base`, `cat-file -e`), and the
+          # checked-out files are fetched on demand. openregister's full clone
+          # (7,600+ branches) outran the 5-minute limit, so the job was
+          # cancelled, its outputs stayed empty and PHPUnit, Newman and E2E
+          # never started (openregister run 50275053323, 18 Dec). Without blobs
+          # the same clone takes about half a minute.
+          filter: blob:none
 
       # ── Which stacks does a pull request into main change? (ADR-145) ────
       #
@@ -3477,6 +3485,11 @@ jobs:
       nextcloud-refs: ${{ steps.phpunit-matrix.outputs.nextcloud-refs }}
       coverage-php: ${{ steps.phpunit-matrix.outputs.coverage-php }}
       reduced: ${{ steps.phpunit-matrix.outputs.reduced }}
+      # The PHPUnit canary towards releases: one leg first, the rest after it.
+      phpunit-canary: ${{ steps.phpunit-matrix.outputs.canary }}
+      canary-php-versions: ${{ steps.phpunit-matrix.outputs.canary-php-versions }}
+      canary-nextcloud-refs: ${{ steps.phpunit-matrix.outputs.canary-nextcloud-refs }}
+      phpunit-exclude: ${{ steps.phpunit-matrix.outputs.phpunit-exclude }}
     steps:
       - name: Checkout the app manifest
         uses: actions/checkout@v4
@@ -3973,16 +3986,36 @@ jobs:
           nextcloud_refs = ([single] if single else []) if reduced else branches
           coverage_php = newest if reduced else os.environ["PHP_VERSION"]
 
+          # THE CANARY (CI backlog report, Ruben 17 Dec 2026). A full run (towards
+          # beta/stable, dispatch, schedule) first runs ONE pair, the newest PHP
+          # against the newest declared Nextcloud, in the `phpunit-canary` job;
+          # the `phpunit` job runs the other pairs only once that did not fail,
+          # and excludes the canary pair so it is not run twice. A reduced run
+          # already is that one pair, and a full product of one pair has nothing
+          # to wait for: no canary then, and `phpunit` runs as before.
+          canary = (not reduced) and bool(single) and single in nextcloud_refs and len(php_versions) * len(nextcloud_refs) > 1
+          # Never an empty vector, even without a canary: an empty matrix vector
+          # DELETES the job instead of skipping it, and `phpunit` reads its result.
+          # Without a canary the job's `if:` skips this one leg.
+          canary_php = [newest]
+          canary_refs = [single or (nextcloud_refs[0] if nextcloud_refs else "master")]
+          phpunit_exclude = [{"php-version": newest, "nextcloud-ref": single}] if canary else []
+
           print(f"event={event} base_ref={base or '-'} ref={ref or '-'} reduced bases={json.dumps(bases)}")
           print(f"reduced        = {str(reduced).lower()}" + (" (full-phpunit-matrix forces the full product)" if towards_mainline and not reduced else ""))
           print(f"php-versions   = {json.dumps(php_versions)}")
           print(f"nextcloud-refs = {json.dumps(nextcloud_refs)}")
           print(f"coverage-php   = {coverage_php}")
+          print(f"canary         = {str(canary).lower()}" + (f" (PHP {newest}, NC {single} first)" if canary else ""))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"reduced={str(reduced).lower()}\n")
               fh.write(f"php-versions={json.dumps(php_versions)}\n")
               fh.write(f"nextcloud-refs={json.dumps(nextcloud_refs)}\n")
               fh.write(f"coverage-php={coverage_php}\n")
+              fh.write(f"canary={str(canary).lower()}\n")
+              fh.write(f"canary-php-versions={json.dumps(canary_php)}\n")
+              fh.write(f"canary-nextcloud-refs={json.dumps(canary_refs)}\n")
+              fh.write(f"phpunit-exclude={json.dumps(phpunit_exclude)}\n")
           for problem in problems:
               print(f"::error::{problem}")
           if problems:
@@ -4143,7 +4176,9 @@ jobs:
     # static analysis and the frontend unit tests have not failed. A disabled
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    # CANARY: towards releases the other pairs wait for `phpunit-canary`; a
+    # skipped canary (reduced run, one-pair product) is not a failure.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # ── INSTALL ONLY ON A database-install-matrix LEG ───────────────────────
     #
@@ -4175,7 +4210,7 @@ jobs:
     # `phpunit-plan` is a real edge too, with phpunit-shards 2 to 8: the shard
     # steps read the digest of its durations file. Unsharded it is skipped, and the
     # `!cancelled()` in the `if:` keeps a skipped need from skipping this job.
-    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check]
+    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check, phpunit-canary]
     # Observed across 337 SUCCESSFUL executions: median 1.7 min, p95 13.6 min,
     # max 18.9 min (shillinq, green). The spread is huge because each leg
     # installs a full Nextcloud server before the suite runs, so a tight bound
@@ -4196,21 +4231,23 @@ jobs:
     # journeydoc-capture keeps its write grant because it pushes screenshots,
     # and passes the token to that one `git push` only.
     # Asserted by scripts/assert-sibling-jobs-read-only-token.py.
-    permissions:
+    # The YAML anchors on permissions, env, services and steps are reused by
+    # `phpunit-canary` below, so the canary runs exactly these steps.
+    permissions: &phpunit-permissions
       contents: read
 
     # The cache key of a commit's coverage report, without the commit (see "A
     # COMMIT'S COVERAGE IS MEASURED ONCE" at `Restore the merge base's
     # coverage`). The `phpunit-shards` job writes the sharded form of the same
     # key; scripts/test-phpunit-coverage-merge.py fails when the two differ.
-    env:
+    env: &phpunit-env
       COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ needs.nextcloud-matrix.outputs.coverage-php }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}
 
     # A service whose `image` evaluates to an empty string is not started, which
     # is how one job definition serves several backends. All three are keyed off
     # matrix.database rather than inputs.database so a multi-database matrix
     # starts the right container per leg, and at most one of them per leg.
-    services:
+    services: &phpunit-services
       postgres:
         image: ${{ matrix.database == 'pgsql' && 'postgres:16' || '' }}
         env:
@@ -4316,6 +4353,10 @@ jobs:
         # without database-install-matrix, which adds nothing. `|| '[]'`
         # covers an output that was never written.
         include: ${{ fromJSON(needs.nextcloud-matrix.outputs.database-extra-legs || '[]') }}
+        # The canary pair, run by `phpunit-canary` on a full run, so it is not
+        # run twice. "[]" whenever there is no canary. `include:` is applied
+        # after `exclude:`, so the install-only legs above stay.
+        exclude: ${{ fromJSON(needs.nextcloud-matrix.outputs.phpunit-exclude || '[]') }}
         # ── SHARDS (opt-in, `phpunit-shards`), the Playwright job's table ─────
         #
         # One shard when phpunit-shards is 1, so the matrix keeps exactly its
@@ -4334,7 +4375,7 @@ jobs:
         shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', inputs.phpunit-shards)] || fromJSON('[1]') }}
       fail-fast: false
 
-    steps:
+    steps: &phpunit-steps
       - name: Checkout Nextcloud server
         uses: actions/checkout@v4
         with:
@@ -5496,6 +5537,43 @@ jobs:
           path: test-counts/
           retention-days: 14
           if-no-files-found: ignore
+
+  # ── PHPUNIT CANARY: ONE LEG FIRST TOWARDS RELEASES (CI backlog report) ─────
+  #
+  # Ruben, 17 Dec 2026. A full PHPUnit run (towards beta and stable*, dispatch,
+  # schedule; ADR-142) used to start every php x Nextcloud pair at once, so a
+  # suite that is red everywhere booted a Nextcloud per pair to say so. This
+  # job runs ONE pair first, the newest PHP against the newest declared
+  # Nextcloud (the pair main already runs), with every database and shard of
+  # that pair. The `phpunit` job then runs the other pairs, and only when this
+  # did not fail. Playwright's full shard set waits for it too.
+  #
+  # The same job, not a copy: permissions, env, services and steps are YAML
+  # aliases of the `phpunit` job's anchors, so a step changed there changes
+  # here. Only `name`, `if`, `needs` and the matrix differ.
+  #
+  # Skipped (no canary) on a reduced run, where `phpunit` already is that one
+  # pair, and when the full product has one pair. `fail-fast: false` stays on
+  # both jobs. A failing canary is in the Quality Report's `needs:` and is read
+  # first by the PHPUnit row, so the skipped `phpunit` hides no green
+  # (scripts/assert-no-producer-deletes-a-verdict.py, STAGE_GATES).
+  phpunit-canary:
+    if: ${{ !cancelled() && needs.nextcloud-matrix.outputs.phpunit-canary == 'true' && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    runs-on: ubuntu-latest
+    name: "PHPUnit canary (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }})"
+    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check]
+    timeout-minutes: ${{ inputs.phpunit-timeout-minutes }}
+    permissions: *phpunit-permissions
+    env: *phpunit-env
+    services: *phpunit-services
+    strategy:
+      matrix:
+        php-version: ${{ fromJSON(needs.nextcloud-matrix.outputs.canary-php-versions || '[]') }}
+        nextcloud-ref: ${{ fromJSON(needs.nextcloud-matrix.outputs.canary-nextcloud-refs || '[]') }}
+        database: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)) }}
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', inputs.phpunit-shards)] || fromJSON('[1]') }}
+      fail-fast: false
+    steps: *phpunit-steps
 
   # ── PHPUNIT SHARDS: THE MERGED COVERAGE, ITS GUARD AND THE NEXT PLAN ──────
   #
@@ -6701,7 +6779,8 @@ jobs:
     # static analysis and the frontend unit tests have not failed. A disabled
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    # CANARY: towards releases the full shard set waits for `phpunit-canary`.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # The name carries a matrix expression on purpose. A matrix job whose name
     # does not mention `matrix` gets its values appended by GitHub, and the
@@ -6777,7 +6856,7 @@ jobs:
     # job run and simply rebuild the bundle itself.
     #
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, frontend-build, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
+    needs: [route, security, frontend-build, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check, phpunit-canary]
     # No job in this file declared a timeout, so a hung suite ran to GitHub's
     # 6-hour default. Observed durations once the suite is healthy: 4-10 min
     # (planix 0.8, doriath 4.2, zaakafhandelapp 5.3, softwarecatalog 6.1,
@@ -11017,7 +11096,7 @@ jobs:
     # its guard live in `phpunit-shards`, and a sharded run must not report
     # before that verdict exists. Unsharded both are skipped, which gates
     # nothing and waits for nothing.
-    needs: [route, php-quality, vue-quality, lockfile-sync, frontend-build, frontend-checks, frontend-tests, security, license, nextcloud-matrix, phpunit-plan, phpunit, phpunit-shards, newman, playwright, journeydoc-capture, baseline-protection, sbom, features-check, features-extract, hydra-gates, hydra-gates-axe, app-check-code, info-xml, reuse, changes]
+    needs: [route, php-quality, vue-quality, lockfile-sync, frontend-build, frontend-checks, frontend-tests, security, license, nextcloud-matrix, phpunit-plan, phpunit-canary, phpunit, phpunit-shards, newman, playwright, journeydoc-capture, baseline-protection, sbom, features-check, features-extract, hydra-gates, hydra-gates-axe, app-check-code, info-xml, reuse, changes]
     if: ${{ always() && needs.route.outputs.run != 'false' }}
     # Observed across 266 executions: median 0.6 min — but 2% of runs sit at
     # ~30 min because the `Install PDF tools` apt-get step stalls on the Ubuntu
@@ -11198,7 +11277,7 @@ jobs:
         env:
           # Sharded, the coverage merge and its guard run in `phpunit-shards`;
           # its failure is a PHPUnit failure, so the row reads it first.
-          PHPUNIT_RESULT: ${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || needs.phpunit.result }}
+          PHPUNIT_RESULT: ${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}
           NEWMAN_RESULT: ${{ needs.newman.result }}
           PLAYWRIGHT_RESULT: ${{ needs.playwright.result }}
         run: |
@@ -11607,7 +11686,7 @@ jobs:
             # release-bound like Playwright (ADR-145), so it shares that reason.
             # The *_COUNTS tallies come from the "Compute test counts" step and
             # are empty when the job left none.
-            echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
+            echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
             echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}' "$PLAYWRIGHT_SKIP_REASON")${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
             # A green job whose suite failed under `e2e-blocking: false` is not
             # a ✅: `Compute test counts` sets PLAYWRIGHT_NONBLOCKING for it.
@@ -11818,7 +11897,9 @@ jobs:
           RUN_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           SECURITY_RESULT: ${{ needs.security.result }}
           PHPUNIT_ENABLED: ${{ inputs.enable-php && inputs.enable-phpunit }}
-          PHPUNIT_RESULT: ${{ needs.phpunit.result }}
+          # A failed canary skips `phpunit`; the canary's verdict is then PHPUnit's.
+          PHPUNIT_RESULT: ${{ (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}
+          PHPUNIT_CANARY_RESULT: ${{ needs.phpunit-canary.result }}
           NEWMAN_ENABLED: ${{ inputs.enable-newman }}
           NEWMAN_RESULT: ${{ needs.newman.result }}
           PLAYWRIGHT_ENABLED: ${{ inputs.enable-playwright }}
@@ -11917,7 +11998,13 @@ jobs:
           if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
             PLAYWRIGHT_RESULT="suite failed, not blocking (e2e-blocking: false)"
           fi
-          classify "Playwright"         "$PLAYWRIGHT_ENABLED" "$PLAYWRIGHT_RESULT" true "$E2E_REASON"
+          # Playwright waits for the PHPUnit canary; skipped behind a failed one is
+          # declared, and the PHPUnit row above already carries the red.
+          PLAYWRIGHT_REASON="$E2E_REASON"
+          if [ -z "$PLAYWRIGHT_REASON" ] && [ "${PHPUNIT_CANARY_RESULT:-}" = "failure" ]; then
+            PLAYWRIGHT_REASON="the PHPUnit canary failed, so the full E2E shard set did not start"
+          fi
+          classify "Playwright"         "$PLAYWRIGHT_ENABLED" "$PLAYWRIGHT_RESULT" true "$PLAYWRIGHT_REASON"
           classify "Journeydoc capture" "$JOURNEYDOC_ENABLED" "$JOURNEYDOC_RESULT" false "$E2E_REASON"
 
           # A filtered run is a pass ABOUT THE DIFF IT EXAMINED, and it must not

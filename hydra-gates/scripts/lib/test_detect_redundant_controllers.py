@@ -232,5 +232,29 @@ class ThingController {
         self.assertIn(":8 ", out[0] + " ")
 
 
+class DocblockAboveAMultiLineAttribute(unittest.TestCase):
+    """The docblock is found above a multi-line attribute with ) ] in it."""
+
+    LINES = [
+        "    /**",
+        "     * Do it.",
+        "     *",
+        "     * @redundant exclude kept for the public route",
+        "     */",
+        "    #[McpTool(",
+        "        name: 'a', // ) ]",
+        "        description: ')]',",
+        "    )]",
+        "    #[NoAdminRequired]",
+        "    public function run(): void {",
+    ]
+
+    def test_docblock_found(self):
+        self.assertIn("@redundant exclude", drc._method_docblock(self.LINES, 11))
+
+    def test_CONTROL_no_docblock(self):
+        self.assertEqual(drc._method_docblock(self.LINES[5:], 6), "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
