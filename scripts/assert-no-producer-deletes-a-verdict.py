@@ -76,7 +76,12 @@ ALLOWLIST: dict[str, str] = {
 # each is itself in the Quality Report's `needs:`. A failing producer is then
 # already red in the required check, so the skipped consumer hides no green.
 # #194's producer (`security`, an advisory feed) stays forbidden.
-STAGE_GATES = {"php-quality", "vue-quality", "frontend-tests"}
+#
+# The PHPUnit canary (same report, item: canary towards releases) is the same
+# shape: `phpunit` and `playwright` wait for `phpunit-canary`, which runs one
+# PHPUnit pair first on a full run. It is in the Quality Report's `needs:` and
+# the PHPUnit row reads its result first, so a failed canary is red there.
+STAGE_GATES = {"php-quality", "vue-quality", "frontend-tests", "phpunit-canary"}
 STAGE_GATE_RE = re.compile(
     r"needs\.([A-Za-z0-9_-]+)\.result\s*!=\s*'failure'"
 )

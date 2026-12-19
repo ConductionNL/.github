@@ -64,7 +64,7 @@ for dir in "$SCRIPT_DIR"/*/; do
 
   # L1: frontmatter + numbered steps + guardrails + folder name matches
   has_frontmatter=0
-  head -1 "$md" | grep -q '^---$' && has_frontmatter=1
+  grep -q '^---$' <<< "$(head -1 "$md")" && has_frontmatter=1
   has_steps=0
   grep -qE '^[0-9]+\.|^#{1,4}\s*(Step|Phase)|^\*\*Step' "$md" 2>/dev/null && has_steps=1
   has_guardrails=0
@@ -107,7 +107,7 @@ for dir in "$SCRIPT_DIR"/*/; do
   fi
   [ -f "$dir/evals/grading.json" ] && has_grading=1
   # timing.json is produced by /skill-creator eval runs (lives in evals/workspace/.../timing.json)
-  find "$dir/evals" -name "timing.json" 2>/dev/null | grep -q . && has_timing=1
+  grep -q . <<< "$(find "$dir/evals" -name "timing.json" 2>/dev/null)" && has_timing=1
 
   # L6 markers: learnings.md with dated entries + capture step
   has_dated_learnings=0
@@ -224,7 +224,7 @@ for dir in "$SCRIPT_DIR"/*/; do
   # === UPDATE STRUCT FLAGS ===
 
   # L5
-  has_l5s=0; echo "$cur_tr" | grep -q 'l5struct' && has_l5s=1
+  has_l5s=0; grep -q 'l5struct' <<< "$cur_tr" && has_l5s=1
   if [ "$l5" = "1" ] && [ "$has_l5s" = "0" ]; then
     sed -i "${tr_line}s|>$| data-l5struct=\"1\">|" "$HTML"
     echo "  ${skill}: +L5 struct (evals)"
@@ -238,7 +238,7 @@ for dir in "$SCRIPT_DIR"/*/; do
   fi
 
   # L6
-  has_l6i=0; echo "$cur_tr" | grep -q 'l6infra' && has_l6i=1
+  has_l6i=0; grep -q 'l6infra' <<< "$cur_tr" && has_l6i=1
   if [ "$l6" = "1" ] && [ "$has_l6i" = "0" ]; then
     sed -i "${tr_line}s|>$| data-l6infra=\"1\">|" "$HTML"
     echo "  ${skill}: +L6 infra"
@@ -252,7 +252,7 @@ for dir in "$SCRIPT_DIR"/*/; do
   fi
 
   # L7
-  has_l7s=0; echo "$cur_tr" | grep -q 'l7struct' && has_l7s=1
+  has_l7s=0; grep -q 'l7struct' <<< "$cur_tr" && has_l7s=1
   if [ "$l7" = "1" ] && [ "$has_l7s" = "0" ]; then
     sed -i "${tr_line}s|>$| data-l7struct=\"1\">|" "$HTML"
     echo "  ${skill}: +L7 struct (agents)"

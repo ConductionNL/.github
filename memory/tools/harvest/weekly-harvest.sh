@@ -23,7 +23,7 @@ if [ "$rc" -eq 3 ]; then rmdir "$WORK" 2>/dev/null; exit 0; fi
 [ "$rc" -eq 0 ] || { echo "prepare failed ($rc)"; exit "$rc"; }
 [ "${1:-}" = "--dry" ] && { echo "dry run: extracts in $WORK/extract, nothing deleted"; exit 0; }
 
-BATCHES=$(ls "$WORK"/batch-*.txt 2>/dev/null | wc -l)
+BATCHES=$(find "$WORK" -maxdepth 1 -name 'batch-*.txt' 2>/dev/null | wc -l)
 fill() { sed -e "s|{WORK}|$WORK|g" -e "s|{MEMORY}|$MEMORY|g" -e "s|{RUN}|$RUN|g" -e "s|{BATCHES}|$BATCHES|g" "$1"; }
 fill "$HERE/brief.md" > "$WORK/BRIEF.md"
 

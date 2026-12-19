@@ -171,7 +171,8 @@ def extract(workflow: Path, step_id: str) -> str:
     data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
     matches = [
         step
-        for job in (data.get("jobs") or {}).values()
+        # A YAML-aliased steps list (phpunit-canary) is the same object; count it once.
+        for job in {id(j.get("steps")): j for j in (data.get("jobs") or {}).values()}.values()
         for step in (job.get("steps") or [])
         if step.get("id") == step_id
     ]

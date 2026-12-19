@@ -152,3 +152,4 @@ test_sig_file_floor.py	15
 test_source_scope.py	0
 test_vendored_schema_freshness.js	1
 test_write_gates_json.py	25
+test_gate_push_base_is_previous_tip.sh	8
