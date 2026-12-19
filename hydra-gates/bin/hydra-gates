@@ -325,7 +325,7 @@ if [ "${SCOPE_DIFF}" = "1" ]; then
             BASE_REF="${_pe_base}"; BASE_SOURCE="github.event.before (push)"
         fi
         _origin_head="$(_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-        [ -n "${BASE_REF}" ] || for _cand in "${_origin_head}" origin/development origin/main origin/master; do
+        [ -n "${BASE_REF}" ] || for _cand in "${_origin_head}" origin/main origin/development origin/master; do
             [ -n "${_cand}" ] || continue
             if _resolves "${_cand}"; then
                 BASE_REF="${_cand}"; BASE_SOURCE="auto-detected"
@@ -430,7 +430,7 @@ else
                 BASE_REF="${_pe_base}"; _db_source="github.event.before (push)"
             fi
             _origin_head="$(_git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-            [ -n "${BASE_REF}" ] || for _cand in "${_origin_head}" origin/development origin/main origin/master; do
+            [ -n "${BASE_REF}" ] || for _cand in "${_origin_head}" origin/main origin/development origin/master; do
                 [ -n "${_cand}" ] || continue
                 if _resolves "${_cand}"; then
                     BASE_REF="${_cand}"; _db_source="auto-detected"

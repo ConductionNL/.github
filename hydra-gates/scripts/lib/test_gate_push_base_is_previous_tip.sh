@@ -44,8 +44,9 @@ else
 fi
 
 # Control: without a push event the chain is unchanged (origin/development).
+g "${T}/app" checkout -qb feature/work; echo '<?php // d' > "${T}/app/lib/D.php"; g "${T}/app" add -A; g "${T}/app" commit -qm four
 OUT2="$(cd "${T}/app" && env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH timeout 600 "${PKG}/bin/hydra-gates" --app-dir . 2>&1 || true)"
-if grep -qF 'Delta base: origin/development (auto-detected)' <<<"${OUT2}"; then
+if grep -qF 'Delta base: origin/main (auto-detected)' <<<"${OUT2}"; then
     echo "ok:   without a push event the auto-detect chain still applies"
 else
     echo "FAIL: the non-push chain changed:"; grep 'Delta base' <<<"${OUT2}" | head -3 || true; fail=1
