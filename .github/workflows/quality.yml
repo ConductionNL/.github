@@ -1016,7 +1016,7 @@ jobs:
     if: ${{ !cancelled() && needs.route.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     name: "Changed paths"
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       code: ${{ steps.decide.outputs.code }}
       reason: ${{ steps.decide.outputs.reason }}
@@ -1043,6 +1043,14 @@ jobs:
           # here would make every diff unreadable, which fails safe (runs
           # everything) but would make the whole filter inert and silent.
           fetch-depth: 0
+          # Without blobs: every step here reads commits and trees only
+          # (`git diff --name-only`, `merge-base`, `cat-file -e`), and the
+          # checked-out files are fetched on demand. openregister's full clone
+          # (7,600+ branches) outran the 5-minute limit, so the job was
+          # cancelled, its outputs stayed empty and PHPUnit, Newman and E2E
+          # never started (openregister run 50275053323, 18 Dec). Without blobs
+          # the same clone takes about half a minute.
+          filter: blob:none
 
       # ── Which stacks does a pull request into main change? (ADR-145) ────
       #
