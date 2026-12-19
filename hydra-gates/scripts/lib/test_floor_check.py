@@ -25,6 +25,10 @@ driven by known numbers on real git histories:
      all equal is exit 3 and writes nothing.
   4. CACHE: a clean commit is measured once; a dirty tree is never cached.
   5. TOOLING: the estimator's exit 4 and 5 pass through as 4 and 5.
+  6. SINGLE COMPONENT: a floor that records a component property is measured
+     with --single-component trivial (base and head), so an app whose code
+     sits in one component is not failed on "none"; a floor that records
+     neither is measured unrated, and the measurements are cached apart.
 
 Run: python3 scripts/lib/test_floor_check.py
 """
@@ -47,9 +51,10 @@ args = sys.argv[1:]
 app = args[1]
 out = args[args.index("--json") + 1]
 calls = os.environ.get("FLOOR_STUB_CALLS")
+single = args[args.index("--single-component") + 1] if "--single-component" in args else "?"
 if calls:
     with open(calls, "a") as fh:
-        fh.write(app + "\n")
+        fh.write(app + " " + single + "\n")
 path = os.path.join(app, "ratings.json")
 if not os.path.isfile(path):
     sys.exit(4)
@@ -57,6 +62,9 @@ r = json.load(open(path))
 if r.get("exit"):
     sys.exit(r["exit"])
 props = {k: {"rating": v} for k, v in r["properties"].items()}
+if r.get("one_component") and single != "trivial":
+    for k in ("component_independence", "component_entanglement"):
+        props[k] = {"rating": None}
 json.dump({"rating": {"overall": {"range": r["range"]}, "properties": props}}, open(out, "w"))
 '''
 
@@ -342,6 +350,50 @@ class FloorTest(unittest.TestCase):
         os.makedirs(empty)
         subprocess.run(["git", "init", "-q", empty], check=True)
         self.assertEqual(run("measure", empty)[0], 4)
+
+
+    # 6. single component
+    def modes(self):
+        return [line.split()[-1] for line in read(self.calls).splitlines()]
+
+    def test_floor_with_component_values_is_measured_trivially(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        self.commit(repo, dict(BASE, one_component=True),
+                    floor={"overall": 3.5, "properties": {"component_independence": 5.5, "component_entanglement": 5.5}})
+        rc, out = run("against-floor", repo)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.modes(), ["trivial"])
+
+    def test_same_tree_unrated_would_fail_on_none(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        floor = os.path.join(self.root, "floor.json")
+        with open(floor, "w") as fh:
+            json.dump({"overall": 3.5, "properties": {"component_independence": 5.5}}, fh)
+        head = floor_check.measure(repo, "unrated")
+        self.assertIsNone(head["properties"]["component_independence"])
+        self.assertTrue(floor_check.drops(floor_check.read_floor(floor), head, 0.01))
+
+    def test_floor_without_component_values_is_measured_unrated(self):
+        repo = self.repo("app", BASE)
+        self.commit(repo, BASE, floor={"overall": 3.5, "properties": {"unit_size": 3.2,
+                                                                     "component_independence": None}})
+        rc, out = run("against-floor", repo)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.modes(), ["unrated"])
+
+    def test_compare_measures_base_and_head_with_the_floor_counting(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        self.git(repo, "checkout", "-q", "-b", "feature")
+        self.commit(repo, dict(BASE, one_component=True), floor={"overall": 3.5, "properties": {"component_entanglement": 5.5}})
+        rc, out = run("compare", repo, "--base-ref", "development")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(self.modes()), {"trivial"})
+
+    def test_the_two_countings_are_cached_apart(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        self.assertIsNone(floor_check.measure(repo, "unrated")["properties"]["component_independence"])
+        self.assertEqual(floor_check.measure(repo, "trivial")["properties"]["component_independence"], 5.5)
+        self.assertEqual(self.calls_made(), 2)
 
 
 if __name__ == "__main__":
