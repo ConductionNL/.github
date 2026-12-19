@@ -14,10 +14,13 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '@@CRON@@'
+  # Event-only leg routed by the orchestrator (issue triage); it checks out no code.
+  issues:
+    types: [opened, labeled]
 
 concurrency:
-  group: ci-${{ github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: ci-${{ github.event.issue.number && format('issue-{0}', github.event.issue.number) || github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'issues' }}
 
 permissions:
   contents: read
@@ -28,6 +31,7 @@ jobs:
   # run=false, so every leg and the Quality Report report skipped instead of
   # pending (ADR-144).
   quality:
+    if: github.event_name != 'issues'
     permissions:
       contents: write
       actions: write
@@ -48,12 +52,20 @@ jobs:
       branch-model: main
 
   checks:
+    # The ceiling for the orchestrator's legs; each leg asks for less where it
+    # can. contents/packages write is for the docs deploy, id-token for Scorecard.
     # A draft pull request runs no CI (ADR-144).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
-      contents: read
+      contents: write
+      packages: write
       security-events: write
+      id-token: write
+      issues: write
       actions: read
     uses: ConductionNL/.github/.github/workflows/ci.yml@@@PIN@@
     with:
 @@CHECKS_WITH@@
+    secrets:
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}

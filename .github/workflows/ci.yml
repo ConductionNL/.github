@@ -28,6 +28,46 @@ on:
         required: false
         type: boolean
         default: false
+      spec-validation:
+        description: "Run `npm run check:specs` (the app has the script)"
+        required: false
+        type: boolean
+        default: false
+      extra-checks:
+        description: 'JSON array of app-specific npm scripts, each run as its own leg, e.g. ["check:manifest"]; [] runs none'
+        required: false
+        type: string
+        default: '[]'
+      scorecard:
+        description: "OpenSSF Scorecard on the default branch (push, schedule, manual run)"
+        required: false
+        type: boolean
+        default: false
+      docs-cname:
+        description: "Docs domain; empty means the app publishes no docs site"
+        required: false
+        type: string
+        default: ""
+      docs-hosts:
+        description: "Every hostname the docs site is served on (documentation.yml); empty means docs-cname alone"
+        required: false
+        type: string
+        default: ""
+      docs-worker-name:
+        description: "Cloudflare Worker that serves the docs site"
+        required: false
+        type: string
+        default: ""
+      issue-triage:
+        description: "Triage opened and relabelled issues (issue-triage.yml)"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      CF_API_TOKEN:
+        required: false
+      CF_ACCOUNT_ID:
+        required: false
 
 permissions:
   contents: read
@@ -96,6 +136,48 @@ jobs:
       - name: Check l10n coverage
         run: npm run test:l10n
 
+  spec-validation:
+    name: Spec validation
+    # A draft pull request runs no CI (ADR-144). Not split by changed paths
+    # (ADR-145 item 4 covers quality.yml's PHP and frontend jobs): this leg and
+    # extra-checks are one short node job each and validate register and
+    # manifest JSON that PHP and frontend changes both touch.
+    if: (inputs.spec-validation && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check:specs
+
+  extra-checks:
+    name: App check (${{ matrix.script }})
+    # A draft pull request runs no CI (ADR-144).
+    if: (inputs.extra-checks != '[]' && (github.event_name == 'push' || github.event_name == 'pull_request')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ${{ fromJSON(inputs.extra-checks) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+      - name: npm run ${{ matrix.script }}
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: npm run "$SCRIPT"
+
   codeql:
     name: Analyze (${{ matrix.language }})
     # A draft pull request runs no CI (ADR-144). CodeQL runs towards releases
@@ -131,3 +213,62 @@ jobs:
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}
+
+  scorecard:
+    name: Scorecard analysis
+    # Scorecard only reads the default branch.
+    if: >-
+      inputs.scorecard
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: results.sarif
+
+  # The docs site: built on a pull request, deployed on a push or manual run on
+  # the default branch; never on stable* and never on the schedule. The nested
+  # call names this repository at @main, not ./: a relative path inside a
+  # workflow another repository calls is not reliably resolved against this one.
+  documentation:
+    if: >-
+      inputs.docs-cname != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+      && (github.event_name == 'pull_request'
+          || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+              && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    permissions:
+      contents: write
+      packages: write
+    uses: ConductionNL/.github/.github/workflows/documentation.yml@main
+    with:
+      cname: ${{ inputs.docs-cname }}
+      docs-hosts: ${{ inputs.docs-hosts || inputs.docs-cname }}
+      worker-name: ${{ inputs.docs-worker-name }}
+    secrets:
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+
+  issue-triage:
+    if: inputs.issue-triage && github.event_name == 'issues'
+    permissions:
+      issues: write
+      contents: read
+    uses: ConductionNL/.github/.github/workflows/issue-triage.yml@main
+    with:
+      app-name: ${{ inputs.app-name }}

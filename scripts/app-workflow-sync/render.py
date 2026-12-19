@@ -17,6 +17,7 @@ The config (the app's .github/workflow-sync.yml) holds facts only:
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import sys
@@ -26,7 +27,15 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
 CALLERS = ('ci.yml', 'release.yml', 'mirror.yml')
-CHECKS_KEYS = {'php-version', 'codeql-languages', 'l10n'}
+# Never deleted, whatever `keep:` says. backport.yml listens on
+# pull_request_target and issue_comment with a write token; those events stay
+# out of ci.yml, whose quality legs would otherwise run in that context. It
+# moves only when it becomes organisation-level automation (ADR-141).
+ALWAYS_KEEP = ('backport.yml',)
+CHECKS_KEYS = {
+    'php-version', 'codeql-languages', 'l10n', 'spec-validation', 'extra-checks',
+    'scorecard', 'docs-cname', 'docs-hosts', 'docs-worker-name', 'issue-triage',
+}
 
 
 def with_block(mapping, indent):
@@ -55,6 +64,14 @@ def render(config, pin):
     unknown = set(extra) - CHECKS_KEYS
     if unknown:
         raise ValueError(f'unknown checks keys: {sorted(unknown)}')
+    if 'extra-checks' in extra:
+        # The orchestrator input is a string holding a JSON array of npm script names.
+        scripts = extra['extra-checks']
+        if isinstance(scripts, str):
+            scripts = json.loads(scripts)
+        if not isinstance(scripts, list) or not all(isinstance(x, str) and x for x in scripts):
+            raise ValueError('checks.extra-checks must be a list of npm script names')
+        extra['extra-checks'] = json.dumps(scripts)
     checks.update(extra)
     release = {'branch-model': 'main', 'app-name': app}
     release.update(config.get('release') or {})
@@ -81,7 +98,7 @@ def render(config, pin):
 
 
 def deletions(existing_dir, keep):
-    keep = set(keep or [])
+    keep = set(keep or []) | set(ALWAYS_KEEP)
     names = sorted(n for n in os.listdir(existing_dir) if n.endswith(('.yml', '.yaml')))
     return [n for n in names if n not in CALLERS and n not in keep]
 
