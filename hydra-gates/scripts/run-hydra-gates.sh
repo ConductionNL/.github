@@ -1948,7 +1948,34 @@ _lib_dirs_named() {
     elif [ -d lib ]; then
         find lib -type d \( -path '*/vendor' -o -path '*/node_modules' \) -prune -o -type d -print 2>/dev/null \
             | awk -F/ -v re="^(${_alt})$" '$NF ~ re'
-    fi | sort -u
+    fi | _drop_nested_app_dirs | sort -u
+}
+
+# _drop_nested_app_dirs — filter stdin's lib/ directories, dropping every one
+# that sits inside a NESTED APP ROOT: a directory under lib/ with its own
+# appinfo/info.xml. Such a tree is an app the app ships as data (buildiq's
+# lib/Resources/template, the scaffold ExportService copies into a generated
+# app), with its own appinfo/routes.php and its own namespace. Its controllers
+# are routed by THAT routes.php, never by this app's, so judging them against
+# this app's routes reported every scaffold endpoint as unrouted (gate-14 on
+# buildiq main, 5 'missing-route' findings, 17 Dec 2026). PHPStan, Psalm and
+# PHPMD already exclude the same tree in that app. The nested root itself must
+# carry appinfo/info.xml: a plain lib/Foo/appinfo/ directory is not enough.
+_drop_nested_app_dirs() {
+    local _d _p _rest _skip
+    while IFS= read -r _d; do
+        [ -n "${_d}" ] || continue
+        _skip=0
+        _p="lib"
+        _rest="${_d#lib/}"
+        [ "${_rest}" = "${_d}" ] && { printf '%s\n' "${_d}"; continue; }
+        while [ -n "${_rest}" ]; do
+            _p="${_p}/${_rest%%/*}"
+            case "${_rest}" in */*) _rest="${_rest#*/}" ;; *) _rest="" ;; esac
+            if [ -f "${_p}/appinfo/info.xml" ]; then _skip=1; break; fi
+        done
+        [ "${_skip}" -eq 0 ] && printf '%s\n' "${_d}"
+    done
 }
 
 # _enum_role <tracked|scoped> <basename-regex> <Name>... — `_enum_tracked` or
