@@ -8819,6 +8819,23 @@ jobs:
           SPEC_COVERAGE_JS
           node /tmp/spec-coverage.js
 
+      # The app under test is installed with `composer install --no-dev`, so
+      # conduction/hydra-gates (a require-dev package) is never vendored in
+      # this job, and the step below could not find check_e2e_skips.py in any
+      # app: launchpad, which opts in with e2e-skip-blocking, went red on every
+      # shard for that alone (run 50507725635). Take the helper from this
+      # repository at the gates ref instead, as the Newman job does for its
+      # request budget helper.
+      - name: Checkout the skip discipline helper
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: skip-gates
+          sparse-checkout: hydra-gates/scripts/lib
+
       # ── e2e skip discipline: read the REPORT, not the source ───────────────
       #
       # Every other e2e check in this file reads `tests/e2e/**` source. gate-19
@@ -8877,7 +8894,8 @@ jobs:
           for candidate in \
             "server/apps/${{ inputs.app-name }}/vendor/conduction/hydra-gates/hydra-gates/scripts/lib/check_e2e_skips.py" \
             "server/apps/${{ inputs.app-name }}/vendor/conduction/hydra-gates/scripts/lib/check_e2e_skips.py" \
-            "hydra-gates/scripts/lib/check_e2e_skips.py"; do
+            "hydra-gates/scripts/lib/check_e2e_skips.py" \
+            "skip-gates/hydra-gates/scripts/lib/check_e2e_skips.py"; do
             if [ -f "${candidate}" ]; then GATE="${candidate}"; break; fi
           done
           if [ -z "${GATE}" ]; then
