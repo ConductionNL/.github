@@ -664,6 +664,20 @@ _or_audit_consumer() {  # <path> -> 0 when the file writes through OR's audit tr
     grep -qE 'AuditTrailMapper|createAuditTrailEntry' < <(_code_lines "$1")
 }
 
+# An interface declares a contract and holds no code, so it can neither keep an
+# audit trail nor write one. The class that implements it is what rule 2
+# judges, and the same name rule finds that class. Measured on dossiq main
+# 2026-12-19: lib/Kernel/Contracts/TenantAuditTrailServiceInterface.php was
+# counted while its implementation, which calls createAuditTrailEntry(), was
+# printed as compliant. A file is interface-only when its code lines declare an
+# interface and no class, trait or enum. Printed, never silently dropped.
+_interface_only() {  # <path> -> 0 when the PHP file declares only interfaces
+    local _io_code
+    _io_code="$(_code_lines "$1")"
+    grep -qE '^[[:space:]]*interface[[:space:]]+[A-Za-z_]' <<< "${_io_code}" || return 1
+    ! grep -qE '^[[:space:]]*((abstract|final|readonly)[[:space:]]+)*(class|trait|enum)[[:space:]]+[A-Za-z_]' <<< "${_io_code}"
+}
+
 if [ "${IS_OR}" -eq 0 ]; then
 # 2. consume-or-audit-trail-fleet-wide — app-local audit listeners/validators/schemas.
 matches="$(find "${SEARCH_ROOT}" -type f \( -iname "*Audit*Listener.php" -o -iname "*Audit*Validator.php" -o -iname "*AuditTrail*.php" \) 2>/dev/null | grep -v -i "openregister" || true)"
@@ -672,6 +686,11 @@ while IFS= read -r _audit_file; do
     [ -z "${_audit_file}" ] && continue
     if _or_audit_consumer "${_audit_file}"; then
         echo "  ℹ️  [consume-or-audit-trail-fleet-wide] writes through OpenRegister's AuditTrailMapper — compliant, not counted:"
+        echo "      ${_audit_file}"
+        continue
+    fi
+    if _interface_only "${_audit_file}"; then
+        echo "  ℹ️  [consume-or-audit-trail-fleet-wide] an interface, which holds no code; its implementation is judged instead — not counted:"
         echo "      ${_audit_file}"
         continue
     fi
