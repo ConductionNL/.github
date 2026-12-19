@@ -349,6 +349,30 @@ class Ratchet(unittest.TestCase):
         clones = sig.run_jscpd(self.repo.dir, JSCPD, ["lib/Service/First.php", "lib/Service/Second.php"])
         self.assertEqual(clones, [])
 
+    def test_a_wide_constructor_is_not_a_parameter_finding(self):
+        ctor = php_method("__construct", params=6, tag="k").replace("): int", ")")
+        self.add_class([ctor, php_method("wide", params=6, tag="w")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::wide: 5 or more parameters: 6", out)
+        self.assertIn("note (not blocking): lib/Service/Fresh.php:6 Fresh::__construct: constructor with 6 parameters", out)
+        self.assertNotIn("__construct: 5 or more parameters", out)
+        self.assertIn("FAIL: 1 finding(s)", out)
+
+    def test_a_shared_use_list_is_not_a_new_clone(self):
+        uses = "".join(f"use OCA\\Fx\\Model\\Thing{i}Mapper;\n" for i in range(12))
+        def with_uses(name, tag):
+            return php_class(name, [php_method("one", lines=2, tag=tag)]).replace(
+                "namespace OCA\\Fx\\Service;\n", "namespace OCA\\Fx\\Service;\n\n" + uses)
+        self.repo.git("checkout", "-q", "base")
+        self.repo.write("lib/Service/First.php", with_uses("First", "o"))
+        self.repo.commit("base with a use list")
+        self.repo.git("checkout", "-q", "-B", "change", "base")
+        self.repo.write("lib/Service/Second.php", with_uses("Second", "t"))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("duplicated fragment", out)
+
     def test_edit_inside_an_existing_clone_is_not_new(self):
         self.repo.git("checkout", "-q", "base")
         self.repo.write("lib/Service/Twin.php", php_class("Twin", [
@@ -819,6 +843,32 @@ class Structure(unittest.TestCase):
         self.assertEqual(php["components"].keys(), {"Service", "Db"})
         self.assertNotIn("warning", php)
         self.assertIsNotNone(php["component_independence"]["stars"])
+
+    def test_one_component_counted_trivially_for_floors_recorded_before_17_nov(self):
+        # The floors of launchpad and filinq (11 Nov) record 5.50 for both
+        # component properties: the estimator then rated one component as fully
+        # independent and not entangled. --single-component trivial restores
+        # that counting so floor_check.py compares them under it, not as "none".
+        repo = Repo()
+        self.addCleanup(repo.close)
+        repo.write("sigrid.yaml", 'component_base_dirs: [""]\n')
+        repo.write("lib/Service/A.php", "<?php\nnamespace OCA\\Fx\\Service;\nuse OCA\\Fx\\Db\\Thing;\nclass A { public function f(Thing $t): void {} }\n")
+        repo.write("lib/Db/Thing.php", "<?php\nnamespace OCA\\Fx\\Db;\nclass Thing {}\n")
+        repo.commit("app")
+        self.addCleanup(setattr, sig, "COMPONENTS_FROM_SCOPE", False)
+        self.addCleanup(setattr, sig, "SINGLE_COMPONENT", "unrated")
+        sig.COMPONENTS_FROM_SCOPE = True
+        sig.SINGLE_COMPONENT = "trivial"
+        report = sig.build_report(repo.dir, LIZARD, None, counting="plain")
+        self.assertIn("one component", report["structure"]["php"]["warning"])
+        props = report["rating"]["properties"]
+        self.assertEqual(props["component_independence"]["rating"], 5.5)
+        self.assertEqual(props["component_entanglement"]["rating"], 5.5)
+
+        sig.SINGLE_COMPONENT = "unrated"
+        props = sig.build_report(repo.dir, LIZARD, None, counting="plain")["rating"]["properties"]
+        self.assertIsNone(props["component_independence"]["rating"])
+        self.assertIsNone(props["component_entanglement"]["rating"])
 
     def test_component_root_in_a_python_service_and_modules_outside_it(self):
         files = ["src/__init__.py", "src/api/main.py", "src/api/routers/a.py", "src/api/routers/b.py",

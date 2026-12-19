@@ -498,6 +498,20 @@ fi
 
 echo
 echo "== summary =="
+# A NESTED APP ROOT (lib/<dir>/appinfo/info.xml) is an app this app ships as
+# data, routed by its OWN routes.php: its controllers are not judged against
+# this app's route table. The anti-widening half is the same tree WITHOUT
+# info.xml: a stray appinfo/ directory exempts nothing (buildiq, 17 Dec 2026).
+if _run "${FIXTURES}/nested-app-root"; then
+    _expect_gate 14 "PASS" "nested-app-root: the scaffold app's controller is not judged against the host's routes"
+    _expect_not_log "${_RRLOG}" "ScaffoldController" "nested-app-root: no finding names the scaffold controller"
+fi
+if _run "${FIXTURES}/nested-app-root-no-infoxml"; then
+    _expect_gate 14 "FAIL" "nested-app-root-no-infoxml: without appinfo/info.xml the directory is still this app's code"
+    _expect_log "${_RRLOG}" "ScaffoldController.php method=page" "nested-app-root-no-infoxml: scaffold#page reported as unrouted"
+fi
+
+echo
 printf '   passed: %d\n   failed: %d\n' "${_pass_n}" "${_fail_n}"
 [ "${_fail_n}" -eq 0 ] || exit 1
 echo

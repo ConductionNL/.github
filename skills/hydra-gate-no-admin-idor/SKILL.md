@@ -28,6 +28,8 @@ Real codebases centralise their authorisation one call-hop away: the routed meth
 1. Collect the class's **guard-bearing helpers** — a method is guard-bearing when its **name** reads like an auth predicate (`is*Admin` / `can*Access` / `has*Permission` / `assert*` / `guard*` / `deny*` / `verify*` / `authorize*` / `require*` / `ensure*` / `check*`) **or** its **body** performs a recognised auth action (throws, returns a 401/403/404, checks `isAdmin` / `getUser() === null`, …).
 2. Clear any routed `@NoAdminRequired` method that **invokes** such a helper **before its first data mutation**.
 
+A guard helper inherited from a trait that the class composes with `use <Trait>;` and that lives in the app's own `lib/` counts the same way (the trait's methods are judged by the same two tests); a trait that cannot be resolved adds nothing.
+
 Conservative by design: the helper must actually exist in the class and be invoked; a bare method name is never assumed to guard, and a guard called only *after* the write still flags (`test_guard_helper_after_mutation_still_flags`).
 
 ### Pattern 2 — OpenRegister data-layer RBAC delegation (ADR-022)

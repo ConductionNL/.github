@@ -15,11 +15,14 @@ TWO MODES
 ratchet   (the gate, on a delta base)
     For every unit the diff ADDS or CHANGES (a unit whose line range holds an
     added line), a finding when
-        NLOC > 15, McCabe > 5, or 3 or more parameters (constructors included)
+        NLOC > 15, McCabe > 5, or 3 or more parameters (PHP constructors left
+        out: their parameters are injected dependencies)
     (the five-star unit bounds; --max-nloc/--max-ccn/--max-params or
     HYDRA_GATE_SIG_MAX_NLOC/_CCN/_PARAMS change them)
     and for every duplicated fragment of 6 or more lines the diff INTRODUCES
-    (one occurrence of the clone has at least 6 added lines).
+    (one occurrence of the clone has at least 6 added lines, not counting a
+    PHP file's preamble: licence, namespace and use list). The report keeps
+    measuring both.
 
     A finding is NEW when the unit is new, or when the change pushed it over a
     bound or made an already-over unit worse. A changed unit that was already
@@ -157,8 +160,8 @@ LANG_OF_EXT = {
 
 # Ratchet bounds: a changed unit is a finding ABOVE these.
 # The five-star unit bounds every new or changed unit is held to (Ruben, 14 Dec 2026): at most 15 code
-# lines, McCabe at most 5, at most 2 parameters (constructors included). A value is a finding ABOVE its
-# bound. Override per run with --max-nloc / --max-ccn / --max-params or HYDRA_GATE_SIG_MAX_NLOC /
+# lines, McCabe at most 5, at most 2 parameters (PHP constructors left out, see is_constructor). A value is
+# a finding ABOVE its bound. Override per run with --max-nloc / --max-ccn / --max-params or HYDRA_GATE_SIG_MAX_NLOC /
 # HYDRA_GATE_SIG_MAX_CCN / HYDRA_GATE_SIG_MAX_PARAMS (the flag wins).
 RATCHET = {"nloc": 15, "ccn": 5, "params": 2}
 RATCHET_ENV = {"nloc": "HYDRA_GATE_SIG_MAX_NLOC", "ccn": "HYDRA_GATE_SIG_MAX_CCN", "params": "HYDRA_GATE_SIG_MAX_PARAMS"}
@@ -424,6 +427,12 @@ def scope_component_factory(definition):
 
 
 COMPONENTS_FROM_SCOPE = False
+# How a language whose modules all fall into one component enters the rating:
+# "unrated" (default, since 17 Nov 2026) leaves its independence and
+# entanglement out; "trivial" rates them as the estimator did before, fully
+# independent and not entangled, the counting floors recorded until then hold.
+SINGLE_COMPONENT = "unrated"
+SINGLE_COMPONENT_MODES = ("unrated", "trivial")
 
 
 def sigrid_yaml_excludes(app):
@@ -1616,7 +1625,7 @@ def rating_inputs(report):
         out["module_coupling"][lang] = {"loc": total, "above": above(s["module_coupling"], total)}
         ci = s["component_independence"]
         hidden = ci["hidden_loc"] if "hidden_loc" in ci else round(ci["hidden_share"] * total)
-        if s.get("warning"):
+        if s.get("warning") and SINGLE_COMPONENT != "trivial":
             continue
         out["component_independence"][lang] = {"loc": total, "above": [total - hidden]}
         out["component_entanglement"][lang] = {"loc": total, "value": s["component_entanglement"]["violation_degree"]}
@@ -1939,6 +1948,25 @@ class DepartedUnits:
         return None
 
 
+def is_constructor(lang, name):
+    """True for a PHP constructor, which the ratchet's parameter bound leaves out."""
+    return lang == "php" and name.rsplit("::", 1)[-1] == "__construct"
+
+
+PHP_TYPE_LINE = re.compile(r"^\s*(?:(?:final|abstract|readonly)\s+)*(?:class|interface|trait|enum)\b")
+
+
+def preamble(app, rel, changed):
+    """The line numbers of a PHP file's preamble (licence, namespace, use list) before its first
+    class, interface, trait or enum line. A shared use list is not a duplicated fragment for the ratchet."""
+    if changed.get(rel, (None,))[0] != "php":
+        return set()
+    for n, line in enumerate(read_text(os.path.join(app, rel)).splitlines(), 1):
+        if PHP_TYPE_LINE.match(line):
+            return set(range(1, n))
+    return set()
+
+
 def cmd_ratchet(args, lizard, jscpd_exe):
     app = args.app
     rc, mb = git(app, "merge-base", args.base_ref, "HEAD")
@@ -1958,7 +1986,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
 
     bounds, labels = ratchet_bounds(args)
     reader = UnitReader(lizard)
-    new_findings, inherited = [], []
+    new_findings, inherited, notes = [], [], []
     touched_units = 0
     added = {}
     heads, bases = {}, {}
@@ -1999,6 +2027,12 @@ def cmd_ratchet(args, lizard, jscpd_exe):
             for key, bound in bounds.items():
                 if u[key] <= bound:
                     continue
+                if key == "params" and is_constructor(lang, u["name"]):
+                    # A constructor's parameters are its injected dependencies: a note, never blocking.
+                    # The report and the floor still count them.
+                    if touched:
+                        notes.append({"file": rel, "line": u["start"], "unit": u["name"], "value": u[key]})
+                    continue
                 f = {"file": rel, "line": u["start"], "unit": u["name"], "metric": key,
                      "value": u[key], "rule": labels[key],
                      "before": before[key] if before else None}
@@ -2019,7 +2053,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         hits = []
         for occ in (c["a"], c["b"]):
             f, s, e = occ
-            if f in added and len(added[f] & c["code"][occ]) >= DUP_MIN_LINES:
+            if f in added and len((added[f] - preamble(app, f, changed)) & c["code"][occ]) >= DUP_MIN_LINES:
                 hits.append(occ)
         if hits:
             f, s, e = hits[0]
@@ -2035,6 +2069,9 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         was = f" (was {f['before']})" if f.get("before") is not None else ""
         extra = f", same as {f['other']}" if f.get("other") else ""
         print(f"  {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}{was}{extra}")
+    for f in notes:
+        print(f"  note (not blocking): {f['file']}:{f['line']} {f['unit']}: constructor with {f['value']} parameters "
+              f"(injected dependencies)")
     if inherited:
         print(f"  inherited, not counted: {len(inherited)} finding(s) on units this change did not touch "
               f"or did not make worse")
@@ -2076,9 +2113,15 @@ def main(argv):
     p.add_argument("--components-from-scope", action="store_true",
                    help="take the components from the analysis scope file (sigrid.yaml) when it declares "
                         "component_depth, component_base_dirs or components")
+    p.add_argument("--single-component", choices=SINGLE_COMPONENT_MODES, default="unrated",
+                   help="unrated (default): a language with one component has no independence or "
+                        "entanglement rating; trivial: rate it fully independent and not entangled, the "
+                        "counting of maintainability floors recorded before 17 Nov 2026 (floor_check.py "
+                        "passes it for such floors)")
     args = ap.parse_args(argv)
-    global COMPONENTS_FROM_SCOPE
+    global COMPONENTS_FROM_SCOPE, SINGLE_COMPONENT
     COMPONENTS_FROM_SCOPE = getattr(args, "components_from_scope", False)
+    SINGLE_COMPONENT = getattr(args, "single_component", "unrated")
     args.app = os.path.abspath(args.app)
     if args.mode == "report" and args.profile not in PROFILES:
         print(f"{GATE}: unknown profile '{args.profile}'; choose one of {', '.join(PROFILES)}")
