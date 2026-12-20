@@ -36,6 +36,10 @@ for d in /etc/php/$PHPV/cli/conf.d /etc/php/$PHPV/fpm/conf.d; do
 	[ -d "$d" ] && echo "pcov.enabled=0" > "$d/99-pcov-off.ini"
 done
 echo "apc.enable_cli=1" > /etc/php/$PHPV/cli/conf.d/99-apcu-cli.ini 2>/dev/null
+# Xdebug is installed for step debugging on the CLI, but the package enables it for every SAPI in develop mode.
+# Under php-fpm it adds ~60 ms to every request and ~250 ms to a page, which inflates every speed measurement
+# taken on this stack; keep it out of php-fpm (bin/refstack.sh on the state branch does the same).
+rm -f /etc/php/$PHPV/fpm/conf.d/*xdebug*.ini
 # nginx must serve .mjs as JavaScript, or module scripts fail to load.
 grep -q "text/javascript mjs" /etc/nginx/nginx.conf 2>/dev/null ||
 	sed -i 's#include /etc/nginx/mime.types;#include /etc/nginx/mime.types;\n\ttypes { text/javascript mjs; }#' /etc/nginx/nginx.conf
