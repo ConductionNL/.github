@@ -5625,6 +5625,12 @@ jobs:
           persist-credentials: false
           path: server/apps/${{ inputs.app-name }}
           fetch-depth: 0
+          # Without blobs, as in Changed paths and Coverage Baseline
+          # Protection: the history is read for commits and trees, and only
+          # the checked-out tree's files are fetched. openregister's full clone
+          # spent nine minutes in "Fetching the repository" before the run was
+          # cancelled (openregister#16484, run 50601947491).
+          filter: blob:none
 
       - name: Download shard test reports
         continue-on-error: true
