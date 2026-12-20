@@ -9757,6 +9757,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # Without blobs, as in Changed paths (000f18a): the step below reads
+          # commits and trees (`git diff --name-only`) and one file of the base
+          # branch (`git show`), which git fetches on demand. openregister's
+          # full clone (7,600+ branches) ran 15 minutes in "Fetching the
+          # repository" and was cancelled (openregister#16484, 20 Dec 2026).
+          filter: blob:none
       # .coverage-baseline is the conservative fail-safe floor — the ratchet
       # proper is the measured merge-base comparison in the phpunit job. This
       # job used to ban every manual change outright, which was coherent only
