@@ -4172,13 +4172,19 @@ jobs:
     # repos and read as unremarkable. `'' != 'false'` runs the tests instead.
     # The cost of the filter being broken is runner minutes; the cost of it
     # being trusted while broken is a verdict nobody notices is missing.
-    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
-    # static analysis and the frontend unit tests have not failed. A disabled
-    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once the
+    # frontend lint and unit tests have not failed. A disabled or path-skipped
+    # stage counts as passed ('skipped' is not 'failure').
+    # php-quality is NOT a stage gate here, nor on phpunit-canary (coordinator
+    # decision 20 Dec 2026): a lint red may not hide a test red. With it,
+    # openregister's inherited phpmd findings skipped every PHPUnit leg on main
+    # ('Coverage from 0 of 4 shards'), the 2026-08-04 procest shape described
+    # above. It stays in `needs:` for ordering; phpmd still fails the run
+    # through the Quality Report.
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
     # CANARY: towards releases the other pairs wait for `phpunit-canary`; a
     # skipped canary (reduced run, one-pair product) is not a failure.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # ── INSTALL ONLY ON A database-install-matrix LEG ───────────────────────
     #
@@ -5558,7 +5564,7 @@ jobs:
   # first by the PHPUnit row, so the skipped `phpunit` hides no green
   # (scripts/assert-no-producer-deletes-a-verdict.py, STAGE_GATES).
   phpunit-canary:
-    if: ${{ !cancelled() && needs.nextcloud-matrix.outputs.phpunit-canary == 'true' && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    if: ${{ !cancelled() && needs.nextcloud-matrix.outputs.phpunit-canary == 'true' && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "PHPUnit canary (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }})"
     needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check]
