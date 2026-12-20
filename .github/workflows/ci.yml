@@ -62,11 +62,22 @@ jobs:
       - name: PHP syntax
         run: |
           set -euo pipefail
-          fail=0
-          while IFS= read -r f; do
-            php -l "$f" > /dev/null 2>&1 || { echo "::error file=$f::PHP syntax error"; php -l "$f" || true; fail=1; }
-          done < <(git ls-files '*.php' | grep -v '^vendor/' | grep -v '^tests/fixtures/')
-          exit "$fail"
+          # Parallel batches. One serial `php -l` per file over ~20k files
+          # (openregister) outlived this job's 15-minute limit, so every main
+          # CI run of that app ended cancelled; batched it takes seconds.
+          # PHP >= 8.3 lints every file it is given; older PHP lints only the
+          # first, so there each call gets one file.
+          per=1
+          if php -r 'exit(PHP_VERSION_ID >= 80300 ? 0 : 1);'; then per=100; fi
+          git ls-files -z '*.php' \
+            | grep -zv -e '^vendor/' -e '^tests/fixtures/' \
+            | xargs -0 -r -n "$per" -P "$(nproc)" sh -c '
+                out=$(php -l "$@" 2>&1) && exit 0
+                printf "%s\n" "$out" | grep -v "^No syntax errors detected in "
+                printf "%s\n" "$out" | sed -n "s/^Errors parsing \(.*\)$/::error file=\1::PHP syntax error/p"
+                exit 1' _ \
+            || { echo "::error::PHP syntax errors, see above."; exit 1; }
+          echo "PHP syntax clean."
       - name: JSON parses
         run: |
           set -euo pipefail
