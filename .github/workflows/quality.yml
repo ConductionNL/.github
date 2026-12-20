@@ -11241,7 +11241,11 @@ jobs:
         run: |
           set -uo pipefail
 
-          TIP="$(gh api "repos/${RUN_REPO}/commits/${RUN_REF}" --jq .sha 2>/dev/null || true)"
+          # The ref is URL-encoded (feature/x has a slash) and only a full sha is
+          # accepted: on an error gh prints the error JSON to stdout, which used
+          # to land in TIP, break GITHUB_OUTPUT and read as "superseded".
+          TIP="$(gh api "repos/${RUN_REPO}/commits/$(jq -rn --arg r "$RUN_REF" '$r|@uri')" --jq .sha 2>/dev/null || true)"
+          [[ "$TIP" =~ ^[0-9a-f]{40}$ ]] || TIP=""
           SUPERSEDED=false
           if [ -n "$TIP" ] && [ "$TIP" != "$RUN_SHA" ]; then
             SUPERSEDED=true
@@ -12055,7 +12059,11 @@ jobs:
             exit 0
           fi
 
-          TIP="$(gh api "repos/${RUN_REPO}/commits/${RUN_REF}" --jq .sha 2>/dev/null || true)"
+          # The ref is URL-encoded (feature/x has a slash) and only a full sha is
+          # accepted: on an error gh prints the error JSON to stdout, which used
+          # to land in TIP, break GITHUB_OUTPUT and read as "superseded".
+          TIP="$(gh api "repos/${RUN_REPO}/commits/$(jq -rn --arg r "$RUN_REF" '$r|@uri')" --jq .sha 2>/dev/null || true)"
+          [[ "$TIP" =~ ^[0-9a-f]{40}$ ]] || TIP=""
           if [ -n "$TIP" ] && [ "$TIP" != "$RUN_SHA" ]; then
             echo "::notice::Test job(s) did not run, but this run has been SUPERSEDED (${RUN_REF} is now at ${TIP:0:7}, this run is ${RUN_SHA:0:7}). The newer run is the one whose verdict counts — staying quiet."
             exit 0
@@ -12177,7 +12185,11 @@ jobs:
         run: |
           set -uo pipefail
 
-          TIP="$(gh api "repos/${RUN_REPO}/commits/${RUN_REF}" --jq .sha 2>/dev/null || true)"
+          # The ref is URL-encoded (feature/x has a slash) and only a full sha is
+          # accepted: on an error gh prints the error JSON to stdout, which used
+          # to land in TIP, break GITHUB_OUTPUT and read as "superseded".
+          TIP="$(gh api "repos/${RUN_REPO}/commits/$(jq -rn --arg r "$RUN_REF" '$r|@uri')" --jq .sha 2>/dev/null || true)"
+          [[ "$TIP" =~ ^[0-9a-f]{40}$ ]] || TIP=""
 
           if [ -n "$TIP" ] && [ "$TIP" != "$RUN_SHA" ]; then
             echo "::notice::Job(s) cancelled, but this run has been SUPERSEDED (${RUN_REF} is now at ${TIP:0:7}, this run is ${RUN_SHA:0:7}). Concurrency cancellation of an outdated run is not a defect — staying quiet."
