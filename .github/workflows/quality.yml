@@ -1908,8 +1908,12 @@ jobs:
 
           # Fallback, bounded so its worst case fits this job's cap:
           # 3 × (120s + 180s) + 2 × 10s ≈ 15.3 min against timeout-minutes: 20.
+          # A third-party source on the image (packages.microsoft.com answered 403 on
+          # ubuntu 26.04 runners, 20 Dec 2026) makes `apt-get update` exit non-zero
+          # although the Ubuntu indexes refreshed; only the install decides.
           for attempt in 1 2 3; do
-            if timeout 120 sudo apt-get update -q && timeout 180 sudo apt-get install -y -q libxml2-utils; then
+            timeout 120 sudo apt-get update -q || echo "::warning::apt-get update reported an error (often one unreachable third-party source); trying the install anyway."
+            if timeout 180 sudo apt-get install -y -q libxml2-utils; then
               exit 0
             fi
             echo "::warning::apt attempt ${attempt}/3 failed or timed out; retrying."
@@ -11224,8 +11228,10 @@ jobs:
             exit 0
           fi
 
+          # As in 'Install xmllint': one unreachable third-party source fails the update, only the install decides.
           for attempt in 1 2 3; do
-            if timeout 300 sudo apt-get update -q && timeout 300 sudo apt-get install -y -q pandoc wkhtmltopdf; then
+            timeout 300 sudo apt-get update -q || echo "::warning::apt-get update reported an error; trying the install anyway."
+            if timeout 300 sudo apt-get install -y -q pandoc wkhtmltopdf; then
               echo "available=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
