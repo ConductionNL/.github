@@ -100,7 +100,7 @@ loaded or installed into the tool cache (HYDRA_GATE_TOOLS_DIR, default
 ~/.cache/hydra-gates/tools) and any other version is refused. Set
 HYDRA_GATE_SIG_NO_INSTALL=1 to forbid the install.
 
-Four lizard traps are handled here:
+Five lizard traps are handled here:
   * PHP parameter counts: lizard's PHP reader keeps only the last parameter in
     `parameters`. The count is the number of unique `$names` in `long_name`.
   * Vue files: only the <script> blocks are read, with the file's own line
@@ -108,6 +108,9 @@ Four lizard traps are handled here:
     template handler or a quote in an HTML comment hid every unit of a file.
   * `get()` / `set()` method shorthand made lizard's JavaScript and TypeScript
     readers drop every unit of the file; the name is aliased while lizard reads.
+  * PHP decision points that branch nothing: a named argument `case:` was read
+    as a switch case and the `?` of a nullable type as a ternary; both are
+    blanked before lizard reads the file.
   * Crashes: lizard raises on some files (a Vue component in openconnector).
     Each file is analysed on its own with a time limit, and a file lizard
     cannot read is listed as skipped, never silently dropped.
@@ -604,6 +607,17 @@ def unit_params(lang, func):
 VUE_BLOCK = re.compile(r"<!--.*?--!?>|<script\b[^>]*>(.*?)</script\b[^>]*>", re.S | re.I)
 ACCESSOR_SHORTHAND = re.compile(r"(?<![\w$.])(get|set)(?=\s*\()")
 ACCESSOR_ALIAS = "__sig_accessor_"
+# Two PHP tokens lizard's PHP reader counts as decision points although they
+# branch nothing (measured on lizard 1.24.3): a named argument called `case`
+# (`$this->agrees(case: $row)`) is read as a switch `case`, and the `?` of a
+# nullable type (`?array $x`, `): ?string`) as a ternary. Both are blanked to
+# same-length text before lizard reads PHP, so line and column numbers hold.
+# A real `case X:` has a value before its colon and a real ternary follows an
+# expression, never `(`, `,`, `):` or a property modifier, so neither matches.
+PHP_NAMED_CASE = re.compile(r"([(,]\s*)case(\s*:(?!:))")
+PHP_NULLABLE_TYPE = re.compile(
+    r"((?:[(,]|\)\s*:|\b(?:public|protected|private|readonly|var|static))\s*)\?(?=\s*[A-Za-z_\\])"
+)
 
 
 def vue_script(code):
@@ -646,6 +660,9 @@ class UnitReader:
             name = rel + ext
         if lang in ("vue", "javascript", "typescript"):
             code = ACCESSOR_SHORTHAND.sub(ACCESSOR_ALIAS + r"\1", code)
+        if lang == "php":
+            code = PHP_NAMED_CASE.sub(r"\1kase\2", code)
+            code = PHP_NULLABLE_TYPE.sub(r"\1 ", code)
         use_alarm = hasattr(signal, "SIGALRM")
         if use_alarm:
             old = signal.signal(signal.SIGALRM, _alarm)

@@ -133,6 +133,26 @@ class Units(unittest.TestCase):
         (u,) = self.reader.units("A.php", "php", src)
         self.assertEqual(u["params"], 5)
 
+    def test_php_named_case_argument_is_not_a_decision_point(self):
+        named = "<?php\nclass A {\n    public function f(array $x): bool {\n        return $this->g(case: $x, b: 1);\n    }\n}\n"
+        (u,) = self.reader.units("A.php", "php", named)
+        self.assertEqual(u["ccn"], 1)
+        # Control: a real switch case still counts.
+        switch = "<?php\nclass A {\n    public function f(int $x): int {\n        switch ($x) { case 1: return 1; default: return 0; }\n    }\n}\n"
+        (u,) = self.reader.units("A.php", "php", switch)
+        self.assertEqual(u["ccn"], 2)
+
+    def test_php_nullable_types_are_not_decision_points(self):
+        src = ("<?php\nclass A {\n    private ?string $p = null;\n"
+               "    public function f(?array $x, ?\\Foo $y = null): ?string {\n        return $this->g(a: $x, b: $y);\n    }\n}\n")
+        got = {u["name"]: u for u in self.reader.units("A.php", "php", src)}
+        self.assertEqual(got["A::f"]["ccn"], 1)
+        self.assertEqual(got["A::f"]["params"], 2)
+        # Control: a real ternary, also one right after a nullable parameter, still counts.
+        tern = "<?php\nclass A {\n    public function f(?array $x): int {\n        return $x === null ? 0 : count($x);\n    }\n}\n"
+        (u,) = self.reader.units("A.php", "php", tern)
+        self.assertEqual(u["ccn"], 2)
+
     def test_code_lines_skip_licence_headers_and_comments(self):
         php = "<?php\n/**\n * SPDX-License-Identifier: EUPL-1.2\n */\n\ndeclare(strict_types=1);\n// note\n$a = 1; // end\n"
         self.assertEqual(sig.code_lines(php, "php"), {1, 6, 8})
