@@ -1839,24 +1839,32 @@ jobs:
         run: |
           echo "::warning::REUSE reported findings. Not blocking yet — set reuse-blocking: true once this app ships a REUSE.toml and a LICENSES/ directory."
 
-      # The numbers behind the Quality Report's REUSE cell: files with licence
-      # information of all files, and the licence texts LICENSES/ lacks. The
-      # action prints its result only to the log, so this asks the image it
-      # runs (fsfe/reuse:5) for JSON and keeps the totals. A count for the
-      # report: it must never fail the job.
+      # The numbers behind the Quality Report's REUSE cell: files with both
+      # copyright and licence information of all files, the licence texts
+      # LICENSES/ lacks, and how many other findings the lint has. The action
+      # prints its result only to the log, so this asks the reuse release its
+      # image is built from for JSON and keeps the totals. Pinned by digest,
+      # like the actions. A count for the report: it must never fail the job.
       - name: Count REUSE findings
         if: ${{ always() && (steps.lint.outcome == 'success' || steps.lint.outcome == 'failure') }}
         continue-on-error: true
         run: |
           mkdir -p quality-results
-          docker run --rm --volume "${GITHUB_WORKSPACE}:/data" fsfe/reuse:5 lint --json > "${RUNNER_TEMP}/reuse-lint.json" || true
+          docker run --rm --volume "${GITHUB_WORKSPACE}:/data" \
+            fsfe/reuse:5.1.1@sha256:11eb8a423ea82776bc2890bb255b61736bec277ef6e2141f8c91d6d88864f9da \
+            lint --json > "${RUNNER_TEMP}/reuse-lint.json" || true
           python3 - "${RUNNER_TEMP}/reuse-lint.json" > quality-results/reuse.json <<'PYEOF' || rm -f quality-results/reuse.json
           import json, sys
           lint = json.load(open(sys.argv[1], encoding="utf-8"))
           summary, bad = lint["summary"], lint.get("non_compliant") or {}
-          json.dump({"files": int(summary["files_total"]), "licensed": int(summary["files_with_licensing_info"]),
+          counted = ("missing_licenses", "bad_licenses", "missing_copyright_info", "missing_licensing_info")
+          incomplete = set(bad.get("missing_copyright_info") or []) | set(bad.get("missing_licensing_info") or [])
+          json.dump({"files": int(summary["files_total"]), "complete": int(summary["files_total"]) - len(incomplete),
+                     "licensed": int(summary["files_with_licensing_info"]),
+                     "copyrighted": int(summary["files_with_copyright_info"]),
                      "missing_licenses": sorted(bad.get("missing_licenses") or {}),
-                     "bad_licenses": len(bad.get("bad_licenses") or {})}, sys.stdout)
+                     "bad_licenses": len(bad.get("bad_licenses") or {}),
+                     "other": sum(len(v or []) for k, v in bad.items() if k not in counted)}, sys.stdout)
           PYEOF
 
       - name: Record result
@@ -2905,9 +2913,12 @@ jobs:
         run: |
           # What the Quality Report's Security cell says beyond the exit code:
           # whether the audit ran at all, and how many advisories it found.
-          # Counts only, never package names: the report is public, and a list
-          # of vulnerable packages there is a list of targets. The names stay
-          # in this log. Absolute path, because the npm leg `cd`s.
+          # Counts only, never package names: the report comment is pushed to
+          # every watcher and stays on the pull request, and a list of
+          # vulnerable packages there is broadcast before it is fixed. The
+          # names are in this log, which has to be looked up and expires with
+          # the run. Not secrecy: in a public repository the log is public too.
+          # Absolute path, because the npm leg `cd`s.
           audit_note() {
             mkdir -p "${GITHUB_WORKSPACE}/quality-results"
             printf '%s\n' "$2" > "${GITHUB_WORKSPACE}/quality-results/$1-audit.json"
@@ -3019,7 +3030,11 @@ jobs:
                 return 0
               fi
               cd "$FRONTEND_PATH" || return $?
-              npm ci || { rc=$?; audit_note npm '{"audited": false, "reason": "npm ci failed"}'; return "$rc"; }
+              # Written first and replaced once the audit runs, so the guard
+              # below stays the plain `|| return $?` that
+              # scripts/test-consolidated-tool-legs.py removes in its control.
+              audit_note npm '{"audited": false, "reason": "npm ci failed"}'
+              npm ci || return $?
               # Tolerate an unavailable npm advisory endpoint: npm is retiring
               # the audits/quick endpoint and it intermittently 400s ("audit
               # endpoint returned an error" / "Invalid package tree"). That is an
@@ -11725,10 +11740,12 @@ jobs:
       # off) therefore reads ✅ with the finding on a ⚠️ line, never ❌ for a
       # job that is green and never a bare ✅ over findings.
       #
-      # Security and License give counts only, never package names: the
-      # report is public, and which dependency is vulnerable, or breaks which
-      # licence, is exposure before there is time to fix it. The names stay in
-      # each job's log.
+      # Security and License give counts only, never package names. The report
+      # comment is pushed to every watcher and stays on the pull request, so a
+      # list of which dependency is vulnerable, or breaks which licence, is
+      # broadcast before there is time to fix it. The names are in each job's
+      # log, which has to be looked up and expires with the run. This is about
+      # prominence, not secrecy: in a public repository the log is public too.
       #
       # Exported as *_CELL for "Generate report"; an empty or absent one keeps
       # the row's plain icon, so an older run or a missing file changes
@@ -11775,16 +11792,19 @@ jobs:
                   if audit.get("reason") == "disabled":
                       return "⏭️"
                   return f"{'⏭️' if ok else '❌'} not audited — {audit.get('reason') or 'see the log'}"
+              # npm audits at --audit-level=critical, so its count names that bar;
+              # composer counts every advisory it found.
               advisories = int(audit.get("advisories") or 0)
+              word = "critical advisory" if eco == "npm" else "advisory"
               if advisories:
-                  head = f"❌ {plural(advisories, 'advisory', 'advisories')}"
+                  head = f"❌ {plural(advisories, word, word[:-1] + 'ies')}"
               elif ok:
                   head = "✅"
               else:
                   return ""
               lines = []
               if audit.get("below_bar"):
-                  head += f" · {int(audit['below_bar'])} found below the critical bar"
+                  head += f"{' ·' if advisories else ''} {int(audit['below_bar'])} below critical"
               if audit.get("abandoned"):
                   head = "✅ no advisories" if head == "✅" else head
                   lines.append(f"⚠️ {plural(int(audit['abandoned']), 'abandoned package')}, not blocking")
@@ -11827,17 +11847,22 @@ jobs:
                   if outcome == "failure" and not blocking:
                       return "✅ not blocking (`reuse-blocking: false`)<br>⚠️ findings, see the log"
                   return ""
-              head = f"{counts['licensed']}/{counts['files']} files"
+              # Files with both copyright and licence information, of all files.
+              head = f"{counts.get('complete', counts['licensed'])}/{counts['files']} files"
               if outcome == "success":
                   return f"✅ {head}"
               problems = []
               if counts["files"] > counts["licensed"]:
                   problems.append(f"{counts['files'] - counts['licensed']} files without licence information")
+              if counts["files"] > counts.get("copyrighted", counts["files"]):
+                  problems.append(f"{counts['files'] - counts['copyrighted']} files without copyright information")
               missing = counts.get("missing_licenses") or []
               if missing:
                   problems.append(f"{plural(len(missing), 'licence text')} missing: {', '.join(missing)}")
               if counts.get("bad_licenses"):
                   problems.append(f"{plural(counts['bad_licenses'], 'licence')} not on the SPDX list")
+              if counts.get("other"):
+                  problems.append(f"{plural(counts['other'], 'other finding')}, see the log")
               problems = problems or ["findings, see the log"]
               if not blocking:
                   if len(problems) == 1:
@@ -12095,9 +12120,10 @@ jobs:
           # and pandoc both render &nbsp; inside a table cell.
           sed -i -E '/^\| /s/(✅|❌|⚠️|⏭️|⏹️|🚨) /\1\&nbsp;/g' "$REPORT"
 
-          # Denied licences are counted in the table and named only in the
-          # license job's log: the report is public, and a list of which
-          # dependency breaks which licence is exposure before it is fixed.
+          # Denied licences are counted in the table and named in the license
+          # job's log, not in this comment: the comment is pushed to every
+          # watcher and stays, the log has to be looked up and expires. See
+          # "Compute row details".
 
           # Coverage (if available)
           if [ -f "coverage/clover.xml" ]; then

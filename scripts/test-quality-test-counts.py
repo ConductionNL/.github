@@ -165,6 +165,10 @@ MUTATIONS = [
      "rows-security-disabled", "a disabled toolchain shown as not audited"),
     ("rows", "if not blocking:", "if False:",
      "rows-reuse-nonblocking", "a non-blocking REUSE finding shown as ❌"),
+    ("rows", 'if counts.get("other"):', "if False:",
+     "rows-reuse-other", "lint findings outside the counted kinds hidden behind a full count"),
+    ("rows", 'word = "critical advisory" if eco == "npm" else "advisory"', 'word = "advisory"',
+     "rows-security-npm-critical", "npm's critical-only count read as every advisory"),
     ("rows", 'if os.environ.get("LOCKFILE_BLOCKING") == "true":', "if True:",
      "rows-lockfile-nonblocking", "a non-blocking lockfile desync shown as ❌"),
     ("rows", 'if result("results/result-app-check-code/app-check-code.txt") == "success":', "if False:",
@@ -877,8 +881,12 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
              "SECURITY_COMPOSER_CELL", "❌ 2 advisories")
     row_case("rows-security-abandoned", {f"{sec}.txt": "success", f"{sec}-audit.json": {"audited": True, "advisories": 0, "abandoned": 1}},
              "SECURITY_COMPOSER_CELL", "✅ no advisories<br>⚠️ 1 abandoned package, not blocking")
+    # npm audits at the critical bar, so its cell names that bar; with no count
+    # before it, the count below the bar needs no leading separator.
     row_case("rows-security-below-bar", {f"{npm}.txt": "success", f"{npm}-audit.json": {"audited": True, "advisories": 0, "below_bar": 4}},
-             "SECURITY_NPM_CELL", "✅ · 4 found below the critical bar")
+             "SECURITY_NPM_CELL", "✅ 4 below critical")
+    row_case("rows-security-npm-critical", {f"{npm}.txt": "failure", f"{npm}-audit.json": {"audited": True, "advisories": 1, "below_bar": 4}},
+             "SECURITY_NPM_CELL", "❌ 1 critical advisory · 4 below critical")
     row_case("rows-security-clean", {f"{npm}.txt": "success", f"{npm}-audit.json": {"audited": True, "advisories": 0, "below_bar": 0}},
              "SECURITY_NPM_CELL", "✅")
 
@@ -903,19 +911,27 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
              {"results/result-app-check-code/app-check-code.txt": "failure", "results/result-app-check-code/app-check-code.json": code_files},
              "CHECK_CODE_CELL", f"❌ {found}")
 
-    reuse = {"files": 4941, "licensed": 1697, "missing_licenses": ["AGPL-3.0-or-later", "EUPL-1.2"], "bad_licenses": 0}
-    # A non-blocking finding keeps the job's ✅; the findings are on ⚠️ lines.
+    counts = lambda files, complete, licensed, copyrighted, missing=(), other=0: {  # noqa: E731
+        "files": files, "complete": complete, "licensed": licensed, "copyrighted": copyrighted,
+        "missing_licenses": list(missing), "bad_licenses": 0, "other": other}
+    # Line 1 counts files with both copyright and licence information. A
+    # non-blocking finding keeps the job's ✅; the findings are on ⚠️ lines.
     row_case("rows-reuse-nonblocking",
-             {"results/result-reuse/reuse.txt": "failure", "results/result-reuse/reuse.json": reuse},
-             "REUSE_CELL", "✅ 1697/4941 files<br>⚠️ not blocking:<br>• 3244 files without licence information"
-             "<br>• 2 licence texts missing: AGPL-3.0-or-later, EUPL-1.2", {"REUSE_BLOCKING": "false"})
-    row_case("rows-reuse-blocking",
              {"results/result-reuse/reuse.txt": "failure",
-              "results/result-reuse/reuse.json": {"files": 130, "licensed": 118, "missing_licenses": [], "bad_licenses": 0}},
+              "results/result-reuse/reuse.json": counts(4941, 1696, 1697, 1696, ["AGPL-3.0-or-later", "EUPL-1.2"])},
+             "REUSE_CELL", "✅ 1696/4941 files<br>⚠️ not blocking:<br>• 3244 files without licence information"
+             "<br>• 3245 files without copyright information<br>• 2 licence texts missing: AGPL-3.0-or-later, EUPL-1.2",
+             {"REUSE_BLOCKING": "false"})
+    row_case("rows-reuse-blocking",
+             {"results/result-reuse/reuse.txt": "failure", "results/result-reuse/reuse.json": counts(130, 118, 118, 130)},
              "REUSE_CELL", "❌ 118/130 files<br>12 files without licence information", {"REUSE_BLOCKING": "true"})
+    # Every file complete, the lint still red (an unused or deprecated licence,
+    # a read error): the cell says why instead of a bare full count.
+    row_case("rows-reuse-other",
+             {"results/result-reuse/reuse.txt": "failure", "results/result-reuse/reuse.json": counts(130, 130, 130, 130, other=2)},
+             "REUSE_CELL", "❌ 130/130 files<br>2 other findings, see the log", {"REUSE_BLOCKING": "true"})
     row_case("rows-reuse-clean",
-             {"results/result-reuse/reuse.txt": "success",
-              "results/result-reuse/reuse.json": {"files": 130, "licensed": 130, "missing_licenses": [], "bad_licenses": 0}},
+             {"results/result-reuse/reuse.txt": "success", "results/result-reuse/reuse.json": counts(130, 130, 130, 130)},
              "REUSE_CELL", "✅ 130/130 files")
 
     lock = {"results/result-lockfile-sync/lockfile-sync.txt": "failure",
