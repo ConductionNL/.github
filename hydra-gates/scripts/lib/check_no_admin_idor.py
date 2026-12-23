@@ -3056,6 +3056,138 @@ def _delegated_guard_methods(cleaned: str, src: str, guard_map: dict) -> set:
     return known
 
 
+# Local-instance collaborators (openregister gate 7, 23 Dec 2026). A controller
+# that splits its work into per-request helpers does not inject them; it
+# builds one in the method body and calls it there:
+#
+#     $statistics = new DeletedStatistics(services: $this->services);
+#     ... $statistics->deletedCounts() ...
+#
+#     $calls = $this->brokerCalls();            // private function brokerCalls(): CredentialBrokerCalls
+#     return $calls->brokered(...);
+#
+#     (new DeletedListing(...))->listing(...)
+#
+# Pattern 4 only reads typed PROPERTIES, so every one of these stayed flagged
+# however well the helper guards. The type is taken from the `new` expression
+# itself, or from the DECLARED return type of a same-class factory, resolved to
+# a real file exactly as a property type is. A variable assigned more than
+# once, or from anything else, resolves to nothing (fail closed).
+#
+# Inside OpenRegister a local helper method also counts when it reads through
+# OR's RBAC-enforcing data layer (ObjectService or a *Mapper), closed over
+# same-class calls: the rule `_collect_guard_helpers` already applies to a
+# same-class helper, one class out. Unlike that rule it is VETOED by a literal
+# `_rbac: false` anywhere in the method, so a helper that switches RBAC off
+# clears nothing.
+_LOCAL_NEW_ASSIGN_RE = re.compile(
+    r"\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+\\?"
+    r"([A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*)\s*\("
+)
+_LOCAL_FACTORY_ASSIGN_RE = re.compile(
+    r"\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\$this\s*->\s*"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*;"
+)
+_LOCAL_ANY_ASSIGN_TEMPLATE = r"\$%s\s*(?:=(?!=)|\.=|\?\?=)"
+_INLINE_NEW_CALL_RE = re.compile(
+    r"\(\s*new\s+\\?([A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*)\s*\("
+)
+_FACTORY_RETURN_TEMPLATE = (
+    r"\bfunction\s+%s\s*\(\s*\)\s*:\s*\\?"
+    r"([A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*)\b"
+)
+_LOCAL_GUARD_CACHE: dict = {}
+
+
+def _or_rbac_reading_methods(class_file: str) -> set:
+    """OpenRegister only: methods of *class_file* reading through OR's RBAC data layer."""
+    try:
+        with open(class_file, encoding="utf-8") as fh:
+            cleaned = _strip_strings_and_comments(fh.read())
+    except OSError:
+        return set()
+    if not _OR_NAMESPACE_RE.search(cleaned):
+        return set()
+    spans = list(_all_method_spans(cleaned))
+    vetoed = {name for name, s, e in spans
+              if _RBAC_DISABLED_RE.search(cleaned[s:e])}
+    seeds = {name for name, s, e in spans
+             if name not in vetoed and _OR_RBAC_ACCESS_RE.search(cleaned[s:e])}
+    changed = True
+    while changed:
+        changed = False
+        for name, s, e in spans:
+            if name in seeds or name in vetoed:
+                continue
+            if _calls_guard_helper_before_mutation(cleaned[s:e], seeds):
+                seeds.add(name)
+                changed = True
+    return seeds
+
+
+def _local_type_guards(type_name: str, path: str) -> set:
+    """Guard-bearing methods of class *type_name*, resolved from *path*'s app."""
+    short = type_name.rsplit("\\", 1)[-1]
+    if short.lower() in _COLLABORATOR_SKIP_TYPES:
+        return set()
+    key = (os.path.abspath(path), short)
+    cached = _LOCAL_GUARD_CACHE.get(key)
+    if cached is not None:
+        return cached
+    root = _app_root_for(path)
+    guards: set = set()
+    if root is not None:
+        index = _class_index(root)
+        decl_re = re.compile(_CLASS_DECL_TEMPLATE % re.escape(short))
+        for candidate in _collaborator_class_files(short, path, index, decl_re):
+            guards |= _collaborator_guard_methods(candidate, _COLLABORATOR_MAX_DEPTH)
+            guards |= _or_rbac_reading_methods(candidate)
+    _LOCAL_GUARD_CACHE[key] = guards
+    return guards
+
+
+def _calls_local_collaborator_guard_before_mutation(body: str, cleaned: str,
+                                                    path: str) -> bool:
+    """True when *body* calls a guard of a helper it builds itself, before its first write."""
+    mutation = _MUTATION_RE.search(body)
+    limit = mutation.start() if mutation is not None else len(body)
+
+    def _guarded_call(receiver_re: str, guards: set, start: int) -> bool:
+        for method in guards:
+            call_re = re.compile(receiver_re + r"\s*->\s*" + re.escape(method) + r"\s*\(")
+            m = call_re.search(body, start)
+            if m is not None and m.start() < limit:
+                return True
+        return False
+
+    local_types: dict = {}
+    for m in _LOCAL_NEW_ASSIGN_RE.finditer(body):
+        local_types.setdefault(m.group(1), []).append((m.group(2), m.end()))
+    for m in _LOCAL_FACTORY_ASSIGN_RE.finditer(body):
+        ret = re.search(_FACTORY_RETURN_TEMPLATE % re.escape(m.group(2)), cleaned)
+        if ret is not None:
+            local_types.setdefault(m.group(1), []).append((ret.group(1), m.end()))
+    for var, assigned in local_types.items():
+        # One assignment only: a reassigned variable has no single type.
+        if len(assigned) != 1:
+            continue
+        if len(re.findall(_LOCAL_ANY_ASSIGN_TEMPLATE % re.escape(var), body)) != 1:
+            continue
+        type_name, end = assigned[0]
+        guards = _local_type_guards(type_name, path)
+        if guards and _guarded_call(r"\$" + re.escape(var) + r"\b", guards, end):
+            return True
+    for m in _INLINE_NEW_CALL_RE.finditer(body):
+        close = _matching_close(body, m.start())
+        if close == -1:
+            continue
+        guards = _local_type_guards(m.group(1), path)
+        tail = re.match(r"\s*->\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(", body[close + 1:])
+        if guards and tail is not None and tail.group(1) in guards and m.start() < limit:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Pattern 2 — OpenRegister data-layer RBAC delegation (ADR-022)
 # ---------------------------------------------------------------------------
@@ -4571,6 +4703,9 @@ def scan_file(path: str) -> int:
         if _calls_collaborator_guard_before_mutation(body, collaborator_guards):
             continue
         if _calls_guard_helper_before_mutation(body, delegated_guards):
+            continue
+        if _calls_local_collaborator_guard_before_mutation(
+                cleaned[body_start:body_end], cleaned, path):
             continue
 
         # ---- Pattern 2: OpenRegister data-layer RBAC delegation ---------

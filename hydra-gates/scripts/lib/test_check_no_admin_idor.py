@@ -1518,6 +1518,7 @@ def _scan_app(controller_src: str, collaborators: dict) -> list[str]:
         cni._CLASS_INDEX_CACHE.clear()
         cni._COLLABORATOR_GUARD_CACHE.clear()
         cni._IMPLEMENTERS_CACHE.clear()
+        cni._LOCAL_GUARD_CACHE.clear()
         buf = io.StringIO()
         with redirect_stdout(buf):
             cni.scan_file(str(ctl))
@@ -4363,6 +4364,147 @@ class NestedCollaboratorGuardTest(unittest.TestCase):
         )
         out = _scan_app(src, _DESK_CLASSES)
         self.assertEqual(len(out), 1)
+
+
+# openregister's DeletedController / CredentialController shapes (gate 7,
+# 23 Dec 2026): the helper is built in the method body, not injected.
+_STATS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class TrashStatistics {
+    public function counts() {
+        return $this->rows(scoped: $this->scoped);
+    }
+
+    private function rows(bool $scoped) {
+        return $this->objectEntityMapper->countDeleted(_rbac: $scoped);
+    }
+
+    public function everything() {
+        return $this->objectEntityMapper->countDeleted(_rbac: false);
+    }
+
+    public function label() {
+        return 'trash';
+    }
+}
+"""
+
+_BROKER = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class BrokerCalls {
+    public function checked(string $id) {
+        if ($this->owner($id) !== $this->uid) {
+            return new JSONResponse(['message' => 'Forbidden'], Http::STATUS_FORBIDDEN);
+        }
+        return null;
+    }
+
+    public function raw(string $id) {
+        return $this->http->get($id);
+    }
+}
+"""
+
+_LOCAL_CLASSES = {"TrashStatistics": _STATS, "BrokerCalls": _BROKER}
+
+
+def _local_controller(body: str, extra: str = "") -> str:
+    return """\
+<?php
+namespace OCA\\OpenRegister\\Controller;
+
+class TestController {
+    /**
+     * @NoAdminRequired
+     */
+    public function act(string $id) {
+%s
+    }
+
+    private function calls(): BrokerCalls {
+        return new BrokerCalls();
+    }
+%s
+}
+""" % (body, extra)
+
+
+class LocalCollaboratorGuardTest(unittest.TestCase):
+    """A guard reached through a helper the method builds itself."""
+
+    def test_new_assigned_to_a_local_clears(self):
+        src = _local_controller(
+            "        $stats = new TrashStatistics(services: $this->services);\n"
+            "        return $stats->counts();"
+        )
+        self.assertEqual(_scan_app(src, _LOCAL_CLASSES), [])
+
+    def test_inline_new_clears(self):
+        src = _local_controller(
+            "        return (new TrashStatistics(services: $this->services))->counts();"
+        )
+        self.assertEqual(_scan_app(src, _LOCAL_CLASSES), [])
+
+    def test_typed_factory_clears(self):
+        src = _local_controller(
+            "        $calls = $this->calls();\n"
+            "        $refusal = $calls->checked($id);\n"
+            "        return $refusal ?? $calls->raw($id);"
+        )
+        self.assertEqual(_scan_app(src, _LOCAL_CLASSES), [])
+
+    def test_rbac_false_read_stays_flagged(self):
+        """The negative fixture: an OR read that switches RBAC off guards nothing."""
+        src = _local_controller(
+            "        $stats = new TrashStatistics(services: $this->services);\n"
+            "        return $stats->everything();"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_unguarded_local_method_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = $this->calls();\n"
+            "        return $calls->raw($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_reassigned_local_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = new BrokerCalls();\n"
+            "        $calls = $this->other;\n"
+            "        $calls->checked($id);\n"
+            "        return $calls->raw($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_unresolvable_type_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = new MissingCalls();\n"
+            "        $calls->checked($id);\n"
+            "        return $calls->raw($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_untyped_factory_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = $this->loose();\n"
+            "        $calls->checked($id);\n"
+            "        return $calls->raw($id);",
+            "\n    private function loose() {\n        return new BrokerCalls();\n    }\n",
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_guard_after_the_write_stays_flagged(self):
+        src = _local_controller(
+            "        $this->store->delete($id);\n"
+            "        $calls = $this->calls();\n"
+            "        return $calls->checked($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
 
 
 if __name__ == "__main__":
