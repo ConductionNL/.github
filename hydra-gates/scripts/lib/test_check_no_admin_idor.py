@@ -4227,5 +4227,143 @@ class TestController extends Controller {{
 # is never even defined, let alone collected: the run reports OK on a smaller
 # suite, which reads exactly like a passing full one. (Adding two tests under a
 # trailing main block took the CI count from 169 to 169.)
+# openregister's ArchivalController shape (gate 7, 23 Dec 2026): the controller
+# holds a composite (`ArchivalDesks`) whose PUBLIC properties are the desks,
+# and every desk delegates to the shared `ArchivalAccess` guard.
+_ACCESS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class ArchivalAccess {
+    public function checkArchivistRole() {
+        if ($this->groupManager->isInGroup($this->uid, 'archivaris') === false) {
+            return new JSONResponse(['error' => 'Forbidden'], Http::STATUS_FORBIDDEN);
+        }
+        return null;
+    }
+
+    public function describe() {
+        return ['role' => 'archivaris'];
+    }
+}
+"""
+
+_ASSIGNMENTS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class ArchivalAssignments {
+    public function __construct(
+        private readonly ArchivalAccess $access,
+    ) {
+    }
+
+    public function assignFor(string $id, string $reviewer) {
+        $refusal = $this->access->checkArchivistRole();
+        if ($refusal !== null) {
+            return $refusal;
+        }
+        return $this->store->assign($id, $reviewer);
+    }
+
+    public function assignUnchecked(string $id, string $reviewer) {
+        return $this->store->assign($id, $reviewer);
+    }
+}
+"""
+
+_DESKS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class ArchivalDesks {
+    public readonly ArchivalAccess $access;
+    public readonly ArchivalAssignments $assignments;
+    private readonly ArchivalAccess $hidden;
+}
+"""
+
+_DESK_CLASSES = {
+    "ArchivalAccess": _ACCESS,
+    "ArchivalAssignments": _ASSIGNMENTS,
+    "ArchivalDesks": _DESKS,
+}
+
+
+def _desk_controller(body: str) -> str:
+    return """\
+<?php
+namespace OCA\\OpenRegister\\Controller;
+
+class TestController {
+    private readonly ArchivalDesks $desks;
+
+    /**
+     * @NoAdminRequired
+     */
+    public function act(string $id, string $reviewer) {
+%s
+    }
+}
+""" % body
+
+
+class NestedCollaboratorGuardTest(unittest.TestCase):
+    """A guard reached through a property chain or a collaborator's collaborator."""
+
+    def test_property_chain_to_a_guard_clears(self):
+        src = _desk_controller(
+            "        $refusal = $this->desks->access->checkArchivistRole();\n"
+            "        if ($refusal !== null) {\n"
+            "            return $refusal;\n"
+            "        }\n"
+            "        return $this->store->find($id);"
+        )
+        self.assertEqual(_scan_app(src, _DESK_CLASSES), [])
+
+    def test_collaborator_delegating_to_its_own_collaborator_guard_clears(self):
+        src = _desk_controller(
+            "        return $this->desks->assignments->assignFor($id, $reviewer);"
+        )
+        self.assertEqual(_scan_app(src, _DESK_CLASSES), [])
+
+    def test_property_chain_to_a_non_guard_method_stays_flagged(self):
+        src = _desk_controller(
+            "        $this->desks->access->describe();\n"
+            "        return $this->store->find($id);"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+        self.assertIn("method=act", out[0])
+
+    def test_nested_method_without_a_guard_stays_flagged(self):
+        """The negative fixture: same collaborator, the unguarded method."""
+        src = _desk_controller(
+            "        return $this->desks->assignments->assignUnchecked($id, $reviewer);"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+        self.assertIn("method=act", out[0])
+
+    def test_private_property_does_not_form_a_chain(self):
+        src = _desk_controller(
+            "        $refusal = $this->desks->hidden->checkArchivistRole();\n"
+            "        if ($refusal !== null) {\n"
+            "            return $refusal;\n"
+            "        }\n"
+            "        return $this->store->find($id);"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+
+    def test_guard_after_the_write_stays_flagged(self):
+        src = _desk_controller(
+            "        $this->store->delete($id);\n"
+            "        return $this->desks->access->checkArchivistRole();"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

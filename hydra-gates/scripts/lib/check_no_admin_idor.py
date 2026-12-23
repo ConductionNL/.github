@@ -2750,9 +2750,34 @@ def _or_delegating_methods_deep(class_file: str, depth: int,
     return result
 
 
-def _collaborator_guard_methods(class_file: str) -> set:
-    """Strict guard-bearing method names declared by the class in *class_file*."""
-    cache_key = class_file
+# Nested collaborator delegation (openregister gate 7, 23 Dec 2026). A
+# collaborator often does not hold the guard itself but delegates it one more
+# class out: openregister's `ArchivalListViews::refuseListsRead()` and
+# `ArchivalReviewAssignments::assignReviewerFor()` both open with
+# `$this->access->checkArchivistRole()`, whose 403 arm is the real guard. The
+# controller reaches them as `$this->desks->views->refuseListsRead()`. Each
+# extra hop follows a RESOLVED type only, read from its own source, and the
+# depth is bounded, so an unresolvable link still fails closed.
+_COLLABORATOR_MAX_DEPTH = 2
+
+# A public property of a collaborator, read as `$this->a->b->method()`. Only
+# PUBLIC properties form a chain: a private one cannot be reached from outside.
+_PUBLIC_PROPERTY_DECL_RE = re.compile(
+    r"\bpublic\s+(?:readonly\s+)?\??"
+    r"([A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*)\s+"
+    r"\$([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
+def _collaborator_guard_methods(class_file: str, depth: int = 0) -> set:
+    """Guard-bearing method names declared by the class in *class_file*.
+
+    At *depth* 0 these are its strict in-body guards (plus the OpenRegister
+    delegation below). At *depth* > 0 a method also counts when it calls a
+    guard of one of the class's OWN resolved collaborators before its first
+    write, closed over same-class calls.
+    """
+    cache_key = (class_file, depth)
     cached = _COLLABORATOR_GUARD_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -2797,6 +2822,13 @@ def _collaborator_guard_methods(class_file: str) -> set:
         result = result | _or_delegating_methods_deep(
             class_file, _OR_DELEGATION_MAX_DEPTH
         )
+    if depth > 0:
+        # Seed the cache first: a collaborator cycle (A holds B, B holds A)
+        # then reads the partial answer instead of recursing forever.
+        _COLLABORATOR_GUARD_CACHE[cache_key] = result
+        nested = _collaborator_guard_map(cleaned, class_file, depth - 1)
+        if nested:
+            result = result | _delegated_guard_methods(cleaned, gsrc, nested)
     _COLLABORATOR_GUARD_CACHE[cache_key] = result
     return result
 
@@ -2877,7 +2909,8 @@ def _collaborator_class_files(short: str, path: str, index: dict,
     return out
 
 
-def _collaborator_guard_map(cleaned: str, path: str) -> dict:
+def _collaborator_guard_map(cleaned: str, path: str,
+                            depth: int = _COLLABORATOR_MAX_DEPTH) -> dict:
     """Map ``propertyName -> {guard method names}`` for this class's collaborators.
 
     Reads the typed constructor-promoted properties and property declarations,
@@ -2885,6 +2918,11 @@ def _collaborator_guard_map(cleaned: str, path: str) -> dict:
     the file actually declares that class, and parses it for guard-bearing
     methods.  A type that cannot be resolved contributes nothing — the routed
     method then stays flagged, which is the fail-closed direction.
+
+    With *depth* > 0 two more shapes resolve, each one resolved hop at a time:
+    a collaborator method that delegates to ITS collaborator's guard, and a
+    property chain through a collaborator's PUBLIC property, keyed
+    ``"desks->access"`` for ``$this->desks->access->checkArchivistRole()``.
     """
     root = _app_root_for(path)
     if root is None:
@@ -2898,10 +2936,29 @@ def _collaborator_guard_map(cleaned: str, path: str) -> dict:
         guards: set = set()
         decl_re = re.compile(_CLASS_DECL_TEMPLATE % re.escape(short))
         for candidate in _collaborator_class_files(short, path, index, decl_re):
-            guards |= _collaborator_guard_methods(candidate)
+            guards |= _collaborator_guard_methods(candidate, depth)
+            if depth > 0:
+                for sub, sub_guards in _public_property_guard_map(
+                    candidate, depth - 1
+                ).items():
+                    out.setdefault(prop + "->" + sub, set()).update(sub_guards)
         if guards:
             out.setdefault(prop, set()).update(guards)
     return out
+
+
+def _public_property_guard_map(class_file: str, depth: int) -> dict:
+    """``{publicProperty: {guard methods}}`` for the class in *class_file*."""
+    try:
+        with open(class_file, encoding="utf-8") as fh:
+            ccleaned = _strip_strings_and_comments(fh.read())
+    except OSError:
+        return {}
+    public = {prop for _t, prop in _PUBLIC_PROPERTY_DECL_RE.findall(ccleaned)}
+    if not public:
+        return {}
+    nested = _collaborator_guard_map(ccleaned, class_file, depth)
+    return {prop: guards for prop, guards in nested.items() if prop in public}
 
 
 def _collaborator_method_bodies(cleaned: str, path: str) -> dict:
@@ -2960,8 +3017,9 @@ def _calls_collaborator_guard_before_mutation(body: str, guard_map: dict) -> boo
     mutation_pos = mutation.start() if mutation is not None else None
     for prop, methods in guard_map.items():
         for method in methods:
+            chain = r"\s*->\s*".join(re.escape(p) for p in prop.split("->"))
             call_re = re.compile(
-                r"\$this\s*->\s*" + re.escape(prop) + r"\s*->\s*"
+                r"\$this\s*->\s*" + chain + r"\s*->\s*"
                 + re.escape(method) + r"\s*\("
             )
             for m in call_re.finditer(body):
