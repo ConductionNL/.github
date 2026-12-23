@@ -989,6 +989,45 @@ _outG5="${_tmp}/g5.txt"
 _run "${_appG}" "${_outG5}"
 _expect "${_outG5}" 49 "FAIL" "a { inside a string literal does not derail the body walk"
 
+# G8 — A CLOSURE HANDED TO A CATCHING HELPER RUNS INSIDE ITS TRY. The risky
+# call's text sits in show(), but loaded() executes it inside a catch of
+# \Throwable. openregister's ObjectShareLinkController::show() and
+# ScopeCatalogue::registers() have exactly this shape and were findings.
+_write_controller '    public function show(string $id)
+    {
+        return $this->loaded(load: fn () => $this->objectService->find($id));
+    }
+
+    private function loaded(\Closure $load)
+    {
+        try {
+            return $load();
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }'
+_commit "${_appG}" "a risky call in a closure handed to a helper that catches"
+_outG8="${_tmp}/g8.txt"
+_run "${_appG}" "${_outG8}"
+_expect "${_outG8}" 49 "PASS" "a closure handed to a catching helper is not an unhandled call"
+
+# G9 — ITS POSITIVE CONTROL. The same closure handed to a helper that does NOT
+# catch is still a finding; a rule that cleared every closure argument would
+# show up here as a PASS.
+_write_controller '    public function show(string $id)
+    {
+        return $this->loaded(load: fn () => $this->objectService->find($id));
+    }
+
+    private function loaded(\Closure $load)
+    {
+        return $load();
+    }'
+_commit "${_appG}" "the same closure handed to a helper that does not catch"
+_outG9="${_tmp}/g9.txt"
+_run "${_appG}" "${_outG9}"
+_expect "${_outG9}" 49 "FAIL" "a closure handed to a non-catching helper is still a finding"
+
 # ===========================================================================
 # FAMILY H — gate-48: a comment is not a CSRF token (#415).
 #
