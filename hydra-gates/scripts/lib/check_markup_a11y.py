@@ -122,6 +122,17 @@ KEYHANDLER = re.compile(r'@keydown|@keyup|@keypress|v-on:keydown|v-on:keyup|v-on
 # example; the bash gate already exempted them.
 CLICK_WITH_HANDLER = re.compile(r'@click(\.[a-z]+)*\s*=\s*"[^"]+"|v-on:click(\.[a-z]+)*\s*=\s*"[^"]+"')
 CLICK_STOP_BARE = re.compile(r'@click\.stop(\s|/|>|$|=\s*("\s*"|\'\s*\'))')
+# ACTIVE-DESCENDANT OPTIONS. In a combobox whose field keeps focus and points
+# `aria-activedescendant` at the highlighted option (WAI-ARIA APG, "Listbox"
+# and "Combobox"), the options are deliberately NOT focusable and carry no key
+# handler: the arrow keys and Enter are handled by the field. Such an option is
+# recognisable without guessing: a literal `role="option"`, an id the field can
+# point at, and `@mousedown.prevent` so a click never moves focus off the field.
+# All three are required; a `role="option"` that can take focus still needs the
+# trio (the REPAIRED fixture in the tests).
+OPTION_ROLE = re.compile(r'(^|\s)role\s*=\s*["\']option["\']')
+ID_ATTR = re.compile(r'(^|\s)(:?id|v-bind:id)\s*=')
+MOUSEDOWN_PREVENT = re.compile(r'(@|v-on:)mousedown(\.[a-z]+)*\.prevent(\.[a-z]+)*(\s|/|>|$|=)')
 
 
 def _img_alt(path: str, masked: str) -> list[str]:
@@ -141,6 +152,9 @@ def _semantic_controls(path: str, masked: str) -> list[str]:
         if tag.name == "a" and HREF.search(tag.attrs):
             continue
         if CLICK_STOP_BARE.search(tag.attrs) and not CLICK_WITH_HANDLER.search(tag.attrs):
+            continue
+        if (OPTION_ROLE.search(tag.attrs) and ID_ATTR.search(tag.attrs)
+                and MOUSEDOWN_PREVENT.search(tag.attrs)):
             continue
         missing = []
         if not ROLE.search(tag.attrs):
