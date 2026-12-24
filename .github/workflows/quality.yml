@@ -1619,6 +1619,19 @@ jobs:
               echo "Diff scope: no changed file under lib/, so $1 has nothing to examine."
               return 0
             fi
+            # Composer appends the files to the END of the script, so a script
+            # written as `if [ -f vendor/bin/x ]; then x ...; else echo ...; fi`
+            # would get them after `fi` and sh refuses the line. For that guard
+            # shape the command inside `then` is run with the files instead; the
+            # tool's own binary, flags and baseline stay the app's.
+            local script inner guard_re
+            guard_re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
+            script="$(jq -r --arg s "$1" '.scripts[$s] | if type == "string" then . else "" end' composer.json)"
+            if [[ "$script" =~ $guard_re ]]; then
+              inner="${BASH_REMATCH[1]}"
+              PATH="$PWD/vendor/bin:$PATH" bash -c "$inner \"\$@\"" _ "${@:2}" "${LIB[@]}" || return $?
+              return 0
+            fi
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
           }
           # phpmd takes its paths in the middle of the command, so the `lib`
