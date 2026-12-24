@@ -50,7 +50,6 @@ mkdir -p "${WORK}/or"
 tar -xzf "${WORK}/${ASSET}" -C "${WORK}/or"
 OR_LIB=$(find "${WORK}/or" -maxdepth 3 -type d -name lib -path '*openregister*' | head -1)
 [ -n "$OR_LIB" ] && [ -d "$OR_LIB/Service" ] || fail_run "${ASSET} holds no openregister lib/"
-OR_ROOT=$(dirname "$OR_LIB")
 
 PHPSTAN=${PHPSTAN:-}
 if [ -z "$PHPSTAN" ]; then
@@ -86,11 +85,13 @@ $PHPSTAN analyse -c "${WORK}/phpstan.neon" --no-progress --error-format=json --m
 set -e
 # A crashed or partial run is not a pass: phpstan's own errors (a fatal in a
 # worker, a file it could not read) mean the findings list is incomplete.
+# shellcheck disable=SC2016 # the PHP code is single-quoted on purpose
 php -r '$d = json_decode((string) file_get_contents($argv[1]), true); if (!is_array($d) || ($d["totals"]["errors"] ?? 1) !== 0) { exit(3); }' "${WORK}/out.json" \
 	|| { head -c 4000 "${WORK}/out.json"; tail -20 "${WORK}/err.log"; fail_run "phpstan crashed or gave an incomplete result"; }
 
 # Keep only messages about OpenRegister symbols: a call on an OCA\OpenRegister
 # class, a parameter of one of its methods, or a class it no longer has.
+# shellcheck disable=SC2016 # the PHP code is single-quoted on purpose
 php -r '
 $d = json_decode((string) file_get_contents($argv[1]), true);
 $n = 0;

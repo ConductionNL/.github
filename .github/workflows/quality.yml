@@ -1822,7 +1822,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ConductionNL/.github
-          ref: ${{ inputs.hydra-gates-ref }}
+          # Always main, never a caller-supplied ref: this job runs the script,
+          # and a ref from an input would let a dispatch run any code here.
+          ref: main
           path: shared
           sparse-checkout: scripts/openregister-compat
           persist-credentials: false
