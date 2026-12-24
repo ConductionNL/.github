@@ -10849,6 +10849,9 @@ jobs:
           # one, so `case "${{ ... }}" in` would be a script-injection site.
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           BASE_REF: ${{ github.base_ref }}
+          # The run's scope from the changes job: `diff` on a manual run that
+          # asked for scope=diff, which then gets a base below instead of --full.
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
           set -u
           EVENT="${{ github.event_name }}"
@@ -10950,6 +10953,15 @@ jobs:
             BASE=""
             SCOPE="diff"
             WHY="this is a push, so the previous tip (github.event.before) is a real base and ADR-020 diff-scoping applies."
+          elif [ "${RUN_SCOPE:-}" = "diff" ] && git -C app rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            # A manual run (or any other event) that asked for scope=diff. The
+            # changes job diffed it against its merge base with main, so the
+            # gates take the same base and run --scope-to-diff, as on a pull
+            # request. Without origin/main in the clone it falls through to
+            # full-repo below: never a silently empty scope.
+            BASE="origin/main"
+            SCOPE="diff"
+            WHY="this is a '${EVENT}' run that asked for scope=diff, so main is the base and the gates are scoped to the diff, as on a pull request."
           else
             # workflow_dispatch, schedule, and anything else with no diff to
             # take. Full-repo, stated out loud, never silently empty.
