@@ -1622,7 +1622,8 @@ jobs:
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
           }
           # phpmd takes its paths in the middle of the command, so the `lib`
-          # argument of the app's script is replaced by the changed files.
+          # argument of the app's script is replaced by the changed files:
+          # space-separated for phpmd 3 (`phpmd analyze`), comma-separated for 2.
           phpmd_diff() {
             if [ "${#LIB[@]}" -eq 0 ]; then
               echo "Diff scope: no changed file under lib/, so phpmd has nothing to examine."
@@ -1633,7 +1634,10 @@ jobs:
             case "$script" in
               *" lib "*)
                 local paths
-                paths="$(IFS=,; echo "${LIB[*]}")"
+                case "$script" in
+                  *"phpmd analyze"*) paths="${LIB[*]}" ;;
+                  *) paths="$(IFS=,; echo "${LIB[*]}")" ;;
+                esac
                 PATH="$PWD/vendor/bin:$PATH" bash -c "${script// lib / $paths }" || return $?
                 ;;
               *)
@@ -1809,7 +1813,25 @@ jobs:
               fi
               require_script psalm "the enable-psalm input" || return 1
               if [ "$DIFF" = true ]; then
-                on_lib psalm || return $?
+                # findUnusedBaselineEntry would call every baseline entry of an
+                # unanalysed file unused, so the subset run gets the baseline
+                # entries of its own files only.
+                local base extra=()
+                base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
+                if [ -n "$base" ] && [ -f "$base" ] && [ "${#LIB[@]}" -gt 0 ]; then
+                  python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' && extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
+          import sys
+          import xml.etree.ElementTree as ET
+          tree = ET.parse(sys.argv[1])
+          keep = set(sys.argv[3:])
+          root = tree.getroot()
+          for f in list(root.findall("file")):
+              if f.get("src") not in keep:
+                  root.remove(f)
+          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
+          PYEOF
+                fi
+                on_lib psalm "${extra[@]}" || return $?
                 return 0
               fi
               composer psalm || return $?
