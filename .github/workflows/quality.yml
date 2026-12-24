@@ -1619,6 +1619,13 @@ jobs:
               echo "Diff scope: no changed file under lib/, so $1 has nothing to examine."
               return 0
             fi
+            # Composer appends files after a script's `fi`: run the guarded command directly.
+            local sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
+            sc="$(jq -r --arg s "$1" '.scripts[$s]|strings' composer.json)"
+            if [[ "$sc" =~ $re ]]; then
+              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} \"\$@\"" _ "${@:2}" "${LIB[@]}"
+              return $?
+            fi
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
           }
           # phpmd takes its paths in the middle of the command, so the `lib`
