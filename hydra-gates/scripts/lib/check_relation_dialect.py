@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Conduction <info@conduction.nl>
 # SPDX-License-Identifier: EUPL-1.2
-"""Gate 31 helper — relation-dialect (ADR-062 rules 6/7/10).
+"""Gate 31 helper — relation-dialect (ADR-127 Decisions 10 and 11).
 
 Enforces the ONE canonical OpenRegister relation dialect across changed
 register files (``lib/Settings/*register*.json`` + ``lib/Settings/register.d/
@@ -11,8 +11,9 @@ register files (``lib/Settings/*register*.json`` + ``lib/Settings/register.d/
 are banned. Observed 2026-07-08 across the fleet detail-page redesign:
 decidesk shipped per-schema ``x-openregister-relations`` blocks nothing
 consumed (retired 2026-07-08), scholiq used bare-string FKs-by-convention
-(85 converted), and procest's ``case.status`` proved the rule-10 lifecycle
-carve-out (an FK-scoped editable picker, NOT a frozen ``readOnly`` field).
+(85 converted). A status field changes only through a lifecycle transition
+(ADR-127 Decision 11, ADR-015), so it is never an editable relation; ADR-062's
+editable-status carve-out is withdrawn.
 
 NESTING (fixed 2026-08-08, issue #231)
 --------------------------------------
@@ -64,11 +65,14 @@ lines are advisory and never fail the gate):
                         or ``@object.<existingPropertyOfSameSchema>``; unknown
                         tokens, nonexistent fields and two-hop ``@object.a.b``
                         all fail.
-  e. FROZEN LIFECYCLE — a ``$ref`` + ``readOnly:true`` property on a schema
-                        whose ``x-openregister-lifecycle`` has no ``transitions``
-                        block and whose lifecycle ``field`` equals that property
-                        (rule 10: readOnly with no expressible transitions =
-                        permanently frozen).
+  e. STATUS WITHOUT TRANSITIONS — the ``$ref`` property named by the schema's
+                        ``x-openregister-lifecycle.field`` (or, with no lifecycle
+                        field, an editable top-level ``status``) when the schema
+                        declares no lifecycle ``transitions`` (ADR-127
+                        Decision 11). Editable, it is a status changed outside a
+                        transition; ``readOnly``, it can never change. The
+                        remedy for both is the same: declare the transitions in
+                        OpenRegister.
   f. $REF TARGETS     — a string ``$ref`` must resolve to a schema key in the
                         same register file set (case-exact), OR name an
                         OpenRegister shared projection (``nc-`` prefixed:
@@ -524,7 +528,7 @@ def _is_external_ref(prop):
       WITH    ``"$ref": "case"``  -> check (f) "does not resolve to a schema key
                                      in the register set (case-exact)"
       WITHOUT ``$ref``            -> check (b) "relation-shaped property ...
-                                     lacks canonical $ref (ADR-062 rule 7)"
+                                     lacks canonical $ref (ADR-127 Decision 10)"
 
     Both arms failed, so the only route to green was rewording the description
     until ``_RELATION_DESC_RE`` stopped matching — degrading documentation to
@@ -562,7 +566,7 @@ def _discriminator_of(prop):
                              target varies per row; check (f) passes only
                              because the lie resolves.
       WITHOUT a ``$ref``  -> check (b) "relation-shaped property ... lacks
-                             canonical $ref (ADR-062 rule 7)".
+                             canonical $ref (ADR-127 Decision 10)".
 
     So the only route to green was rewording the description until
     ``_RELATION_DESC_RE`` stopped matching — degrading documentation to dodge a
@@ -793,7 +797,7 @@ def check_file(path, keys, findings, base_ref, merged=None):
                     f"{path}: {sname}.{pname} — x-relation-schema-field names "
                     f"'{disc}', which is not a property of the same object; a "
                     f"discriminator that does not exist cannot name a target "
-                    f"schema (ADR-062 rule 7)"
+                    f"schema (ADR-127 Decision 10)"
                 )))
                 # Deliberately NOT falling through to (b). One defect, one fix
                 # (name a real discriminator) — emitting "lacks canonical $ref"
@@ -815,7 +819,7 @@ def check_file(path, keys, findings, base_ref, merged=None):
                     findings.append((path, (
                         f"{path}: {sname}.{pname} — relation-shaped property "
                         f"(format:uuid + relation description) lacks canonical "
-                        f"$ref (ADR-062 rule 7)"
+                        f"$ref (ADR-127 Decision 10)"
                     )))
 
             # (d) filter tokens — validate every @-prefixed value.
@@ -832,7 +836,7 @@ def check_file(path, keys, findings, base_ref, merged=None):
                             findings.append((path, (
                                 f"{path}: {sname}.{pname} x-relation-filter "
                                 f"[{fk}]={token} — two-hop tokens unsupported "
-                                f"(ADR-062 rule 6)"
+                                f"(ADR-127 Decision 10)"
                             )))
                         elif field not in props and field not in merged.get(sname, ()):
                             findings.append((path, (
@@ -847,23 +851,39 @@ def check_file(path, keys, findings, base_ref, merged=None):
                             f"or @object.<field>)"
                         )))
 
-            # (e) frozen lifecycle — rule 10. Top-level only: a lifecycle
-            # 'field' names a property of the schema itself, never an element
-            # of a nested array, so a qualified name can never be the subject.
+            # (e) status without transitions — ADR-127 Decision 11. Top-level
+            # only: a lifecycle 'field' names a property of the schema itself,
+            # never an element of a nested array. Without a lifecycle block the
+            # status field is the one named `status`; a readOnly one is then
+            # not judged, since something outside the register may set it.
+            readonly = prop.get("readOnly") is True
+            is_status = lc_field == pname if lc_field else (pname == "status" and not readonly)
             if (
                 depth == 0
                 and "$ref" in prop
-                and prop.get("readOnly") is True
-                and lc_field == pname
-                and isinstance(lc, dict)
+                and is_status
                 and not lc_has_transitions
             ):
+                if readonly:
+                    state = (
+                        "readOnly status property with no transitions "
+                        "(no x-openregister-lifecycle 'transitions' block), "
+                        "so it can never change"
+                    )
+                else:
+                    state = (
+                        "editable status relation with no transitions "
+                        "(no x-openregister-lifecycle 'transitions' block), "
+                        "so its status changes outside a lifecycle transition"
+                    )
                 findings.append((path, (
-                    f"{path}: {sname}.{pname} — readOnly status property with no "
-                    f"expressible transitions (x-openregister-lifecycle has no "
-                    f"'transitions' block) = permanently frozen (ADR-062 rule 10) "
-                    f"— drop readOnly and scope an editable picker with "
-                    f"x-relation-filter instead"
+                    f"{path}: {sname}.{pname} — {state}. A status changes only "
+                    f"through a transition (ADR-127 Decision 11, ADR-015): "
+                    f"declare the transitions in x-openregister-lifecycle, mark "
+                    f"the field readOnly and drive it with lifecycleActions. A "
+                    f"graph that differs per parent is work for OpenRegister's "
+                    f"transition engine (ADR-098), not a reason to make the "
+                    f"field editable"
                 )))
 
             # (f) $ref target resolution.
@@ -878,7 +898,7 @@ def check_file(path, keys, findings, base_ref, merged=None):
                     f"'{prop.get('x-external-register')}' AND $ref '{ref}'; "
                     f"OpenRegister resolves $ref within one register set and "
                     f"cannot reach another app's schema — drop the $ref and keep "
-                    f"the bare identifier (ADR-062 rule 7)"
+                    f"the bare identifier (ADR-127 Decision 10)"
                 )))
             elif ref is not None and _discriminator_of(prop):
                 # Same shape, opposite direction: the register declares that the
@@ -888,7 +908,7 @@ def check_file(path, keys, findings, base_ref, merged=None):
                     f"{path}: {sname}.{pname} — carries x-relation-schema-field "
                     f"'{_discriminator_of(prop)}' AND $ref '{ref}'; a target "
                     f"chosen per row cannot also be fixed at author time — drop "
-                    f"the $ref and keep the bare identifier (ADR-062 rule 7)"
+                    f"the $ref and keep the bare identifier (ADR-127 Decision 10)"
                 )))
             elif ref is not None:
                 verdict, norm = _resolve_ref(ref, keys)
@@ -926,7 +946,7 @@ def _raw_walk(node, path, property_ids, findings, missing_ref_ids=frozenset(), l
                 f"{path}: banned dialect — 'x-openregister-relations' block"
                 f"{where} (canonical dialect is a property-level $ref; the "
                 f"bespoke per-schema block was retired 2026-07-08, "
-                f"ADR-062 rule 7)"
+                f"ADR-127 Decision 10)"
             )))
         if "x-relation-filter" in node:
             if id(node) not in property_ids:
@@ -934,12 +954,12 @@ def _raw_walk(node, path, property_ids, findings, missing_ref_ids=frozenset(), l
                     f"{path}: x-relation-filter{where} is placed off a property "
                     f"(inside items / an x-* block / non-property node) — it "
                     f"rides only on the relation property itself "
-                    f"(ADR-062 rule 6)"
+                    f"(ADR-127 Decision 10)"
                 )))
             elif not (
                 ("$ref" in node)
                 or ("x-openregister-relation" in node)
-                # Array relation form (ADR-062 rule 7): the $ref sits on
+                # Array relation form (ADR-127 Decision 10): the $ref sits on
                 # items while the filter rides the property — both valid.
                 or (isinstance(node.get("items"), dict) and (
                     "$ref" in node["items"]
@@ -948,7 +968,7 @@ def _raw_walk(node, path, property_ids, findings, missing_ref_ids=frozenset(), l
             ) and id(node) not in missing_ref_ids:
                 findings.append((path, (
                     f"{path}: x-relation-filter{where} on a property with no "
-                    f"$ref — filter on a non-relation is inert (ADR-062 rule 6)"
+                    f"$ref — filter on a non-relation is inert (ADR-127 Decision 10)"
                 )))
         for k, v in node.items():
             _raw_walk(v, path, property_ids, findings, missing_ref_ids, f"{loc}/{k}")
