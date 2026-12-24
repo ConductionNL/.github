@@ -12,6 +12,12 @@ driven by known numbers on real git histories:
      the head no longer rates FAILS; --base-ref measures the merge base, not
      the base branch tip; a change that lowers or deletes the committed floor
      file FAILS even when the measurement holds.
+  1b. COMPARE AGAINST THE COMMITTED FLOOR: a head that stays within the
+     tolerance of its base but ends below the floor FAILS (the slide that
+     merge-base comparisons let through one 0.01 at a time); a head above the
+     floor PASSES; where the base is already below the floor, a head equal to
+     the base PASSES and a head below the base FAILS with no tolerance; the
+     floor is read from the head clone, or from --floor for JSON trees.
   2. AGAINST-FLOOR: below the floor FAILS, at the floor PASSES, no floor file
      is exit 4.
   3. RAISE: no floor writes the first one; every value higher or equal with
@@ -19,6 +25,10 @@ driven by known numbers on real git histories:
      all equal is exit 3 and writes nothing.
   4. CACHE: a clean commit is measured once; a dirty tree is never cached.
   5. TOOLING: the estimator's exit 4 and 5 pass through as 4 and 5.
+  6. SINGLE COMPONENT: a floor that records a component property is measured
+     with --single-component trivial (base and head), so an app whose code
+     sits in one component is not failed on "none"; a floor that records
+     neither is measured unrated, and the measurements are cached apart.
 
 Run: python3 scripts/lib/test_floor_check.py
 """
@@ -41,9 +51,10 @@ args = sys.argv[1:]
 app = args[1]
 out = args[args.index("--json") + 1]
 calls = os.environ.get("FLOOR_STUB_CALLS")
+single = args[args.index("--single-component") + 1] if "--single-component" in args else "?"
 if calls:
     with open(calls, "a") as fh:
-        fh.write(app + "\n")
+        fh.write(app + " " + single + "\n")
 path = os.path.join(app, "ratings.json")
 if not os.path.isfile(path):
     sys.exit(4)
@@ -51,6 +62,9 @@ r = json.load(open(path))
 if r.get("exit"):
     sys.exit(r["exit"])
 props = {k: {"rating": v} for k, v in r["properties"].items()}
+if r.get("one_component") and single != "trivial":
+    for k in ("component_independence", "component_entanglement"):
+        props[k] = {"rating": None}
 json.dump({"rating": {"overall": {"range": r["range"]}, "properties": props}}, open(out, "w"))
 '''
 
@@ -196,6 +210,64 @@ class FloorTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("deletes", out)
 
+    # 1b. compare against the committed floor
+    def floor_file(self, **props):
+        path = os.path.join(self.root, "floor.json")
+        with open(path, "w") as fh:
+            json.dump({"overall": None, "properties": props}, fh)
+        return path
+
+    def test_slide_within_tolerance_but_below_the_floor_fails(self):
+        floor = self.floor_file(unit_size=3.25)
+        rc, out = run("compare", self.json_tree("b", ratings(unit_size=3.24)),
+                      self.json_tree("h", ratings(unit_size=3.23)), "--floor", floor)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("below the committed floor: unit_size 3.23 (floor 3.25)", out)
+
+    def test_same_slide_without_a_floor_passes(self):
+        rc, out = run("compare", self.json_tree("b", ratings(unit_size=3.24)),
+                      self.json_tree("h", ratings(unit_size=3.23)))
+        self.assertEqual(rc, 0, out)
+
+    def test_above_the_floor_passes(self):
+        floor = self.floor_file(unit_size=3.00, unit_interfacing=2.90)
+        rc, out = run("compare", self.json_tree("b", BASE),
+                      self.json_tree("h", ratings(unit_size=3.19)), "--floor", floor)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("none ends below the committed floor", out)
+
+    def test_base_below_the_floor_may_hold_but_not_slide(self):
+        floor = self.floor_file(unit_interfacing=3.20)
+        rc, out = run("compare", self.json_tree("b", BASE), self.json_tree("h", BASE), "--floor", floor)
+        self.assertEqual(rc, 0, out)
+        rc, out = run("compare", self.json_tree("b", BASE),
+                      self.json_tree("h", ratings(unit_interfacing=2.89)), "--floor", floor)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("already under it: unit_interfacing 2.90 -> 2.89 (floor 3.20)", out)
+
+    def test_base_below_the_floor_may_rise(self):
+        floor = self.floor_file(unit_interfacing=3.20)
+        rc, out = run("compare", self.json_tree("b", BASE),
+                      self.json_tree("h", ratings(unit_interfacing=3.00)), "--floor", floor)
+        self.assertEqual(rc, 0, out)
+
+    def test_base_ref_reads_the_committed_floor_of_the_head(self):
+        repo = self.repo("app", BASE)
+        self.commit(repo, ratings(module_coupling=4.05), floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        self.git(repo, "checkout", "-q", "-b", "feature")
+        self.commit(repo, ratings(module_coupling=4.04), floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        rc, out = run("compare", repo, "--base-ref", "development")
+        self.assertEqual(rc, 0, out)
+        self.commit(repo, ratings(module_coupling=4.03), floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        self.git(repo, "checkout", "-q", "development")
+        self.commit(repo, ratings(module_coupling=4.04), "development slid within tolerance",
+                    floor={"overall": 3.5, "properties": {"module_coupling": 4.05}})
+        self.git(repo, "checkout", "-q", "feature")
+        self.git(repo, "merge", "-q", "-X", "ours", "--no-edit", "development")
+        rc, out = run("compare", repo, "--base-ref", "development")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("module_coupling 4.03 (floor 4.05)", out)
+
     # 2. against-floor
     def test_below_the_floor_fails(self):
         repo = self.repo("app", BASE)
@@ -278,6 +350,50 @@ class FloorTest(unittest.TestCase):
         os.makedirs(empty)
         subprocess.run(["git", "init", "-q", empty], check=True)
         self.assertEqual(run("measure", empty)[0], 4)
+
+
+    # 6. single component
+    def modes(self):
+        return [line.split()[-1] for line in read(self.calls).splitlines()]
+
+    def test_floor_with_component_values_is_measured_trivially(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        self.commit(repo, dict(BASE, one_component=True),
+                    floor={"overall": 3.5, "properties": {"component_independence": 5.5, "component_entanglement": 5.5}})
+        rc, out = run("against-floor", repo)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.modes(), ["trivial"])
+
+    def test_same_tree_unrated_would_fail_on_none(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        floor = os.path.join(self.root, "floor.json")
+        with open(floor, "w") as fh:
+            json.dump({"overall": 3.5, "properties": {"component_independence": 5.5}}, fh)
+        head = floor_check.measure(repo, "unrated")
+        self.assertIsNone(head["properties"]["component_independence"])
+        self.assertTrue(floor_check.drops(floor_check.read_floor(floor), head, 0.01))
+
+    def test_floor_without_component_values_is_measured_unrated(self):
+        repo = self.repo("app", BASE)
+        self.commit(repo, BASE, floor={"overall": 3.5, "properties": {"unit_size": 3.2,
+                                                                     "component_independence": None}})
+        rc, out = run("against-floor", repo)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.modes(), ["unrated"])
+
+    def test_compare_measures_base_and_head_with_the_floor_counting(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        self.git(repo, "checkout", "-q", "-b", "feature")
+        self.commit(repo, dict(BASE, one_component=True), floor={"overall": 3.5, "properties": {"component_entanglement": 5.5}})
+        rc, out = run("compare", repo, "--base-ref", "development")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(self.modes()), {"trivial"})
+
+    def test_the_two_countings_are_cached_apart(self):
+        repo = self.repo("app", dict(BASE, one_component=True))
+        self.assertIsNone(floor_check.measure(repo, "unrated")["properties"]["component_independence"])
+        self.assertEqual(floor_check.measure(repo, "trivial")["properties"]["component_independence"], 5.5)
+        self.assertEqual(self.calls_made(), 2)
 
 
 if __name__ == "__main__":

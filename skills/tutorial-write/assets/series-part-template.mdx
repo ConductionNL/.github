@@ -1,0 +1,123 @@
+---
+slug: REPLACE-WITH-SERIES-SLUG-N-PART-SLUG
+title: "REPLACE — Part N: Subtopic"
+contentType: tutorial
+authors: [conduction]
+date: YYYY-MM-DD
+summary: ONE SENTENCE, 150-300 CHARS. WHAT THE READER WILL HAVE BUILT OR LEARNED IN THIS PART. MENTION IT'S PART N OF M IF KNOWN.
+tags: [Capitalised, Topic, Tags, Tutorial series]
+apps: [optional, app, slugs]
+durationMinutes: 15
+series: REPLACE-WITH-SERIES-SLUG
+partNumber: N
+---
+
+import {
+  Outcomes,
+  Outcome,
+  Prerequisites,
+  PrerequisiteItem,
+  NextSteps,
+  NextStep,
+  HexCard,
+  ContactCta,
+} from '@conduction/docusaurus-preset/components';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import Details from '@theme/Details';
+
+{/*
+  Voice: Conduction-corporate-instructional. Not a persona.
+  Audience: technically literate readers who want to do this thing.
+  Default language: English. Match the audience and existing series language.
+  Read references/structure.md and references/series.md before drafting.
+  Run ../writing/references/ai-tells.md, then references/tutorial-checks.md, before publishing.
+
+  AFTER PUBLISHING THIS PART:
+  Update the previous part's <NextSteps> to point at this new part.
+  Open academy/<previous-part-dir>/index.mdx and add a <NextStep> entry.
+  Trim the imports above to only what this tutorial actually uses.
+*/}
+
+{/* :::tip Recommended first admonitions go here when there are real prerequisites in other tutorials. Common for series parts. */}
+
+REPLACE WITH 2-4 SENTENCES. NAME THIS IS PART N OF THE SERIES. STATE WHAT THE READER WILL LEARN OR BUILD IN THIS PART SPECIFICALLY. ASSUME THE READER HAS DONE PART N-1.
+
+{/* truncate */}
+
+<Outcomes title="What you'll learn in this part">
+  <Outcome>REPLACE WITH "How to X..." OR "An understanding of Y..."</Outcome>
+  <Outcome>REPLACE WITH CONCRETE OUTCOME TWO</Outcome>
+  <Outcome>REPLACE WITH CONCRETE OUTCOME THREE</Outcome>
+</Outcomes>
+
+<Prerequisites title="What you need">
+  <PrerequisiteItem>Part N-1 read: <a href="/academy/REPLACE-WITH-PREV-PART-SLUG">REPLACE WITH PREV PART TITLE</a></PrerequisiteItem>
+  <PrerequisiteItem>REPLACE WITH ANY ADDITIONAL PREREQUISITE FOR THIS SPECIFIC PART</PrerequisiteItem>
+</Prerequisites>
+
+## Step 1: REPLACE WITH WHAT THIS STEP ACCOMPLISHES
+
+REPLACE WITH A SHORT OPENING LINE.
+
+```bash
+REPLACE WITH THE ACTUAL COMMAND
+```
+
+REPLACE WITH THE EXPECTED OUTPUT OR HOW TO VERIFY THE STEP WORKED.
+
+## Step 2: REPLACE WITH WHAT THIS STEP ACCOMPLISHES
+
+REPLACE WITH ANOTHER STEP.
+
+## Step 3: REPLACE WITH WHAT THIS STEP ACCOMPLISHES
+
+REPLACE WITH STEP THREE.
+
+## What you get
+
+REPLACE WITH A SHORT NAMING OF WHAT THE READER NOW HAS AFTER COMPLETING THIS PART.
+
+{/* Optional Test-yourself quiz — useful for conceptual parts, less for pure procedural ones. */}
+{/*
+## Test yourself
+
+**Question 1:** REPLACE WITH A QUESTION THAT TESTS UNDERSTANDING.
+
+<Details summary="Hint">
+  REPLACE WITH A HINT.
+</Details>
+
+<Details summary="Answer">
+  REPLACE WITH THE ANSWER.
+</Details>
+*/}
+
+## Where to go from here
+
+REPLACE WITH ONE SENTENCE NAMING THE NEXT PART (IF IT EXISTS) OR THE NATURAL FOLLOW-UP.
+
+<NextSteps>
+  <NextStep
+    title="Part N+1 — REPLACE WITH NEXT PART TITLE"
+    href="/academy/REPLACE-WITH-NEXT-PART-SLUG"
+    summary="REPLACE WITH ONE-SENTENCE SUMMARY OF THE NEXT PART."
+  />
+  {/* Optional — a cross-link to a related series. */}
+  {/*
+  <NextStep
+    title="REPLACE WITH RELATED SERIES PART"
+    href="/academy/REPLACE-WITH-RELATED-SLUG"
+    summary="REPLACE WITH WHY THIS IS A USEFUL COMPANION READ."
+  />
+  */}
+</NextSteps>
+
+{/* Optional ContactCta — only include if there's a real next conversation to have. */}
+{/*
+<ContactCta
+  heading="Stuck on this part?"
+  subheading="Bring the error message to a Conduction partner, get unstuck in minutes."
+  ctaText="Find a partner"
+/>
+*/}

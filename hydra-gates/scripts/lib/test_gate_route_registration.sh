@@ -51,6 +51,11 @@
 #   delegated-registrar/        AppHost call in a registrar -> 3 generics exempt
 #                               `gadget#run` bound nowhere  -> gate-14 FAILS
 #   delegated-registrar-absent/ the SAME app minus that one file -> all 4 FAIL
+#   class-seam/                 engine Bootstrap FQCN in a constant, called as
+#                               `$bootstrapClass::register(` (learniq)
+#                               -> 3 generics exempt, gadget#run FAILS
+#   class-seam-other/           the SAME app with the constant naming the app's
+#                               own Bootstrap -> all 4 FAIL
 #   store-plane/                aliasStoreController() in a registrar
 #                               -> store#search / store#install exempt
 #                               `gadget#run` bound nowhere  -> gate-14 FAILS
@@ -135,6 +140,7 @@ echo
 for _f in routes-standard routes-standard-missing-update \
           psr4-namespaced-controller psr4-namespaced-controller-missing-method \
           delegated-registrar delegated-registrar-absent \
+          class-seam class-seam-other \
           store-plane store-plane-absent store-plane-coincidental \
           store-plane-engine store-plane-engine-shadowed \
           monitoring-capitalised monitoring-per-object monitoring-per-object-only \
@@ -262,6 +268,29 @@ if _run "${FIXTURES}/delegated-registrar-absent"; then
         "delegated-registrar-absent: ALL FOUR absent controllers are reported — removing the one registrar file flips every verdict"
     _expect_log "${_RRLOG}" "HealthController\.php route='health#index'" \
         "delegated-registrar-absent: health#index is reported when nothing binds it"
+fi
+
+# ---------------------------------------------------------------------------
+# 2a. learniq — the engine Bootstrap called through a class-name seam
+# ---------------------------------------------------------------------------
+if _run "${FIXTURES}/class-seam"; then
+    _expect_gate 14 "FAIL" "class-seam: the unbound controller is still a finding"
+    _expect_log "${_RRLOG}" "GadgetController\.php route='gadget#run' rule=controller-class-not-found" \
+        "class-seam: gadget#run is bound by nothing and IS reported"
+    _expect_not_log "${_RRLOG}" "HealthController|MetricsController|PreferencesController" \
+        "class-seam: the three AppHost generics are NOT reported"
+    _expect_lines "${_RRLOG}" 1 \
+        "class-seam: exactly ONE finding"
+    _expect_log "${_UNRES}" "health#index — served by the OpenRegister AppHost generic" \
+        "class-seam: gate-5 states health#index as NOT JUDGED, naming AppHost"
+fi
+
+if _run "${FIXTURES}/class-seam-other"; then
+    _expect_gate 14 "FAIL" "class-seam-other: a seam naming another Bootstrap is not the engine call"
+    _expect_lines "${_RRLOG}" 4 \
+        "class-seam-other: ALL FOUR absent controllers are reported — changing only the constant flips every verdict"
+    _expect_log "${_RRLOG}" "HealthController\.php route='health#index'" \
+        "class-seam-other: health#index is reported when the seam names another class"
 fi
 
 # ---------------------------------------------------------------------------
@@ -469,6 +498,20 @@ fi
 
 echo
 echo "== summary =="
+# A NESTED APP ROOT (lib/<dir>/appinfo/info.xml) is an app this app ships as
+# data, routed by its OWN routes.php: its controllers are not judged against
+# this app's route table. The anti-widening half is the same tree WITHOUT
+# info.xml: a stray appinfo/ directory exempts nothing (buildiq, 17 Dec 2026).
+if _run "${FIXTURES}/nested-app-root"; then
+    _expect_gate 14 "PASS" "nested-app-root: the scaffold app's controller is not judged against the host's routes"
+    _expect_not_log "${_RRLOG}" "ScaffoldController" "nested-app-root: no finding names the scaffold controller"
+fi
+if _run "${FIXTURES}/nested-app-root-no-infoxml"; then
+    _expect_gate 14 "FAIL" "nested-app-root-no-infoxml: without appinfo/info.xml the directory is still this app's code"
+    _expect_log "${_RRLOG}" "ScaffoldController.php method=page" "nested-app-root-no-infoxml: scaffold#page reported as unrouted"
+fi
+
+echo
 printf '   passed: %d\n   failed: %d\n' "${_pass_n}" "${_fail_n}"
 [ "${_fail_n}" -eq 0 ] || exit 1
 echo

@@ -325,7 +325,7 @@ code line → git blame → commit "feat: add columns (#82)" → PR "Closes #82"
 code line → @spec openspec/changes/kanban-mvp/tasks.md#task-1 → spec
 ```
 
-The builder adds `@spec` tags to the file, the class and each method. Code touched by several changes carries several tags. Gate 16 fails a changed method without one. Branches are named `feature/<issue>/<change-name>`, every commit carries `(#<issue>)`, and every pull request body starts with `Closes #<issue>`.
+The builder adds `@spec` tags to the file, the class and each method. Code touched by several changes carries several tags. Gate 16 fails a changed method without one. Branches are named `feature/<issue>/<change-name>`, every commit carries `(#<issue>)`, and every pull request body starts with `Closes #<issue>` for our own tracking issue, or `Refs #<issue>` when someone else opened it.
 
 ## Cron Schedule
 

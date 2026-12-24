@@ -1,0 +1,4 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-gitignore-then-commit.log
+[gate-29] gitignore-then-commit: FAIL — 1 tracked file(s) at newly-ignored path(s) — see /tmp/hydra-gate-gitignore-then-commit.log
+# /tmp/hydra-gate-gitignore-then-commit.log content:
+#   ignore_pattern=build/ tracked_file=build/already-there.txt rule=gitignore-then-commit-oversight

@@ -1054,6 +1054,47 @@ if [ -d lib ]; then
         || true)
 fi
 # ---------------------------------------------------------------------------
+# A CLASS-NAME SEAM IS ALSO ADOPTION (learniq)
+# ---------------------------------------------------------------------------
+# An app that must degrade when OpenRegister is disabled guards the call with
+# class_exists(), and an app that unit-tests that guard keeps the class name in
+# a constant its tests can swap:
+#
+#     public const BOOTSTRAP_CLASS = 'OCA\\OpenRegister\\AppHost\\Bootstrap';
+#     $bootstrapClass = ($classes['bootstrap'] ?? self::BOOTSTRAP_CLASS);
+#     $bootstrapClass::register(context: $context, adoption: ...);
+#
+# The literal `Bootstrap::register(` never appears, so the detector above
+# answered "not adopted" and gates 5 and 14 reported health#index,
+# metrics#index and both preference routes as controller-class-not-found on
+# learniq main, routes the engine aliases at runtime.
+#
+# Judged as narrowly as its siblings, because it admits missing controllers:
+# in the SAME file, in non-comment code, (a) a quoted string that is EXACTLY
+# the engine's Bootstrap FQCN (the closing quote right after `Bootstrap`, so
+# `...\AppHost\NoSuchBootstrap` or `...\Bootstrap\Other` do not count) or
+# `AppHost\Bootstrap::class`, AND (b) a static `register(` call on a VARIABLE.
+# Control pair: `class-seam/` (exempt) and `class-seam-other/` (the same file
+# with the constant naming the app's own Bootstrap: all routes MUST be
+# reported).
+if [ "${_HYDRA_APPHOST}" -eq 0 ] && [ -d lib ]; then
+    while IFS= read -r _ah_f; do
+        [ -f "${_ah_f}" ] || continue
+        _ah_code=$(_php_code_only "${_ah_f}")
+        printf '%s\n' "${_ah_code}" \
+            | grep -qE '\$[A-Za-z_][A-Za-z0-9_]*::register[[:space:]]*\(' || continue
+        printf '%s\n' "${_ah_code}" \
+            | grep -qE "['\"]\\\\*OCA\\\\+OpenRegister\\\\+AppHost\\\\+Bootstrap['\"]|AppHost\\\\+Bootstrap::class" \
+            || continue
+        _HYDRA_APPHOST=1
+        _HYDRA_APPHOST_SITE="${_ah_f}"
+        break
+    done < <(_enum_tracked '\.php$' lib \
+        | tr '\n' '\0' \
+        | xargs -0 -r grep -lE '\$[A-Za-z_][A-Za-z0-9_]*::register[[:space:]]*\(' 2>/dev/null \
+        || true)
+fi
+# ---------------------------------------------------------------------------
 # DIRECT GENERIC REGISTRATION IS ALSO ADOPTION (planix)
 # ---------------------------------------------------------------------------
 # `Bootstrap::register()` is the one-call convenience, not the definition of
@@ -1799,6 +1840,50 @@ _ROUTE_NAME_RX="'name'\s*=>\s*'[A-Za-z][A-Za-z0-9_\\]*#[a-zA-Z0-9_]+'"
 _ROUTE_PAIR_RX="[A-Za-z][A-Za-z0-9_\\]*#[a-zA-Z0-9_]+"
 
 # ---------------------------------------------------------------------------
+# ROUTES DECLARED BY ATTRIBUTE (#[FrontpageRoute] / #[ApiRoute] / #[Route])
+#
+# Since Nextcloud 29 a controller method can declare its own route, and the
+# router registers it next to appinfo/routes.php. Every gate below that reads
+# route names out of routes.php alone saw ZERO routes for such a method: gate 5
+# judged no auth posture, gate 14 called a routed method unreachable, and the
+# routed-controller table missed the class. scripts/lib/attribute_routes.py
+# reads them the way OC\Route\Router::getAttributeRoutes() does (only
+# lib/Controller/*Controller.php, name = class minus "Controller" # method) and
+# prints them lower-first, the spelling routes.php uses, so they join the same
+# lists. Attributes Nextcloud never reads (a component directory) are not
+# routes and are not added.
+#
+#   _HYDRA_ATTR_ROUTE_PAIRS -> "controller#method" per line, unique
+#   _HYDRA_ATTR_ROUTES_OK   -> 1 when the reader finished
+# ---------------------------------------------------------------------------
+_HYDRA_ATTR_ROUTE_PAIRS=""
+_HYDRA_ATTR_ROUTES_OK=0
+_har_out=$(python3 "${SCRIPT_DIR}/lib/attribute_routes.py" . --pairs --lcfirst 2>/dev/null)
+if printf '%s\n' "${_har_out}" | grep -qE '^# attribute routes [0-9]+ in [0-9]+ controller file'; then
+    _HYDRA_ATTR_ROUTES_OK=1
+    _HYDRA_ATTR_ROUTE_PAIRS=$(printf '%s\n' "${_har_out}" | grep -v '^#' | grep -oE "^${_ROUTE_PAIR_RX}$")
+else
+    echo "[hydra-gates] WARNING: attribute_routes.py did not finish; routes declared by #[FrontpageRoute]/#[ApiRoute] are NOT in the route gates' lists."
+fi
+unset _har_out
+
+# _hydra_route_pairs — every "controller#method" this app routes: the literal
+# names in appinfo/routes.php plus the attribute routes. Not unique-sorted.
+_hydra_route_pairs() {
+    if [ -f appinfo/routes.php ]; then
+        grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php | grep -oE "${_ROUTE_PAIR_RX}"
+    fi
+    [ -n "${_HYDRA_ATTR_ROUTE_PAIRS}" ] && printf '%s\n' "${_HYDRA_ATTR_ROUTE_PAIRS}"
+    return 0
+}
+
+# _attr_route_declares <controller#method> — 0 when an attribute routes it.
+_attr_route_declares() {
+    [ -n "${_HYDRA_ATTR_ROUTE_PAIRS}" ] || return 1
+    printf '%s\n' "${_HYDRA_ATTR_ROUTE_PAIRS}" | grep -qxF "$1"
+}
+
+# ---------------------------------------------------------------------------
 # ROUTED CONTROLLERS, WHEREVER THEY LIVE UNDER lib/
 #
 # A routed controller is the class Nextcloud instantiates for a route name,
@@ -1822,7 +1907,7 @@ _HYDRA_ROUTED_CTRL_FILES=""
 _HYDRA_CTRL_RESOLVER_OK=0
 if [ -f appinfo/routes.php ]; then
     _hcr_out=$({
-        grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php | grep -oE "${_ROUTE_PAIR_RX}"
+        _hydra_route_pairs
         if [ "${_HYDRA_APPHOST_ROUTE_TABLE}" -eq 1 ]; then
             printf '%s\n' ${_HYDRA_APPHOST_ROUTE_NAMES}
         fi
@@ -1863,7 +1948,34 @@ _lib_dirs_named() {
     elif [ -d lib ]; then
         find lib -type d \( -path '*/vendor' -o -path '*/node_modules' \) -prune -o -type d -print 2>/dev/null \
             | awk -F/ -v re="^(${_alt})$" '$NF ~ re'
-    fi | sort -u
+    fi | _drop_nested_app_dirs | sort -u
+}
+
+# _drop_nested_app_dirs — filter stdin's lib/ directories, dropping every one
+# that sits inside a NESTED APP ROOT: a directory under lib/ with its own
+# appinfo/info.xml. Such a tree is an app the app ships as data (buildiq's
+# lib/Resources/template, the scaffold ExportService copies into a generated
+# app), with its own appinfo/routes.php and its own namespace. Its controllers
+# are routed by THAT routes.php, never by this app's, so judging them against
+# this app's routes reported every scaffold endpoint as unrouted (gate-14 on
+# buildiq main, 5 'missing-route' findings, 17 Dec 2026). PHPStan, Psalm and
+# PHPMD already exclude the same tree in that app. The nested root itself must
+# carry appinfo/info.xml: a plain lib/Foo/appinfo/ directory is not enough.
+_drop_nested_app_dirs() {
+    local _d _p _rest _skip
+    while IFS= read -r _d; do
+        [ -n "${_d}" ] || continue
+        _skip=0
+        _p="lib"
+        _rest="${_d#lib/}"
+        [ "${_rest}" = "${_d}" ] && { printf '%s\n' "${_d}"; continue; }
+        while [ -n "${_rest}" ]; do
+            _p="${_p}/${_rest%%/*}"
+            case "${_rest}" in */*) _rest="${_rest#*/}" ;; *) _rest="" ;; esac
+            if [ -f "${_p}/appinfo/info.xml" ]; then _skip=1; break; fi
+        done
+        [ "${_skip}" -eq 0 ] && printf '%s\n' "${_d}"
+    done
 }
 
 # _enum_role <tracked|scoped> <basename-regex> <Name>... — `_enum_tracked` or
@@ -3101,8 +3213,7 @@ if [ -f appinfo/routes.php ]; then
             if [ "${_ra_declared}" -eq 0 ]; then
                 echo "${path}:${def_line} method=${method} rule=missing-auth-attribute" >> "${_ra_log}"
             fi
-    done < <(grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php \
-        | grep -oE "${_ROUTE_PAIR_RX}" | sort -u)
+    done < <(_hydra_route_pairs | sort -u)
     _ra_fail=$(_count '.' "${_ra_log}")
     _ra_notfound=$(_count '.' "${_ra_notfound_log}")
     _ra_unres=$(_count '.' "${_ra_unresolved_log}")
@@ -3931,6 +4042,55 @@ fi
 # pre-22c5625ef). That requires semantic understanding beyond static
 # analysis; owned by code-review runtime semantics + ADR-005.
 # ---------------------------------------------------------------------------
+# A route method a controller takes from a trait (`use PublicEntryPoints;` in
+# the class body) is a method of that controller: PHP dispatches it like any
+# other. Gate 14's plain grep only reads the controller's own file, so it
+# reported dossiq's dashboard#serviceWorker / #webManifest (served by
+# Controller/Support/PublicEntryPoints) as unrouted. Resolve the class body's
+# trait uses through its imports or its own namespace, map OCA\<App>\X\Y to
+# lib/X/Y.php, and look for the public method there, following traits that
+# use traits. A trait that cannot be resolved to a file proves nothing, so
+# the finding stands.
+_rr_method_in_traits() {
+    python3 - "$1" "$2" <<'RRTRAITPY'
+import os, re, sys
+path, method = sys.argv[1], sys.argv[2]
+seen = set()
+def lib_path(fqcn):
+    parts = fqcn.lstrip("\\").split("\\")
+    if len(parts) < 3 or parts[0] != "OCA":
+        return None
+    return os.path.join("lib", *parts[2:]) + ".php"
+def has(file, depth):
+    if depth > 4 or file in seen or not os.path.isfile(file):
+        return False
+    seen.add(file)
+    text = open(file, encoding="utf-8", errors="replace").read()
+    if depth > 0 and re.search(r"^\s*public\s+(static\s+)?function\s+" + re.escape(method) + r"\s*\(", text, re.M):
+        return True
+    ns = re.search(r"^namespace\s+([^;]+);", text, re.M)
+    ns = ns.group(1).strip() if ns else ""
+    imports = {}
+    for m in re.finditer(r"^use\s+([A-Za-z0-9_\\]+)(?:\s+as\s+(\w+))?\s*;", text, re.M):
+        imports[m.group(2) or m.group(1).split("\\")[-1]] = m.group(1)
+    body = text.split("{", 1)[1] if "{" in text else ""
+    for m in re.finditer(r"^[ \t]+use\s+([A-Za-z0-9_\\, ]+)\s*[;{]", body, re.M):
+        for name in [n.strip() for n in m.group(1).split(",") if n.strip()]:
+            if name.startswith("\\"):
+                fq = name
+            elif name.split("\\")[0] in imports:
+                head, _, rest = name.partition("\\")
+                fq = imports[head] + ("\\" + rest if rest else "")
+            else:
+                fq = ns + "\\" + name
+            target = lib_path(fq)
+            if target and has(target, depth + 1):
+                return True
+    return False
+sys.exit(0 if has(path, 0) else 1)
+RRTRAITPY
+}
+
 if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ]; then
     _rr_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-route-reachability.log
     : > "${_rr_log}"
@@ -4162,7 +4322,7 @@ if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ];
             _rr_routed=0
             while IFS= read -r _s; do
                 [ -n "${_s}" ] || continue
-                if grep -qF "'${_s}#${_m}'" "${_rr_routes_src}" || _apphost_supplies_route "${_s}#${_m}"; then
+                if grep -qF "'${_s}#${_m}'" "${_rr_routes_src}" || _apphost_supplies_route "${_s}#${_m}" || _attr_route_declares "${_s}#${_m}"; then
                     _rr_routed=1
                     break
                 fi
@@ -4202,7 +4362,7 @@ if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ];
     # ship its own controller is unaffected — the file is missing by design and
     # those helpers say so.
     {
-        grep -oE "${_ROUTE_NAME_RX}" appinfo/routes.php | grep -oE "${_ROUTE_PAIR_RX}"
+        _hydra_route_pairs
         if [ "${_HYDRA_APPHOST_ROUTE_TABLE}" -eq 1 ]; then
             printf '%s\n' ${_HYDRA_APPHOST_ROUTE_NAMES}
         fi
@@ -4257,7 +4417,8 @@ if [ -f appinfo/routes.php ] && [ -n "$(_enum_controllers tracked | head -1)" ];
                 echo "${_path} route='${_ctrl}#${_method}' rule=controller-class-not-found" >> "${_rr_log}"
                 continue
             fi
-            if ! grep -qE "^[[:space:]]*public function ${_method}[[:space:]]*\(" "${_path}"; then
+            if ! grep -qE "^[[:space:]]*public function ${_method}[[:space:]]*\(" "${_path}" \
+                && ! _rr_method_in_traits "${_path}" "${_method}"; then
                 echo "${_path} route='${_ctrl}#${_method}' rule=method-not-found-on-target-controller" >> "${_rr_log}"
             fi
         done
@@ -6345,6 +6506,13 @@ if [ -f appinfo/routes.php ] && [ "${_pm_has_ctrl}" -eq 1 ]; then
             return substr(rest, 1, endq - 1)
         }
     ' appinfo/routes.php 2>/dev/null)
+    # A monitoring route declared by #[FrontpageRoute]/#[ApiRoute] is judged
+    # the same way (attribute_routes.py prints name, type, verb, url, where).
+    if [ "${_HYDRA_ATTR_ROUTES_OK}" -eq 1 ] && [ -n "${_HYDRA_ATTR_ROUTE_PAIRS}" ]; then
+        _pm_attr=$(python3 "${SCRIPT_DIR}/lib/attribute_routes.py" . --lcfirst 2>/dev/null \
+            | awk -F'\t' '!/^#/ && NF >= 4 { print $1 "\t" $4 "\t" $3 }')
+        [ -n "${_pm_attr}" ] && _pm_entries=$(printf '%s\n%s' "${_pm_entries}" "${_pm_attr}")
+    fi
 
     # -i, so a capitalised or camelCased monitoring word is seen. Defect (a).
     _pm_monitoring_rx='^[A-Za-z0-9_\]*(metrics|health|liveness|readiness|probe)[A-Za-z0-9_]*#[A-Za-z0-9_]+$'
@@ -9232,6 +9400,51 @@ def _method_bodies(src, masked):
                     break
             p += 1
     return out
+def _resolve_lib_file(src, short):
+    """lib/ path of a class named in *src*, through its imports or namespace."""
+    short = short.lstrip('?')
+    if short.startswith('\\'):
+        fq = short.lstrip('\\')
+    else:
+        head = short.split('\\')[0]
+        imp = re.search(r'^use\s+([\\\w]+\\' + re.escape(head) + r')\s*;', src, re.M)
+        if imp:
+            fq = imp.group(1) + short[len(head):]
+        else:
+            ns = re.search(r'^namespace\s+([^;]+);', src, re.M)
+            fq = (ns.group(1).strip() + '\\' if ns else '') + short
+    parts = fq.split('\\')
+    if len(parts) < 3 or parts[0] != 'OCA':
+        return None
+    return os.path.join('lib', *parts[2:]) + '.php'
+
+
+def _declared_throws_caught(src, prop, name, body):
+    """True when *prop*'s type declares what *name* throws and *body* catches all of it."""
+    typ = re.search(r'([?\\\w]+)\s+\$' + re.escape(prop) + r'\b\s*[,)=;]', src)
+    if not typ:
+        return False
+    target = _resolve_lib_file(src, typ.group(1))
+    if not target or not os.path.isfile(target):
+        return False
+    try:
+        with open(target, encoding='utf-8', errors='replace') as tf:
+            tsrc = tf.read()
+    except OSError:
+        return False
+    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
+                   + re.escape(name) + r'\s*\(', tsrc)
+    if not dm:
+        return False
+    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
+    if not thrown:
+        return False
+    caught = set()
+    for c in re.findall(r'catch\s*\(([^)$]*)', body):
+        caught.update(x.strip().split('\\')[-1] for x in c.split('|') if x.strip())
+    return all(t in caught for t in thrown)
+
+
 for fp in files:
     try:
         with open(fp, encoding='utf-8', errors='replace') as f:
@@ -9297,7 +9510,20 @@ for fp in files:
             r'^(deleteObject|findObject|find|saveObject|updateObject'
             r'|loadObject|get(One|Object|Register|Schema))$'
         )
-        risky = any(RISKY.match(name) for name in service_calls)
+        # A risky NAME is only a guess at what the call throws. When the
+        # dependency's own declaration says what it throws (an app-local
+        # class or interface under lib/, resolved from the property's type)
+        # and the method catches every type it names, the controller already
+        # translates that call: dossiq's DecisionAdviceController::override
+        # catches the DecisionAdviceRefusal that
+        # DecisionAdviceServiceInterface::find() declares, and was reported
+        # only because the call is named `find`. No declaration, or a type
+        # left uncaught, keeps the finding.
+        risky_calls = [
+            (prop, name) for prop, name in re.findall(r'\$this->(\w+)->(\w+)\s*\(', body)
+            if RISKY.match(name)
+        ]
+        risky = any(not _declared_throws_caught(src, prop, name, body) for prop, name in risky_calls)
         if risky:
             with open(log_path, 'a', encoding='utf-8') as g:
                 g.write(f"{fp}:{m['start_line']}: {m['name']}() calls a service method that may throw a tracked exception, "
@@ -11666,15 +11892,21 @@ if [ -f src/manifest.json ]; then
                 _skip 107 "app-chrome" wiring "check_app_chrome.js exited ${_ac_rc} without printing its \`findings=\` count — it did NOT finish, so the app's navigation chrome was left uninspected and ADR-114 is UNVERIFIED by this run. This is a broken checker, NOT a finding about the manifest. See ${_ac_log}."
                 ;;
             *)
+                # A manifest with no pages is NOT APPLICABLE through _skip, so
+                # the gate prints ONE verdict. It used to echo the words and then
+                # fall through to _pass, two verdict lines for one gate.
+                _ac_na=0
                 if grep -q 'NOT APPLICABLE' "${_ac_log}" 2>/dev/null; then
-                    echo "[gate-107] app-chrome: NOT APPLICABLE — the effective manifest declares no pages (ADR-040 Tier-0, ADR-114 Decision 7). Nothing was inspected; this is not evidence the app's navigation is right."
+                    _ac_na=1
                 fi
                 # THE COUNT IS PRINTED ON EVERY RUN, PASSING OR FAILING
                 # (ADR-114 D8). A gate that is silent when it passes cannot be
                 # shown to have run.
                 grep -E 'app-chrome: [0-9]+ of [0-9]+ declared chrome items' "${_ac_log}" 2>/dev/null | tail -1 | sed 's/^/[gate-107] /'
                 [ "${_ac_warns:-0}" -gt 0 ] && echo "[gate-107] app-chrome: ${_ac_warns} WARN finding(s) (non-blocking) — Store and Reports are on the ADR-114 D8 ratchet and promote to blocking once their rollouts land. See ${_ac_log}."
-                if [ "${_ac_rc}" -eq 0 ]; then
+                if [ "${_ac_na}" -eq 1 ] && [ "${_ac_rc}" -eq 0 ]; then
+                    _skip 107 "app-chrome" na "the effective manifest declares no pages (ADR-040 Tier-0, ADR-114 Decision 7). Nothing was inspected; this is not evidence the app's navigation is right."
+                elif [ "${_ac_rc}" -eq 0 ]; then
                     _pass 107 "app-chrome"
                 else
                     _fail 107 "app-chrome" "${_ac_reported} blocking finding(s) against ADR-114 (Documentation, Features & roadmap and Flows in every app, in their declared sections, and no hand-rolled Admin settings link) — see ${_ac_log}"
@@ -14152,6 +14384,101 @@ else
             _skip 125 "dialog-shell" wiring "check_dialog_shell.py exited ${_ds_rc} without a verdict, so nothing is verified by this run. Checker output: ${_ds_why:-<empty>}. See ${_ds_log}."
             ;;
     esac
+fi
+
+# ---------------------------------------------------------------------------
+# GATE 117 — l10n-source-coverage  (WARNING ONLY, launch 2026-09-19)
+#
+# A user-visible string with no key in l10n/en.json renders its source text to
+# every reader, in every locale, and nothing downstream notices.
+#
+# WHY THIS IS A GATE AND NOT TWENTY-ONE SCRIPTS. Twenty-one apps vendored a
+# `check-l10n.js`, and by 2026-09-19 those copies had drifted into THIRTEEN
+# distinct versions across fifteen repositories (three repos ship none at all,
+# and three carry two copies each at different paths). Drift was not the worst
+# of it. EVERY ONE of the thirteen computed `missing` the same way:
+#
+#     const missing = [...usedKeys].filter((k) => !keys.has(k))
+#
+# with `usedKeys` built by walking src/ for t() calls. PHP and schema JSON
+# appeared in the better copies only as things that SUPPRESS an "unused"
+# warning. So no app in the fleet could see a server-side or schema string
+# that had reached no catalogue at all: a `->t('…')` could clear a warning and
+# could never raise one.
+#
+# MEASURED on opencatalogi at development@4af8e55a: 49 strings passed to a PHP
+# translate call and 319 register/schema strings have no key in en.json — 368
+# findings on a repo whose own vendored check reports zero, because the src/
+# leg really is clean.
+# The src/ leg agreeing with the incumbent is the control: the new findings
+# come from the new sources, not from a different reading of the old one.
+#
+# WARNING FIRST, per the fleet rule that a new gate never lands blocking. All
+# 21 core repos set `enable-hydra-gates: true` and resolve this file at @main,
+# so a blocking merge reddens them the same minute. openregister alone carries
+# 1,273 findings. The runner passes `--warn-only`, so the checker's exit code
+# is 0 whatever it finds, and this block calls `_warn`, never `_fail`.
+#
+# PROMOTION TO BLOCKING is two deliberate edits here: drop `--warn-only` from
+# the invocation and swap `_warn` for `_fail`. Owner: the l10n debt sweep.
+#
+# SCOPE follows the run (ADR-020 as superseded: full by default, diff opt-in).
+# A full run reads the whole tree. Under --scope-to-diff the checker gets the
+# changed-file list: MISSING counts only strings a changed file produces (a
+# changed l10n/en.json or nl.json widens that to the whole tree, because a
+# removed key orphans strings anywhere), and UNUSED is judged only when
+# l10n/en.json itself changed. A diff that touches no source and no catalogue
+# is an empty scope, never a PASS.
+#
+# NOTE ON PLACEMENT: top level, outside any `_FAILED` guard — a gate that only
+# runs once everything else passed is green-but-dead.
+# ---------------------------------------------------------------------------
+_lsc_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-l10n-source-coverage.log
+: > "${_lsc_log}"
+if [ -f appinfo/info.xml ] && [ -f l10n/en.json ]; then
+    set +e
+    _lsc_scope_args=()
+    if [ "${SCOPE_TO_DIFF}" = "1" ]; then
+        _lsc_changed=${HYDRA_GATE_LOG_DIR}/hydra-gate-l10n-source-coverage.changed
+        printf '%s\n' "${CHANGED_FILES}" > "${_lsc_changed}"
+        _lsc_scope_args=("--changed-files=${_lsc_changed}")
+    fi
+    node "${SCRIPT_DIR}/check-l10n.js" . --warn-only ${_lsc_scope_args[@]+"${_lsc_scope_args[@]}"} > "${_lsc_log}" 2>&1
+    _lsc_rc=$?
+    # `set +e`, not `set -e`: errexit off is the state this script actually
+    # runs in. See the note at the top of this file.
+    set +e
+
+    # An empty scope must not print the same word as a clean full-tree read.
+    _lsc_checked=$(sed -n 's/^checked \([0-9]\{1,\}\) source string.*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+    case "${_lsc_checked}" in ''|*[!0-9]*) _lsc_checked=0 ;; esac
+
+    if [ "${_lsc_rc}" -eq 4 ] || { [ "${_lsc_rc}" -eq 0 ] && [ "${_lsc_checked}" -eq 0 ]; }; then
+        _skip_empty_scope 117 "l10n-source-coverage" "user-visible string checkable against an English catalogue (a src/ t() call, a PHP ->t(), a manifest field or a lib/Settings schema title, plus l10n/en.json)"
+    elif ! _helper_finished "${_lsc_log}" '^checked [0-9]+ source string'; then
+        # A CRASH IS NOT A FINDING. The checker prints findings as it goes, so
+        # a run that died halfway looks exactly like one that finished with
+        # findings unless the terminal marker is required.
+        _lsc_why=$(head -3 "${_lsc_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 117 "l10n-source-coverage" wiring "check-l10n.js exited ${_lsc_rc} without printing its terminal 'checked N source string(s)' summary, so translation coverage is UNVERIFIED by this run. Checker output: ${_lsc_why:-<empty>}. See ${_lsc_log}."
+    else
+        _lsc_en=$(sed -n 's/^missing from en.json: \([0-9]\{1,\}\).*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+        case "${_lsc_en}" in ''|*[!0-9]*) _lsc_en=0 ;; esac
+        _lsc_nl=$(sed -n 's/^missing from nl.json: \([0-9]\{1,\}\).*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+        case "${_lsc_nl}" in ''|*[!0-9]*) _lsc_nl=0 ;; esac
+        _lsc_unused=$(sed -n 's/^unused in en.json: \([0-9]\{1,\}\).*/\1/p' "${_lsc_log}" 2>/dev/null | tail -1)
+        case "${_lsc_unused}" in ''|*[!0-9]*) _lsc_unused=0 ;; esac
+
+        if [ "${_lsc_en}" -eq 0 ] && [ "${_lsc_nl}" -eq 0 ] && [ "${_lsc_unused}" -eq 0 ]; then
+            _pass 117 "l10n-source-coverage"
+        else
+            _warn 117 "l10n-source-coverage" "${_lsc_en} user-visible string(s) have no key in l10n/en.json, ${_lsc_nl} none in l10n/nl.json, and ${_lsc_unused} catalogue key(s) no source produces. Each finding names the source that produced it: SRC, PHP, MANIFEST or SCHEMA. The PHP and SCHEMA lines are what the vendored per-app copies could never report. Report-only at launch (2026-09-19) because 14 of 21 repos carry inherited findings; promotion to blocking is a deliberate edit to this block. See ${_lsc_log}"
+        fi
+    fi
+elif [ -f appinfo/info.xml ]; then
+    _skip 117 "l10n-source-coverage" na "this app ships no l10n/en.json, so there is no English catalogue to check any string against."
+else
+    _skip 117 "l10n-source-coverage" na "no appinfo/info.xml, so this is not a Nextcloud app and declares no app id for t() calls to be keyed on."
 fi
 
 # ---------------------------------------------------------------------------

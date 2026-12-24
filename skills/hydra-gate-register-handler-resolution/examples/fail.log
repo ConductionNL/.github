@@ -1,0 +1,8 @@
+[hydra-gates] Scope: full repo
+...
+[gate-51] register-handler-resolution: FAIL — 2 unresolvable guard/handler class or method reference(s) — see /tmp/hydra-gate-register-handler-resolution.log
+...
+
+# /tmp/hydra-gate-register-handler-resolution.log contents:
+lib/Settings/register.d/fixture-fail.json:$.x-openregister-lifecycle.transitions.issue.requires rule=guard-class-not-found target=OCA\FixtureFail\Guard\VatSubmissionGuard::requireApproval
+lib/Settings/register.d/fixture-fail.json:$.x-openregister-lifecycle.transitions.close.preconditions[0] rule=guard-method-not-found target=OCA\FixtureFail\Lifecycle\PeriodCloseGuard::trialBalanceVerifies

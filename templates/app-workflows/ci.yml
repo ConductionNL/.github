@@ -11,9 +11,21 @@ on:
     # ready_for_review: leaving draft starts the full run (ADR-144). A draft
     # itself runs no CI.
     types: [opened, synchronize, reopened, ready_for_review]
+  # A published release, the nightly run and a manual run check everything;
+  # pull requests into main and pushes to main check only what changed
+  # (quality.yml `scope: auto`).
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "full runs every job; diff checks only what changed against main."
+        type: choice
+        options: [full, diff]
+        default: full
   schedule:
     - cron: '@@CRON@@'
+    - cron: '@@NIGHTLY_CRON@@'
   # Event-only leg routed by the orchestrator (issue triage); it checks out no code.
   issues:
     types: [opened, labeled]
@@ -40,6 +52,7 @@ jobs:
     uses: ConductionNL/.github/.github/workflows/quality.yml@@@PIN@@
     with:
 @@QUALITY_WITH@@
+      scope: ${{ inputs.scope || 'auto' }}
 
   # Job id `branch-protection` is load-bearing: the rulesets require
   # `branch-protection / check-branch`.
@@ -50,6 +63,17 @@ jobs:
     uses: ConductionNL/.github/.github/workflows/branch-protection.yml@@@PIN@@
     with:
       branch-model: main
+
+  # Fails a pull request that closes an issue someone else opened: write
+  # `Refs #N` there, the reporter closes it. The reusable job skips a draft
+  # itself, so it reports skipped, not pending (ADR-144).
+  issue-keywords:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: ConductionNL/.github/.github/workflows/issue-keywords.yml@@@PIN@@
 
   checks:
     # The ceiling for the orchestrator's legs; each leg asks for less where it

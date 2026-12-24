@@ -74,6 +74,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from exclusion_reason import exclude_pattern, is_reason_bearing  # noqa: E402
 from source_scope import php_mask  # noqa: E402
 from source_scope import mask_html_comments  # noqa: E402
+from php_attributes import attribute_block_start  # noqa: E402
 
 # Foundation repos: the abstractions every leaf app consumes (ADR-022,
 # apps-consume-or-abstractions). A PUBLIC method here is frequently invoked
@@ -378,9 +379,15 @@ def _preceding_docblock_has_exclude(lines: list[str], method_line_idx: int) -> b
     """Look backward from the method declaration for a /** ... */ docblock
     and check it for the exclude annotation. method_line_idx is 0-based."""
     i = method_line_idx - 1
-    # Skip attribute lines (#[...]) directly above the method.
-    while i >= 0 and lines[i].strip().startswith("#["):
-        i -= 1
+    # Skip the attributes (one-line or multi-line) directly above the method.
+    while i >= 0:
+        attr = attribute_block_start(lines, i)
+        if attr is not None:
+            i = attr - 1
+        elif lines[i].strip().startswith("#["):
+            i -= 1
+        else:
+            break
     if i < 0 or "*/" not in lines[i]:
         return False
     # Walk upward collecting the docblock body until the opening /**.
@@ -708,6 +715,21 @@ def _build_route_seam(app_root: str) -> set[tuple[str, str]]:
             for action in ("index", "show", "create", "update", "destroy"):
                 seam.add((controller, action))
 
+    seam |= _attribute_route_seam(app_root)
+    return seam
+
+
+def _attribute_route_seam(app_root: str) -> set[tuple[str, str]]:
+    """(ControllerShortName, method) pairs routed by #[FrontpageRoute] /
+    #[ApiRoute] on lib/Controller/*Controller.php — a fourth registration shape,
+    read by attribute_routes.py the way Nextcloud's router reads it."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from attribute_routes import collect  # noqa: E402
+
+    seam: set[tuple[str, str]] = set()
+    for name, *_rest in collect(app_root)[0]:
+        controller, method = name.split("#", 1)
+        seam.add((controller + "Controller", method))
     return seam
 
 

@@ -15,14 +15,23 @@ TWO MODES
 ratchet   (the gate, on a delta base)
     For every unit the diff ADDS or CHANGES (a unit whose line range holds an
     added line), a finding when
-        NLOC > 60, McCabe > 10, or 5 or more parameters
+        NLOC > 15, McCabe > 5, or 3 or more parameters (PHP constructors left
+        out: their parameters are injected dependencies)
+    (the five-star unit bounds; --max-nloc/--max-ccn/--max-params or
+    HYDRA_GATE_SIG_MAX_NLOC/_CCN/_PARAMS change them)
     and for every duplicated fragment of 6 or more lines the diff INTRODUCES
-    (one occurrence of the clone has at least 6 added lines).
+    (one occurrence of the clone has at least 6 added lines, not counting a
+    PHP file's preamble: licence, namespace and use list). The report keeps
+    measuring both.
 
     A finding is NEW when the unit is new, or when the change pushed it over a
     bound or made an already-over unit worse. A changed unit that was already
     over the bound at the base and did not get worse is INHERITED, and so is
     every finding on a unit the diff did not touch. Only NEW findings count.
+    A unit MOVED to another file (a class split, an extracted helper) is
+    compared with the unit it came from, matched on an identical body or a
+    unique name among the units the change removed, just as a renamed file
+    is compared with its old path: a pure move adds nothing.
 
 report    (nightly, or a full-scope run with no base)
     The whole risk profile of one app, per language, against the 4-star limits:
@@ -91,7 +100,7 @@ loaded or installed into the tool cache (HYDRA_GATE_TOOLS_DIR, default
 ~/.cache/hydra-gates/tools) and any other version is refused. Set
 HYDRA_GATE_SIG_NO_INSTALL=1 to forbid the install.
 
-Four lizard traps are handled here:
+Five lizard traps are handled here:
   * PHP parameter counts: lizard's PHP reader keeps only the last parameter in
     `parameters`. The count is the number of unique `$names` in `long_name`.
   * Vue files: only the <script> blocks are read, with the file's own line
@@ -99,6 +108,9 @@ Four lizard traps are handled here:
     template handler or a quote in an HTML comment hid every unit of a file.
   * `get()` / `set()` method shorthand made lizard's JavaScript and TypeScript
     readers drop every unit of the file; the name is aliased while lizard reads.
+  * PHP decision points that branch nothing: a named argument `case:` was read
+    as a switch case and the `?` of a nullable type as a ternary; both are
+    blanked before lizard reads the file.
   * Crashes: lizard raises on some files (a Vue component in openconnector).
     Each file is analysed on its own with a time limit, and a file lizard
     cannot read is listed as skipped, never silently dropped.
@@ -150,8 +162,25 @@ LANG_OF_EXT = {
 }
 
 # Ratchet bounds: a changed unit is a finding ABOVE these.
-RATCHET = {"nloc": 60, "ccn": 10, "params": 4}
-RATCHET_LABEL = {"nloc": "NLOC > 60", "ccn": "McCabe > 10", "params": "5 or more parameters"}
+# The five-star unit bounds every new or changed unit is held to (Ruben, 14 Dec 2026): at most 15 code
+# lines, McCabe at most 5, at most 2 parameters (PHP constructors left out, see is_constructor). A value is
+# a finding ABOVE its bound. Override per run with --max-nloc / --max-ccn / --max-params or HYDRA_GATE_SIG_MAX_NLOC /
+# HYDRA_GATE_SIG_MAX_CCN / HYDRA_GATE_SIG_MAX_PARAMS (the flag wins).
+RATCHET = {"nloc": 15, "ccn": 5, "params": 2}
+RATCHET_ENV = {"nloc": "HYDRA_GATE_SIG_MAX_NLOC", "ccn": "HYDRA_GATE_SIG_MAX_CCN", "params": "HYDRA_GATE_SIG_MAX_PARAMS"}
+
+
+def ratchet_bounds(args=None):
+    """The ratchet bounds for this run and their finding labels: flag, else environment, else RATCHET."""
+    bounds = {}
+    for key, default in RATCHET.items():
+        value = getattr(args, f"max_{key}", None) if args is not None else None
+        if value is None:
+            value = os.environ.get(RATCHET_ENV[key]) or None
+        bounds[key] = int(value) if value is not None else default
+    labels = {"nloc": f"NLOC > {bounds['nloc']}", "ccn": f"McCabe > {bounds['ccn']}",
+              "params": f"{bounds['params'] + 1} or more parameters"}
+    return bounds, labels
 DUP_MIN_LINES = 6
 VUE_PIECES_ASSUMPTION = ("Vue duplication treats template, script and style as separate pieces, so no 6-line "
                          "window crosses a block boundary. This is our assumption until a real Sigrid scan confirms it.")
@@ -201,6 +230,17 @@ def stars_of(kind, share, index=None):
 
 
 LIMITS = band_limits(4)
+
+
+def star_bands():
+    """Every star level of every check, for readers that show the thresholds next to a value.
+    Shares are the maximum share above each bound; independence is a minimum share."""
+    bands = {prop: {"bounds": list(BOUNDS[prop]), **{str(lvl): list(caps) for lvl, caps in STAR_BANDS[prop].items()}}
+             for prop in BOUNDS}
+    bands["duplication"] = {str(lvl): cap for lvl, cap in STAR_BANDS["duplication"].items()}
+    bands["component_independence"] = {str(lvl): cap for lvl, cap in INDEPENDENCE_BANDS.items()}
+    bands["component_entanglement"] = {str(lvl): cap for lvl, cap in ENTANGLEMENT_BANDS.items()}
+    return bands
 DUPLICATION_LIMIT = STAR_BANDS["duplication"][4]
 INDEPENDENCE_MIN = INDEPENDENCE_BANDS[4]
 ENTANGLEMENT_LIMIT = ENTANGLEMENT_BANDS[4]
@@ -390,6 +430,12 @@ def scope_component_factory(definition):
 
 
 COMPONENTS_FROM_SCOPE = False
+# How a language whose modules all fall into one component enters the rating:
+# "unrated" (default, since 17 Nov 2026) leaves its independence and
+# entanglement out; "trivial" rates them as the estimator did before, fully
+# independent and not entangled, the counting floors recorded until then hold.
+SINGLE_COMPONENT = "unrated"
+SINGLE_COMPONENT_MODES = ("unrated", "trivial")
 
 
 def sigrid_yaml_excludes(app):
@@ -561,6 +607,17 @@ def unit_params(lang, func):
 VUE_BLOCK = re.compile(r"<!--.*?--!?>|<script\b[^>]*>(.*?)</script\b[^>]*>", re.S | re.I)
 ACCESSOR_SHORTHAND = re.compile(r"(?<![\w$.])(get|set)(?=\s*\()")
 ACCESSOR_ALIAS = "__sig_accessor_"
+# Two PHP tokens lizard's PHP reader counts as decision points although they
+# branch nothing (measured on lizard 1.24.3): a named argument called `case`
+# (`$this->agrees(case: $row)`) is read as a switch `case`, and the `?` of a
+# nullable type (`?array $x`, `): ?string`) as a ternary. Both are blanked to
+# same-length text before lizard reads PHP, so line and column numbers hold.
+# A real `case X:` has a value before its colon and a real ternary follows an
+# expression, never `(`, `,`, `):` or a property modifier, so neither matches.
+PHP_NAMED_CASE = re.compile(r"([(,]\s*)case(\s*:(?!:))")
+PHP_NULLABLE_TYPE = re.compile(
+    r"((?:[(,]|\)\s*:|\b(?:public|protected|private|readonly|var|static))\s*)\?(?=\s*[A-Za-z_\\])"
+)
 
 
 def vue_script(code):
@@ -603,6 +660,9 @@ class UnitReader:
             name = rel + ext
         if lang in ("vue", "javascript", "typescript"):
             code = ACCESSOR_SHORTHAND.sub(ACCESSOR_ALIAS + r"\1", code)
+        if lang == "php":
+            code = PHP_NAMED_CASE.sub(r"\1kase\2", code)
+            code = PHP_NULLABLE_TYPE.sub(r"\1 ", code)
         use_alarm = hasattr(signal, "SIGALRM")
         if use_alarm:
             old = signal.signal(signal.SIGALRM, _alarm)
@@ -626,6 +686,35 @@ class UnitReader:
                 "start": f.start_line, "end": f.end_line,
                 "nloc": f.nloc, "ccn": f.cyclomatic_complexity, "params": unit_params(lang, f),
             })
+        return out
+
+
+class ScanUnitReader(UnitReader):
+    """UnitReader with the PHP unit counting of the external maintainability scan,
+    as fitted on a reference snapshot of openregister (its
+    tools/sig/estimator-fit-2026-12.md):
+      * a unit's size is every line from its signature to its closing brace
+        (blank and comment lines inside the body included), not lizard's code lines;
+      * the file's code outside every unit is one more unit, named "<file>",
+        McCabe 1, no parameters (the scan lists appinfo/routes.php and interface
+        files as units);
+      * each `??` or `??=` is one more decision point (lizard counts none; McCabe
+        counts a short-circuit operator).
+    The unit ratchet keeps the plain UnitReader, so its baseline stays comparable."""
+
+    def units(self, rel, lang, code):
+        base = super().units(rel, lang, code)
+        if lang != "php":
+            return base
+        lines = code.split("\n")
+        out = []
+        for u in base:
+            body = "\n".join(lines[u["start"] - 1:u["end"]])
+            out.append(dict(u, nloc=u["end"] - u["start"] + 1, ccn=u["ccn"] + body.count("??")))
+        rest = len(code_lines(code, lang)) - sum(u["nloc"] for u in base)
+        if rest > 0:
+            out.append({"file": rel, "lang": lang, "name": "<file>", "start": 1, "end": len(lines),
+                        "nloc": rest, "ccn": 1, "params": 0})
         return out
 
 
@@ -937,6 +1026,73 @@ def python_module_names(app, rel):
     return path_name, package_name
 
 
+def strip_php(src):
+    """PHP source without comments and string contents (for call-site counting)."""
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    src = re.sub(r"(?m)(^|[^:])//[^\n]*", r"\1", src)
+    src = re.sub(r"(?m)^\s*#(?!\[)[^\n]*", "", src)
+    src = re.sub(r"'(?:\\.|[^'\\])*'", "''", src)
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', src)
+
+
+def php_call_fan_in(app, files, mode="props", consts=True):
+    """{module: fan-in} counted per incoming call site, as the external scan counts
+    module coupling (openregister tools/sig/estimator-fit-2026-12.md): every `new X(`, `X::m(`,
+    `X::CONST` (consts), `parent::m(`, `$this->m(` into an inherited method, and
+    `$this->prop->m(` where prop is a typed property or promoted parameter and m is
+    a method X (or a parent of X) declares, in another file. mode "declared" also
+    resolves typed parameters and `$x = new X` locals; "magic" also counts calls to
+    undeclared (magic) methods. A class name declared in two files resolves to none."""
+    src = {f: strip_php(read_text(os.path.join(app, f))) for f in files}
+    by_name = collections.defaultdict(list)
+    for f in files:
+        by_name[os.path.basename(f)[:-4]].append(f)
+    unique = {c: fs[0] for c, fs in by_name.items() if len(fs) == 1}
+    own = {f: {m.lower() for m in re.findall(r"function\s+&?(\w+)\s*\(", s)} for f, s in src.items()}
+    parent = {}
+    for f, s in src.items():
+        m = re.search(r"\bclass\s+\w+\s+extends\s+\\?(?:[\w\\]*\\)?(\w+)", s)
+        if m and m.group(1) in unique:
+            parent[f] = unique[m.group(1)]
+
+    def declaring(f, name):
+        for _ in range(10):
+            if not f:
+                return None
+            if name in own.get(f, ()):
+                return f
+            f = parent.get(f)
+        return None
+
+    fan = collections.Counter()
+    member = r"\$this->(\w+)\??->(\w+)\s*\(" if mode == "props" else r"\$(?:this->)?(\w+)\??->(\w+)\s*\("
+    for f, s in src.items():
+        def hit(t):
+            if t and t != f:
+                fan[t] += 1
+        typed = {v: unique[t] for t, v in re.findall(r"\\?(?:[\w\\]*\\)?([A-Z]\w*)\s+\$(\w+)", s) if t in unique}
+        if mode != "props":
+            typed.update({v: unique[t] for v, t in re.findall(r"\$(\w+)\s*=\s*new\s+\\?(?:[\w\\]*\\)?([A-Z]\w*)", s)
+                          if t in unique})
+        for c in re.findall(r"\bnew\s+\\?(?:[\w\\]*\\)?([A-Z]\w*)\b", s):
+            hit(unique.get(c))
+        for c, m in re.findall(r"\b([A-Z]\w*)::(\w+)\s*\(", s):
+            if c in unique:
+                hit(declaring(unique[c], m.lower()) or unique[c])
+        if consts:
+            for c in re.findall(r"\b([A-Z]\w*)::(?!class\b)[A-Z_][A-Z0-9_]*\b(?!\s*\()", s):
+                hit(unique.get(c))
+        for m in re.findall(r"\bparent::(\w+)\s*\(", s):
+            hit(declaring(parent.get(f), m.lower()))
+        for m in re.findall(r"\$this->(\w+)\s*\(", s):
+            if m.lower() not in own[f]:
+                hit(declaring(parent.get(f), m.lower()))
+        for v, m in re.findall(member, s):
+            if v != "this" and v in typed:
+                hit(declaring(typed[v], m.lower()) or (typed[v] if mode == "magic" else None))
+    return fan
+
+
 def python_dependencies(app, files):
     """{module: set(modules it imports)} for Python files. An absolute import
     resolves only when its first name is one of the project's own top-level
@@ -1216,8 +1372,10 @@ def violation_degree(lines):
     return round(degree, 4), dict(kinds), sorted(f"{a} -> {b} ({kind})" for (a, b), (kind, _w) in violated.items())
 
 
-def structure(app, files, deps, prof=PROFILES[DEFAULT_PROFILE]):
-    """Module coupling, component independence and entanglement for one language."""
+def structure(app, files, deps, prof=PROFILES[DEFAULT_PROFILE], fan_in=None):
+    """Module coupling, component independence and entanglement for one language.
+    Module coupling uses fan_in ({module: count}) when given, else the number of
+    other modules that depend on a module."""
     if not deps:
         return None
     modules = sorted(deps)
@@ -1227,9 +1385,12 @@ def structure(app, files, deps, prof=PROFILES[DEFAULT_PROFILE]):
         for t in targets:
             incoming[t].add(src)
     total = sum(loc.values()) or 1
+
+    def fan(m):
+        return fan_in.get(m, 0) if fan_in is not None else len(incoming[m])
     coupling = []
     for i, (bound, cap) in enumerate(prof["limits"]["module_coupling"]):
-        above = sum(loc[m] for m in modules if len(incoming[m]) > bound)
+        above = sum(loc[m] for m in modules if fan(m) > bound)
         share = above / total
         coupling.append({"above": bound, "share": round(share, 4), "loc": above, "limit": cap, "ok": share <= cap,
                          "stars": stars_of("module_coupling", round(share, 4), i)})
@@ -1258,8 +1419,9 @@ def structure(app, files, deps, prof=PROFILES[DEFAULT_PROFILE]):
         "modules": len(modules),
         "module_loc": total,
         "module_coupling": coupling,
-        "highest_fan_in": [f"{m} (fan-in {len(incoming[m])}, {loc[m]} loc)"
-                           for m in sorted(modules, key=lambda m: (-len(incoming[m]), m))[:10]],
+        "fan_in": "call sites" if fan_in is not None else "modules",
+        "highest_fan_in": [f"{m} (fan-in {fan(m)}, {loc[m]} loc)"
+                           for m in sorted(modules, key=lambda m: (-fan(m), m))[:10]],
         "component_root": root or ".",
         "component_source": source,
         "components": dict(comp_loc.most_common()),
@@ -1293,14 +1455,26 @@ def structure(app, files, deps, prof=PROFILES[DEFAULT_PROFILE]):
     return out
 
 
-def build_report(app, lizard, jscpd, profile_name=DEFAULT_PROFILE, reader=None):
+COUNTINGS = ("scan", "plain")
+
+
+def build_report(app, lizard, jscpd, profile_name=DEFAULT_PROFILE, reader=None, counting="scan"):
     """The risk profile of one app. `jscpd` None skips the jscpd cross-check
-    (duplication_jscpd is then None); `reader` replaces the plain UnitReader,
-    for a caller that caches units."""
+    (duplication_jscpd is then None); `reader` replaces the default unit reader,
+    for a caller that caches units or counts differently.
+
+    `counting` "scan" (the default) counts like the external scan: PHP units by
+    ScanUnitReader and PHP module coupling per incoming call site. "plain" is the
+    counting every committed floor (.maintainability-floor.json, .github/sig-floor.json)
+    was recorded with: lizard's units (UnitReader) and module coupling by the number
+    of other modules that depend on a module. A floor compared under another
+    counting than its own fails on the counting change, not on the code."""
+    if counting not in COUNTINGS:
+        raise ValueError(f"unknown counting {counting!r}; choose one of {', '.join(COUNTINGS)}")
     prof = PROFILES[profile_name]
     scope = Scope(app)
     files = production_files(app, scope)
-    reader = reader or UnitReader(lizard)
+    reader = reader or (ScanUnitReader(lizard) if counting == "scan" else UnitReader(lizard))
     units = []
     for rel, lang in sorted(files.items()):
         units.extend(reader.units(rel, lang, read_text(os.path.join(app, rel))))
@@ -1341,7 +1515,8 @@ def build_report(app, lizard, jscpd, profile_name=DEFAULT_PROFILE, reader=None):
     py = {f: lg for f, lg in files.items() if lg == "python"}
     report["structure"] = {}
     if php:
-        report["structure"]["php"] = structure(app, php, php_dependencies(app, php), prof)
+        fan_in = php_call_fan_in(app, php) if counting == "scan" else None
+        report["structure"]["php"] = structure(app, php, php_dependencies(app, php), prof, fan_in=fan_in)
     if py:
         report["structure"]["python"] = structure(app, py, python_dependencies(app, py), prof)
     js = {f: lg for f, lg in files.items() if lg in JS_LANGS}
@@ -1351,6 +1526,7 @@ def build_report(app, lizard, jscpd, profile_name=DEFAULT_PROFILE, reader=None):
         if report["structure"][JS_STRUCTURE]:
             report["structure"][JS_STRUCTURE]["graph"] = source
     report["rating"] = rating_estimate(report)
+    report["bands"] = star_bands()
     return report
 
 
@@ -1466,7 +1642,7 @@ def rating_inputs(report):
         out["module_coupling"][lang] = {"loc": total, "above": above(s["module_coupling"], total)}
         ci = s["component_independence"]
         hidden = ci["hidden_loc"] if "hidden_loc" in ci else round(ci["hidden_share"] * total)
-        if s.get("warning"):
+        if s.get("warning") and SINGLE_COMPONENT != "trivial":
             continue
         out["component_independence"][lang] = {"loc": total, "above": [total - hidden]}
         out["component_entanglement"][lang] = {"loc": total, "value": s["component_entanglement"]["violation_degree"]}
@@ -1682,7 +1858,7 @@ def markdown(report):
 
 
 def cmd_report(args, lizard, jscpd):
-    report = build_report(args.app, lizard, jscpd, args.profile)
+    report = build_report(args.app, lizard, jscpd, args.profile, counting=args.counting)
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(report, fh, indent=1)
@@ -1743,6 +1919,71 @@ def changed_paths(app, base):
     return paths
 
 
+def deleted_paths(app, base):
+    """Paths the change deleted (a rename is not a deletion)."""
+    rc, out = git(app, "diff", "--name-only", "-M", "--diff-filter=D", base, "HEAD")
+    return [p for p in out.splitlines() if p]
+
+
+def short_name(name):
+    """A unit's name without its class or namespace: what survives a move."""
+    return re.split(r"::|\.", name)[-1]
+
+
+def body_print(src_lines, unit):
+    """The unit's source with all whitespace removed and its own name's
+    qualifier dropped: equal for a unit moved unchanged between classes."""
+    body = "".join(src_lines[unit["start"] - 1:unit["end"]])
+    return re.sub(r"\s+", "", body)
+
+
+class DepartedUnits:
+    """Units the change took out of the base: units of deleted files, and units
+    of changed files that no longer exist under their name in that file. A head
+    unit with no namesake in its own file's base is looked up here, so a unit
+    MOVED to another file (a class split, an extracted helper) is compared with
+    what it was, as a rename already is. Matched first on an identical body, then
+    on a unique short name; each departed unit matches at most one head unit."""
+
+    def __init__(self):
+        self.by_print, self.by_name, self.used = {}, {}, set()
+
+    def add(self, unit, src_lines):
+        key = id(unit)
+        self.by_print.setdefault(body_print(src_lines, unit), []).append((key, unit))
+        self.by_name.setdefault(short_name(unit["name"]), []).append((key, unit))
+
+    def match(self, unit, src_lines):
+        for key, u in self.by_print.get(body_print(src_lines, unit), []):
+            if key not in self.used:
+                self.used.add(key)
+                return u
+        free = [(k, u) for k, u in self.by_name.get(short_name(unit["name"]), []) if k not in self.used]
+        if len(free) == 1:
+            self.used.add(free[0][0])
+            return free[0][1]
+        return None
+
+
+def is_constructor(lang, name):
+    """True for a PHP constructor, which the ratchet's parameter bound leaves out."""
+    return lang == "php" and name.rsplit("::", 1)[-1] == "__construct"
+
+
+PHP_TYPE_LINE = re.compile(r"^\s*(?:(?:final|abstract|readonly)\s+)*(?:class|interface|trait|enum)\b")
+
+
+def preamble(app, rel, changed):
+    """The line numbers of a PHP file's preamble (licence, namespace, use list) before its first
+    class, interface, trait or enum line. A shared use list is not a duplicated fragment for the ratchet."""
+    if changed.get(rel, (None,))[0] != "php":
+        return set()
+    for n, line in enumerate(read_text(os.path.join(app, rel)).splitlines(), 1):
+        if PHP_TYPE_LINE.match(line):
+            return set(range(1, n))
+    return set()
+
+
 def cmd_ratchet(args, lizard, jscpd_exe):
     app = args.app
     rc, mb = git(app, "merge-base", args.base_ref, "HEAD")
@@ -1760,28 +2001,57 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         print(f"{GATE}: this change touches no measured source file (php, js, ts, vue, py outside tests and Sigrid's default excludes)")
         return 4
 
+    bounds, labels = ratchet_bounds(args)
     reader = UnitReader(lizard)
-    new_findings, inherited = [], []
+    new_findings, inherited, notes = [], [], []
     touched_units = 0
     added = {}
+    heads, bases = {}, {}
+    departed = DepartedUnits()
     for rel, (lang, old) in sorted(changed.items()):
-        added[rel] = added_lines(app, mb, rel, old)
-        head_units = reader.units(rel, lang, read_text(os.path.join(app, rel)))
+        head_src = read_text(os.path.join(app, rel))
+        heads[rel] = (head_src.splitlines(keepends=True), reader.units(rel, lang, head_src))
         base_units = {}
         if old:
             rc, base_src = git(app, "show", f"{mb}:{old}")
             if rc == 0:
+                head_names = {u["name"] for u in heads[rel][1]}
+                lines = base_src.splitlines(keepends=True)
                 for u in reader.units(old, lang, base_src):
                     base_units.setdefault(u["name"], u)
+                    if u["name"] not in head_names:
+                        departed.add(u, lines)
+        bases[rel] = base_units
+    for gone in deleted_paths(app, mb):
+        lang = scope.language(gone)
+        rc, base_src = git(app, "show", f"{mb}:{gone}")
+        if lang and rc == 0:
+            lines = base_src.splitlines(keepends=True)
+            for u in reader.units(gone, lang, base_src):
+                departed.add(u, lines)
+    moved = 0
+    for rel, (lang, old) in sorted(changed.items()):
+        added[rel] = added_lines(app, mb, rel, old)
+        head_lines, head_units = heads[rel]
+        base_units = bases[rel]
         for u in head_units:
             touched = any(u["start"] <= n <= u["end"] for n in added[rel])
             touched_units += touched
             before = base_units.get(u["name"])
-            for key, bound in RATCHET.items():
+            if before is None and touched:
+                before = departed.match(u, head_lines)
+                moved += before is not None
+            for key, bound in bounds.items():
                 if u[key] <= bound:
                     continue
+                if key == "params" and is_constructor(lang, u["name"]):
+                    # A constructor's parameters are its injected dependencies: a note, never blocking.
+                    # The report and the floor still count them.
+                    if touched:
+                        notes.append({"file": rel, "line": u["start"], "unit": u["name"], "value": u[key]})
+                    continue
                 f = {"file": rel, "line": u["start"], "unit": u["name"], "metric": key,
-                     "value": u[key], "rule": RATCHET_LABEL[key],
+                     "value": u[key], "rule": labels[key],
                      "before": before[key] if before else None}
                 if not touched:
                     inherited.append(f)
@@ -1800,7 +2070,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         hits = []
         for occ in (c["a"], c["b"]):
             f, s, e = occ
-            if f in added and len(added[f] & c["code"][occ]) >= DUP_MIN_LINES:
+            if f in added and len((added[f] - preamble(app, f, changed)) & c["code"][occ]) >= DUP_MIN_LINES:
                 hits.append(occ)
         if hits:
             f, s, e = hits[0]
@@ -1816,12 +2086,16 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         was = f" (was {f['before']})" if f.get("before") is not None else ""
         extra = f", same as {f['other']}" if f.get("other") else ""
         print(f"  {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}{was}{extra}")
+    for f in notes:
+        print(f"  note (not blocking): {f['file']}:{f['line']} {f['unit']}: constructor with {f['value']} parameters "
+              f"(injected dependencies)")
     if inherited:
         print(f"  inherited, not counted: {len(inherited)} finding(s) on units this change did not touch "
               f"or did not make worse")
         for f in inherited[:10]:
             print(f"    {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}")
     tail = (f"lizard {LIZARD_VERSION}, jscpd {JSCPD_VERSION}; {len(inherited)} inherited"
+            + (f"; {moved} unit(s) compared with where they moved from" if moved else "")
             + (f"; {len(reader.skipped)} file(s) NOT measured" if reader.skipped else ""))
     if new_findings:
         print(f"{GATE}: FAIL: {len(new_findings)} finding(s) in {touched_units} changed unit(s) "
@@ -1839,6 +2113,9 @@ def main(argv):
     r = sub.add_parser("ratchet")
     r.add_argument("app")
     r.add_argument("--base-ref", required=True)
+    for key, default in RATCHET.items():
+        r.add_argument(f"--max-{key}", type=int, default=None,
+                       help=f"ratchet bound for {key} (default {default}, or {RATCHET_ENV[key]})")
     p = sub.add_parser("report")
     p.add_argument("app")
     p.add_argument("--json")
@@ -1846,12 +2123,22 @@ def main(argv):
     p.add_argument("--profile", default=os.environ.get("HYDRA_GATE_SIG_PROFILE") or DEFAULT_PROFILE,
                    help="limits to report against: " + ", ".join(PROFILES)
                         + " (default: HYDRA_GATE_SIG_PROFILE, else " + DEFAULT_PROFILE + ")")
+    p.add_argument("--counting", choices=COUNTINGS, default="scan",
+                   help="scan (default): PHP units and module fan-in counted like the external scan; "
+                        "plain: lizard's units and module-count coupling, the counting the committed "
+                        "maintainability floors were recorded with (floor_check.py passes it)")
     p.add_argument("--components-from-scope", action="store_true",
                    help="take the components from the analysis scope file (sigrid.yaml) when it declares "
                         "component_depth, component_base_dirs or components")
+    p.add_argument("--single-component", choices=SINGLE_COMPONENT_MODES, default="unrated",
+                   help="unrated (default): a language with one component has no independence or "
+                        "entanglement rating; trivial: rate it fully independent and not entangled, the "
+                        "counting of maintainability floors recorded before 17 Nov 2026 (floor_check.py "
+                        "passes it for such floors)")
     args = ap.parse_args(argv)
-    global COMPONENTS_FROM_SCOPE
+    global COMPONENTS_FROM_SCOPE, SINGLE_COMPONENT
     COMPONENTS_FROM_SCOPE = getattr(args, "components_from_scope", False)
+    SINGLE_COMPONENT = getattr(args, "single_component", "unrated")
     args.app = os.path.abspath(args.app)
     if args.mode == "report" and args.profile not in PROFILES:
         print(f"{GATE}: unknown profile '{args.profile}'; choose one of {', '.join(PROFILES)}")

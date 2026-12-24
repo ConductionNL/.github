@@ -4187,6 +4187,34 @@ def _is_preflight_cors_method(name: str) -> bool:
     return name.lower().startswith("preflightedcors")
 
 
+def _with_trait_methods(src: str, path: str) -> str:
+    """*src* followed by the method text of the traits its class composes.
+
+    Pattern 1 and its closure read a class's own methods, so a guard written
+    once in a trait of the app's own lib/ (``use AnswersCaseNotYours;``
+    carrying ``notYours()``, ``use FindsCaseWriter;`` carrying ``writerOf()``)
+    was invisible and every controller composing it flagged. The trait bodies
+    are APPENDED, so every offset and line number of the class is unchanged and
+    a trait method is never reported (it carries no routing annotation); the
+    same-class passes then judge it by the same tests as an own helper. A trait
+    that cannot be resolved adds nothing, which is the fail-closed answer.
+    """
+    extra = []
+    for trait_file in _trait_files(_strip_strings_and_comments(src), path):
+        try:
+            with open(trait_file, encoding="utf-8") as fh:
+                tsrc = fh.read()
+        except OSError:
+            continue
+        m = re.search(r"\btrait\s+[A-Za-z_][A-Za-z0-9_]*\s*\{", tsrc)
+        end = tsrc.rfind("}")
+        if m is not None and end > m.end():
+            extra.append(tsrc[m.end():end])
+    if not extra:
+        return src
+    return src + "\n" + "\n".join(extra) + "\n"
+
+
 def _collect_guard_helpers(cleaned: str, src: str, is_or_repo: bool,
                            leaf_or_delegation: bool = False) -> set:
     """Return the set of same-class method names that carry an auth guard.
@@ -4304,6 +4332,7 @@ def scan_file(path: str) -> int:
     except OSError:
         return 0
 
+    src = _with_trait_methods(src, path)
     # One-time, per-file context for the two delegated-guard patterns.
     cleaned = _strip_strings_and_comments(src)
     # `.github#365`: every guard lookup below runs against `gsrc`, which is

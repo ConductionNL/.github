@@ -1,0 +1,1 @@
+[gate-37] aria-hidden-focusable: FAIL — 2 aria-hidden=true on focusable element(s) — remove aria-hidden OR remove the focusable mechanism — see /tmp/hydra-gate-aria-hidden-focusable.log

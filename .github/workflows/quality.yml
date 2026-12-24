@@ -7,6 +7,14 @@ on:
         description: "Nextcloud app ID (used for checkout path in NC server)"
         required: true
         type: string
+      scope:
+        # The shared runners are the bottleneck: pull requests into main ran
+        # the full suite on every push and every update from main. Diff scope
+        # keeps every required check present and runs the light variant.
+        description: "What this run checks. `auto` (default): `diff` for a pull request into main and a push to main, `full` for everything else (release, schedule, workflow_dispatch, and the release path beta and stable*). `diff`: static analysis, lint and the frontend linters on the changed files only, PHPUnit for the tests that cover the touched classes on one sqlite leg, the Hydra gates scoped to the diff, the audits only when a lockfile changed; no database matrix, shards, Newman, Playwright, coverage guard, maintainability floor or SBOM. `full`: everything, as before this input existed."
+        required: false
+        type: string
+        default: "auto"
       php-version:
         description: "Primary PHP version for linting"
         required: false
@@ -510,6 +518,11 @@ on:
         required: false
         type: number
         default: 1
+      phpunit-timeout-minutes:
+        description: "The PHPUnit job's `timeout-minutes`, per leg and per shard. Default 45, the cap every caller has always had. Each leg installs a full Nextcloud server before its suite runs, so a large sharded suite whose slowest database leg needs close to 45 minutes (openregister's mysql shard 1, cancelled at 99% on 17 Dec 2026) raises this instead of adding a shard to every leg."
+        required: false
+        type: number
+        default: 45
       e2e-timeout-minutes:
         description: "The Playwright job's `timeout-minutes`, per leg. Default 45, the cap every caller has always had. Setup (server, apps, frontend build, seed) takes 10 to 12 minutes of it before the first test runs, so a suite whose `globalTimeout` is near the remainder needs this raised."
         required: false
@@ -681,7 +694,7 @@ on:
         type: boolean
         default: false
       enable-maintainability-floor:
-        description: "Enforce the app's maintainability floor (.maintainability-floor.json, hydra-gates scripts/lib/floor_check.py). On a PULL REQUEST the merge base and the head are both measured and no rating (overall or any property) may drop more than 0.01; the committed floor file may be raised, never lowered or deleted. On a PUSH the tree must measure at or above the committed floor. OPT-IN, default false. Requires a hydra-gates-ref that ships floor_check.py; the step fails loudly when it does not."
+        description: "Enforce the app's maintainability floor (.maintainability-floor.json, hydra-gates scripts/lib/floor_check.py). On a PULL REQUEST the merge base and the head are both measured and no rating (overall or any property) may drop more than 0.01, and the head is also held to the committed floor (no more than 0.01 below it; where main is already below the floor, no lower than main); the committed floor file may be raised, never lowered or deleted. On a PUSH the tree must measure at or above the committed floor. OPT-IN, default false. Requires a hydra-gates-ref that ships floor_check.py; the step fails loudly when it does not."
         required: false
         type: boolean
         default: false
@@ -819,8 +832,8 @@ concurrency:
   #
   # A CALLER'S OWN `concurrency:` block is evaluated first, and one that
   # does not cancel pushes holds the newer run as pending before it ever
-  # reaches this setting. The `supersede-watch` job covers those callers: a
-  # superseded push run cancels itself.
+  # reaches this setting. The `supersede-check` job covers those callers: a
+  # superseded push run cancels itself before its heavy jobs start.
   cancel-in-progress: true
 
 jobs:
@@ -927,87 +940,66 @@ jobs:
               ;;
           esac
 
-  # ── A superseded push run cancels ITSELF ──────────────────────────────────
+  # ── A superseded push run cancels ITSELF, once, before the heavy jobs ───
   #
-  # The workflow-level `cancel-in-progress` below cannot reach every caller.
-  # A caller's own `concurrency:` block is evaluated first, and most of the
-  # fleet's callers carry `cancel-in-progress: ${{ github.event_name !=
-  # 'push' }}`: the run for the newest merge is held PENDING behind the
-  # running one and never starts, so nothing in it can cancel anything.
+  # The workflow-level `cancel-in-progress` cannot reach every caller. A
+  # caller's own `concurrency:` block is evaluated first, and most callers
+  # carry `cancel-in-progress: ${{ github.event_name != 'push' }}`: the run for
+  # the newest merge is held PENDING behind the running one and never starts.
   #
-  # So the cancelling is done from the other end. While a push run is in
-  # progress, this job asks once a minute whether a NEWER run of the same
-  # workflow for the same branch is waiting. If one is, this run is no longer
-  # the current state of the branch: it cancels itself, which frees the
-  # caller's concurrency group, and the newest run starts. Five merges back
-  # to back end with one completed run, for the last one — in every caller,
-  # whatever its own `concurrency:` block says.
+  # So this job asks ONCE whether a NEWER run of the same workflow for the same
+  # branch is waiting, and if so cancels this run before PHPUnit, Newman,
+  # Playwright, journeydoc capture and Hydra Gates boot (they all `needs:` it).
+  # It cancels only when a newer run EXISTS, not merely when the tip moved: a
+  # newer commit whose run skips itself must not cost the branch its verdict.
   #
-  # It cancels only when a newer run EXISTS, not merely when the branch tip
-  # moved. A newer commit whose run skips itself (a release commit, a branch
-  # creation) must not cost the branch its only verdict.
+  # It replaces the `supersede-watch` job, which polled once a minute for the
+  # whole run while holding a runner (~19 runner-minutes per full run). This
+  # one takes seconds. It is its own job so the heavy jobs, which run sibling
+  # apps' code, keep a read-only token: only this job holds `actions: write`.
   #
-  # NOT in the Quality Report's `needs:` (allowlisted in
-  # scripts/assert-quality-report-gates-every-leg.py): it waits for the
-  # report to finish, so the report cannot wait for it. It renders no
-  # verdict, and `continue-on-error` keeps its own failure out of the run's.
-  #
-  # `actions: write` is inside every caller's grant already: journeydoc-capture
-  # declares it, and GitHub validates the called workflow's declared
-  # permissions against the caller's ceiling at startup.
-  supersede-watch:
-    needs: [route]
+  # It renders no verdict (allowlisted in
+  # scripts/assert-quality-report-gates-every-leg.py) and `continue-on-error`
+  # keeps its failure out of the run's. The heavy jobs carry `!cancelled()`,
+  # so a skipped or failed check never stops them; only the cancel does.
+  supersede-check:
+    needs: [route, changes, php-quality, vue-quality, frontend-tests]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.route.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    name: "Supersession watch"
-    # Bounded above the longest run the report waits on (Playwright, 45 min).
-    timeout-minutes: 90
+    name: "Supersession check"
+    timeout-minutes: 5
     continue-on-error: true
     permissions:
-      contents: read
       actions: write
     steps:
-      - name: Cancel this run once a newer run for the branch is waiting
+      - name: Cancel this run when a newer run for the branch is waiting
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.ref_name }}
         run: |
           set -uo pipefail
           RUN_URL="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-
           SELF="$(gh api "$RUN_URL" --jq '"\(.workflow_id) \(.run_number)"' 2>/dev/null || true)"
           if [ -z "$SELF" ]; then
-            echo "::warning::Could not read this run's workflow id — not watching for supersession."
+            echo "::warning::Could not read this run's workflow id; not checking for supersession."
             exit 0
           fi
           read -r WORKFLOW_ID RUN_NUMBER <<< "$SELF"
-          echo "Watching ${BRANCH} for a newer run than #${RUN_NUMBER} of workflow ${WORKFLOW_ID}."
-
-          while true; do
-            sleep 60
-
-            # The Quality Report is the last job. Once it has completed there
-            # is nothing left to save by cancelling.
-            REPORT="$(gh api --paginate "${RUN_URL}/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name | endswith("Quality Report")) | .status' 2>/dev/null | head -1 || true)"
-            if [ "$REPORT" = "completed" ]; then
-              echo "Quality Report has completed — this run was not superseded."
-              exit 0
-            fi
-
-            NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
-              --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
-            if [ -n "$NEWER" ]; then
-              echo "::notice::Superseded — run #${NEWER} for ${BRANCH} is waiting behind this one (#${RUN_NUMBER}). Cancelling this run so the newest head gets its verdict first."
-              {
-                echo "### ⏭️ Superseded"
-                echo ""
-                echo "Run #${NEWER} for \`${BRANCH}\` was waiting behind this one, so this run cancelled itself."
-              } >> "$GITHUB_STEP_SUMMARY"
-              gh api -X POST "${RUN_URL}/cancel" >/dev/null || echo "::warning::The cancel request failed; this run will complete instead."
-              exit 0
-            fi
-          done
+          NEWER="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${BRANCH}&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > ${RUN_NUMBER} and .status != \"completed\")] | map(.run_number) | sort | last // empty" 2>/dev/null || true)"
+          if [ -z "$NEWER" ]; then
+            echo "No newer run for ${BRANCH}; run #${RUN_NUMBER} is current."
+            exit 0
+          fi
+          echo "::notice::Superseded: run #${NEWER} for ${BRANCH} is waiting behind #${RUN_NUMBER}. Cancelling this run so the newest head gets its verdict first."
+          {
+            echo "### Superseded"
+            echo ""
+            echo "Run #${NEWER} for \`${BRANCH}\` was waiting behind this one, so this run cancelled itself before the heavy jobs."
+          } >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "${RUN_URL}/cancel" >/dev/null || { echo "::warning::The cancel request failed; this run completes instead."; exit 0; }
+          # Hold until the cancellation lands, so no heavy job starts first.
+          sleep 120
 
   # ── STAGE 0 — what did this diff actually touch? ──────────────────────────
   #
@@ -1032,7 +1024,7 @@ jobs:
     if: ${{ !cancelled() && needs.route.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     name: "Changed paths"
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       code: ${{ steps.decide.outputs.code }}
       reason: ${{ steps.decide.outputs.reason }}
@@ -1050,6 +1042,23 @@ jobs:
       php: ${{ steps.stacks.outputs.php }}
       frontend: ${{ steps.stacks.outputs.frontend }}
       stacks_reason: ${{ steps.stacks.outputs.reason }}
+      # The resolved scope (`diff` or `full`) and what the light jobs examine
+      # in diff scope. `*` in a file list means the whole tree.
+      scope: ${{ steps.stacks.outputs.scope }}
+      scope_reason: ${{ steps.stacks.outputs.scope_reason }}
+      php_run: ${{ steps.stacks.outputs.php_run }}
+      php_files: ${{ steps.stacks.outputs.php_files }}
+      php_tools: ${{ steps.stacks.outputs.php_tools }}
+      frontend_run: ${{ steps.stacks.outputs.frontend_run }}
+      frontend_files: ${{ steps.stacks.outputs.frontend_files }}
+      phpunit: ${{ steps.stacks.outputs.phpunit }}
+      phpunit_tests: ${{ steps.stacks.outputs.phpunit_tests }}
+      phpunit_shards: ${{ steps.stacks.outputs.shards }}
+      composer_lock: ${{ steps.stacks.outputs.composer_lock }}
+      npm_lock: ${{ steps.stacks.outputs.npm_lock }}
+      appinfo: ${{ steps.stacks.outputs.appinfo }}
+      security_ecosystems: ${{ steps.stacks.outputs.security_ecosystems }}
+      diff_range: ${{ steps.stacks.outputs.diff_range }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1059,58 +1068,220 @@ jobs:
           # here would make every diff unreadable, which fails safe (runs
           # everything) but would make the whole filter inert and silent.
           fetch-depth: 0
+          # Without blobs: every step here reads commits and trees only
+          # (`git diff --name-only`, `merge-base`, `cat-file -e`), and the
+          # checked-out files are fetched on demand. openregister's full clone
+          # (7,600+ branches) outran the 5-minute limit, so the job was
+          # cancelled, its outputs stayed empty and PHPUnit, Newman and E2E
+          # never started (openregister run 50275053323, 18 Dec). Without blobs
+          # the same clone takes about half a minute.
+          filter: blob:none
 
-      # ── Which stacks does a pull request into main change? (ADR-145) ────
+      # ── Diff or full scope, and what the diff touched (scope input) ─────
       #
-      # Pull requests into main run the PHP jobs only when PHP, composer,
-      # appinfo or lib files changed, and the frontend jobs only when src,
-      # package files, js/css or bundler/linter config changed. Pushes, release
-      # lines, dispatch and schedule always run both. FAIL-SAFE: only a
-      # readable diff of a pull request into main can answer `false`; every
-      # other shape, and every error, answers `true`. A change to workflows or
-      # to this repository's CI configuration runs both.
-      - name: Which stacks did this pull request change?
+      # The shared runners are the fleet's bottleneck, and nearly all of their
+      # time went to pull requests into main re-running the whole suite on
+      # every push. So a pull request into main and a push to main check only
+      # what changed (scope `diff`), and the full suite runs on releases,
+      # nightly and on a manual dispatch (scope `full`). `scope: auto` makes
+      # that choice per event; a caller can force either.
+      #
+      # In diff scope this step lists the changed PHP and frontend files and
+      # the PHPUnit tests that cover them, and every light job reads those
+      # lists. A change to CI, build or tool configuration can move a verdict
+      # anywhere in the tree, so it runs that stack's static tools on the
+      # whole tree (`*`) instead of on the changed files.
+      #
+      # FAIL-SAFE TOWARDS FULL: an unreadable diff, a missing base or an
+      # unknown scope runs the full suite. Pull requests into beta and stable*
+      # always run full under `auto`: they are the release path.
+      - name: Which scope does this run check, and what did the diff change?
         id: stacks
         env:
+          SCOPE_INPUT: ${{ inputs.scope }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE_REF: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE: ${{ github.event.before }}
+          SHARDS_INPUT: ${{ inputs.phpunit-shards }}
+          CONSOLIDATE: ${{ inputs.consolidate-tool-legs }}
+          FE_PATH: ${{ inputs.frontend-path }}
         run: |
           set -uo pipefail
-          both() {
+          MODE="${SCOPE_INPUT:-auto}"
+          out() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
+          list() {
             {
-              echo "php=true"
-              echo "frontend=true"
-              echo "reason=$1"
+              echo "$1<<__SCOPE_LIST__"
+              [ -n "$2" ] && printf '%s\n' "$2"
+              echo "__SCOPE_LIST__"
             } >> "$GITHUB_OUTPUT"
-            echo "::notice::PHP and frontend jobs run — $1"
+          }
+          both() {
+            out scope full
+            out scope_reason "$1"
+            out php true
+            out php_run true
+            out frontend true
+            out frontend_run true
+            out phpunit true
+            out composer_lock true
+            out npm_lock true
+            out appinfo true
+            out shards "${SHARDS_INPUT:-1}"
+            out reason "$1"
+            {
+              echo "### Scope: full"
+              echo ""
+              echo "- Reason: $1"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Full scope — $1"
             exit 0
           }
-          [ "$EVENT" = "pull_request" ] || both "event '${EVENT}' is not a pull request; it runs every job."
-          [ "$BASE_REF" = "main" ] || both "this pull request targets \`${BASE_REF}\`; only pull requests into main run jobs by changed paths."
-          [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] || both "the event carried no base or head SHA."
-          FILES="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null)" || both "git diff over the pull request failed."
-          [ -n "$FILES" ] || both "the diff listed no files."
-          if printf '%s\n' "$FILES" | grep -qE '^\.github/|^\.gitlab-ci|^Makefile$|^docker'; then
-            both "the diff touches CI or build configuration."
-          fi
+          case "$MODE" in
+            auto|diff|full) ;;
+            *) both "scope '${MODE}' is not auto, diff or full, so the full suite runs." ;;
+          esac
+          [ "$MODE" = "full" ] && both "the caller asked for scope full."
+
+          case "${EVENT:-}" in
+            pull_request)
+              if [ "$MODE" = "auto" ]; then
+                [ "${BASE_REF:-}" = "main" ] || both "this pull request targets \`${BASE_REF}\`; only pull requests into main check the diff alone."
+              fi
+              [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] || both "the event carried no base or head SHA."
+              RANGE="${BASE_SHA}...${HEAD_SHA}"
+              ;;
+            push)
+              if [ "$MODE" = "auto" ]; then
+                [ "${REF:-}" = "refs/heads/main" ] || both "a push to \`${REF:-an unnamed ref}\` runs in full; only pushes to main check the diff alone."
+              fi
+              case "${BEFORE:-}" in
+                ""|0000000000000000000000000000000000000000) both "this push has no previous commit to diff against." ;;
+              esac
+              git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || both "the previous commit ${BEFORE} is not in this clone (force-push or rewritten history)."
+              RANGE="${BEFORE}..${HEAD_SHA}"
+              ;;
+            *)
+              [ "$MODE" = "diff" ] || both "event '${EVENT}' runs the full suite (release, nightly or manual run)."
+              MB="$(git merge-base origin/main "${HEAD_SHA}" 2>/dev/null)" || both "scope diff was asked for, but this ref has no merge base with origin/main."
+              RANGE="${MB}..${HEAD_SHA}"
+              ;;
+          esac
+
+          FILES="$(git diff --name-only "$RANGE" 2>/dev/null)" || both "git diff over ${RANGE} failed."
+          [ -n "$FILES" ] || both "the diff over ${RANGE} listed no files."
+          # Added, copied, modified and renamed files: the ones a tool can open.
+          LIVE="$(git diff --name-only --diff-filter=ACMR "$RANGE" 2>/dev/null)" || both "git diff over ${RANGE} failed."
+
+          has() { printf '%s\n' "$FILES" | grep -qE "$1"; }
           PHP=false
           FE=false
-          printf '%s\n' "$FILES" | grep -qE '\.php$|^composer\.(json|lock)$|^appinfo/|^lib/|^templates/|^(psalm|phpcs|phpmd|phpunit[^/]*)\.xml(\.dist)?$|^phpstan[^/]*\.neon(\.dist)?$|^\.php-cs-fixer' && PHP=true
-          printf '%s\n' "$FILES" | grep -qE '\.(vue|js|mjs|cjs|ts|tsx|css|scss)$|^src/|^js/|^css/|^l10n/|^package(-lock)?\.json$|^(webpack|vite|vitest|jest|babel|tsconfig|eslint|stylelint|postcss)[^/]*|^\.(eslintrc|stylelintrc|prettierrc|browserslistrc|nvmrc)' && FE=true
+          has '\.php$|^composer\.(json|lock)$|^appinfo/|^lib/|^templates/|^(psalm|phpcs|phpmd|phpunit[^/]*)\.xml(\.dist)?$|^phpstan[^/]*\.neon(\.dist)?$|^\.php-cs-fixer' && PHP=true
+          has '\.(vue|js|mjs|cjs|ts|tsx|css|scss)$|^src/|^js/|^css/|^l10n/|^package(-lock)?\.json$|^(webpack|vite|vitest|jest|babel|tsconfig|eslint|stylelint|postcss)[^/]*|^\.(eslintrc|stylelintrc|prettierrc|browserslistrc|nvmrc)' && FE=true
+
+          CI=false
+          has '^\.github/|^\.gitlab-ci|^Makefile$|^docker' && CI=true
+          PHP_ALL=$CI
+          FE_ALL=$CI
+          PHPUNIT_ALL=false
+          has '^composer\.(json|lock)$|^(psalm|phpcs|phpmd)[^/]*\.xml(\.dist)?$|^phpstan[^/]*\.neon(\.dist)?$|^\.php-cs-fixer' && PHP_ALL=true
+          has '^composer\.(json|lock)$|^phpunit[^/]*\.xml(\.dist)?$|^tests/bootstrap' && PHPUNIT_ALL=true
+          has '(^|/)package(-lock)?\.json$|(^|/)(eslint|stylelint|vite|vitest|jest|babel|tsconfig|postcss)[^/]*$|(^|/)\.(eslintrc|stylelintrc)' && FE_ALL=true
+          [ "$CI" = true ] && PHP=true && FE=true
+          COMPOSER_LOCK=false
+          NPM_LOCK=false
+          has '^composer\.(json|lock)$' && COMPOSER_LOCK=true
+          has '(^|/)package(-lock)?\.json$' && NPM_LOCK=true
+          APPINFO=false
+          has '^appinfo/info\.xml$' && APPINFO=true
+
+          PHP_FILES="$(printf '%s\n' "$LIVE" | grep -E '\.php$' | grep -vE '^(vendor|vendor-bin|node_modules|build)/' || true)"
+          PREFIX=""
+          case "${FE_PATH:-.}" in
+            ""|"."|"./") ;;
+            *) PREFIX="${FE_PATH%/}/" ;;
+          esac
+          FE_FILES="$(printf '%s\n' "$LIVE" | grep -E '\.(vue|js|mjs|cjs|ts|tsx|css|scss)$' | grep -F -- "$PREFIX" | sed "s#^${PREFIX}##" | grep -vE '^(js|l10n|vendor|vendor-bin|node_modules|build|dist|coverage)/|\.min\.(js|css)$' || true)"
+
+          # The PHPUnit files that cover the touched classes: a changed test
+          # itself, the test named after a changed class, and every test that
+          # names the class by its fully-qualified name (a `use` or @covers).
+          TESTS=""
+          if [ -d tests ]; then
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                tests/*Test.php) TESTS="${TESTS}${f}"$'\n'; continue ;;
+                tests/*) continue ;;
+              esac
+              short="$(basename "$f" .php)"
+              ns="$(sed -n 's/^namespace[[:space:]]\{1,\}\([^;[:space:]]*\)[[:space:]]*;.*/\1/p' "$f" 2>/dev/null | head -1)"
+              named="$(find tests -name "${short}Test.php" -type f 2>/dev/null || true)"
+              [ -n "$named" ] && TESTS="${TESTS}${named}"$'\n'
+              if [ -n "$ns" ]; then
+                refs="$(grep -rlF --include='*Test.php' -- "${ns}\\${short}" tests 2>/dev/null || true)"
+                [ -n "$refs" ] && TESTS="${TESTS}${refs}"$'\n'
+              fi
+            done <<< "$PHP_FILES"
+          fi
+          TESTS="$(printf '%s' "$TESTS" | grep -v '^$' | sort -u || true)"
+
+          PHP_RUN=false
+          { [ "$PHP_ALL" = true ] || [ -n "$PHP_FILES" ]; } && PHP_RUN=true
+          FE_RUN=false
+          { [ "$FE_ALL" = true ] || [ -n "$FE_FILES" ]; } && FE_RUN=true
+          PHPUNIT=false
+          { [ "$PHPUNIT_ALL" = true ] || [ -n "$TESTS" ]; } && PHPUNIT=true
+          [ "$PHP_ALL" = true ] && PHP_FILES="*"
+          [ "$FE_ALL" = true ] && FE_FILES="*"
+          [ "$PHPUNIT_ALL" = true ] && TESTS="*"
+
+          if [ "${CONSOLIDATE:-false}" = "true" ]; then
+            PHP_TOOLS='["all"]'
+          elif [ "$PHP_RUN" = true ]; then
+            PHP_TOOLS='["lint", "phpcs", "phpmd", "psalm", "phpstan"]'
+          else
+            PHP_TOOLS='["lint", "phpcs", "phpstan"]'
+          fi
+          ECOS="[]"
+          [ "$COMPOSER_LOCK" = true ] && ECOS='["composer"]'
+          [ "$NPM_LOCK" = true ] && ECOS='["npm"]'
+          [ "$COMPOSER_LOCK" = true ] && [ "$NPM_LOCK" = true ] && ECOS='["composer", "npm"]'
+          [ "${CONSOLIDATE:-false}" = "true" ] && [ "$ECOS" != "[]" ] && ECOS='["all"]'
+
+          WHY="diff over ${RANGE}: PHP files=$(printf '%s' "$PHP_FILES" | grep -c . || true), frontend files=$(printf '%s' "$FE_FILES" | grep -c . || true), PHPUnit test files=$(printf '%s' "$TESTS" | grep -c . || true)."
+          out scope diff
+          out scope_reason "$WHY"
+          out php "$PHP"
+          out php_run "$PHP_RUN"
+          out frontend "$FE"
+          out frontend_run "$FE_RUN"
+          out phpunit "$PHPUNIT"
+          out composer_lock "$COMPOSER_LOCK"
+          out npm_lock "$NPM_LOCK"
+          out appinfo "$APPINFO"
+          out php_tools "$PHP_TOOLS"
+          out security_ecosystems "$ECOS"
+          out shards 1
+          out diff_range "$RANGE"
+          out reason "pull request or push on main, diff scope: PHP files changed=$PHP, frontend files changed=$FE."
+          list php_files "$PHP_FILES"
+          list frontend_files "$FE_FILES"
+          list phpunit_tests "$TESTS"
           {
-            echo "php=$PHP"
-            echo "frontend=$FE"
-            echo "reason=pull request into main: PHP files changed=$PHP, frontend files changed=$FE (ADR-145)."
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "### Stacks (ADR-145)"
+            echo "### Scope: diff"
             echo ""
-            echo "- PHP jobs: **$([ "$PHP" = true ] && echo RUN || echo 'SKIPPED (no PHP change)')**"
-            echo "- Frontend jobs: **$([ "$FE" = true ] && echo RUN || echo 'SKIPPED (no frontend change)')**"
+            echo "- Range: \`${RANGE}\`"
+            echo "- PHP jobs: **$([ "$PHP_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$PHP_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$PHP_FILES" | grep -c . || true) file(s)"))"
+            echo "- Frontend jobs: **$([ "$FE_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$FE_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$FE_FILES" | grep -c . || true) file(s)"))"
+            echo "- PHPUnit: **$([ "$PHPUNIT" = true ] && echo RUN || echo 'not run: no test covers the change')** ($([ "$TESTS" = '*' ] && echo 'whole suite: PHPUnit or composer configuration changed' || echo "$(printf '%s' "$TESTS" | grep -c . || true) test file(s)"), one sqlite leg)"
+            echo "- Composer audit: $COMPOSER_LOCK, npm audit: $NPM_LOCK"
+            echo "- Not run in diff scope: the PHPUnit database matrix and shards, Newman, Playwright, journeydoc capture, the coverage guard, the maintainability floor, SBOM. They run on releases, nightly and on a manual run."
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice::PHP jobs run: $PHP; frontend jobs run: $FE"
+          echo "::notice::Diff scope — $WHY"
 
       - name: Decide whether the heavy tier has anything to say about this diff
         id: decide
@@ -1151,7 +1322,7 @@ jobs:
 
           [ "$FILTER_ON" = "true" ] || run_everything "path filtering is not enabled for this repository (enable-path-filtering=false)."
 
-          case "$EVENT" in
+          case "${EVENT:-}" in
             pull_request)
               BASE="$BASE_SHA"
               [ -n "$BASE" ] || run_everything "pull_request event carried no base SHA."
@@ -1358,7 +1529,11 @@ jobs:
   # ── Group 1: PHP Quality ────────────────────────
   php-quality:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && needs.changes.outputs.php != 'false' }}
+    # NOT skipped when the diff has no PHP change: the required checks name
+    # these legs, and a skipped matrix job reports under its unexpanded name,
+    # so the required `PHP Quality (lint)` would be missing, not passing. In
+    # diff scope a leg with nothing to examine passes in seconds instead.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php }}
     runs-on: ubuntu-latest
     name: "PHP Quality (${{ matrix.tool }})"
     # Observed across 1497 executions fleet-wide: median 0.5 min, p95 1.5 min,
@@ -1370,7 +1545,11 @@ jobs:
         # ONE LEG ("all") when consolidated, six when not. `fromJSON` on both
         # arms: a matrix vector that evaluates to a bare string does not shrink
         # the matrix, it DELETES the job.
-        tool: ${{ inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["lint", "phpcs", "phpmd", "psalm", "phpstan", "phpmetrics"]') }}
+        #
+        # In diff scope the `changes` job names the legs: the five analysers
+        # when PHP changed, only the three required ones when it did not
+        # (phpmetrics measures the whole tree and runs in full scope).
+        tool: ${{ needs.changes.outputs.php_tools != '' && fromJSON(needs.changes.outputs.php_tools) || (inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["lint", "phpcs", "phpmd", "psalm", "phpstan", "phpmetrics"]')) }}
       fail-fast: false
 
     steps:
@@ -1378,6 +1557,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup PHP
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ inputs.php-version }}
@@ -1393,6 +1573,7 @@ jobs:
       # cache that cannot expire is a stale tree with a fast install. Naming
       # both files gives every repo a key that moves when its dependencies do.
       - name: Cache Composer dependencies
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         uses: actions/cache@v4
         with:
           path: vendor
@@ -1404,6 +1585,7 @@ jobs:
       # makes the install after a dependency change fast, because the archives
       # are already local. They are not redundant — they cover opposite cases.
       - name: Cache Composer downloads
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/composer
@@ -1411,10 +1593,68 @@ jobs:
           restore-keys: ${{ runner.os }}-composer-files-
 
       - name: Install dependencies
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
       - name: Run ${{ matrix.tool }}
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          PHP_RUN: ${{ needs.changes.outputs.php_run }}
+          PHP_FILES: ${{ needs.changes.outputs.php_files }}
         run: |
+          # Diff scope: each tool examines the changed files only. The static
+          # analysers read lib/, as the full run does; `*` means the whole tree
+          # because tool or CI configuration changed.
+          DIFF=false
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${PHP_FILES:-}" != "*" ]; then
+            DIFF=true
+            mapfile -t CHANGED < <(printf '%s\n' "${PHP_FILES:-}" | grep -v '^$' || true)
+            mapfile -t LIB < <(printf '%s\n' "${CHANGED[@]}" | grep '^lib/' || true)
+            echo "Diff scope: ${#CHANGED[@]} changed PHP file(s), ${#LIB[@]} under lib/."
+          fi
+          # Runs the app's own composer script on the changed lib/ files: the
+          # same ruleset, baseline and flags as the full run.
+          on_lib() {
+            if [ "${#LIB[@]}" -eq 0 ]; then
+              echo "Diff scope: no changed file under lib/, so $1 has nothing to examine."
+              return 0
+            fi
+            composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
+          }
+          # phpmd takes its paths in the middle of the command, so the `lib`
+          # argument of the app's script is replaced by the changed files:
+          # space-separated for phpmd 3 (`phpmd analyze`), comma-separated for 2.
+          phpmd_diff() {
+            if [ "${#LIB[@]}" -eq 0 ]; then
+              echo "Diff scope: no changed file under lib/, so phpmd has nothing to examine."
+              return 0
+            fi
+            local script
+            script="$(jq -r '.scripts.phpmd | if type == "string" then . else "" end' composer.json)"
+            case "$script" in
+              *" lib "*)
+                local paths
+                case "$script" in
+                  *"phpmd analyze"*) paths="${LIB[*]}" ;;
+                  *) paths="$(IFS=,; echo "${LIB[*]}")" ;;
+                esac
+                PATH="$PWD/vendor/bin:$PATH" bash -c "${script// lib / $paths }" || return $?
+                ;;
+              *)
+                echo "The phpmd script has no ' lib ' argument to narrow; running it on the whole tree."
+                composer phpmd || return $?
+                ;;
+            esac
+          }
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${PHP_RUN:-true}" = "false" ]; then
+            mkdir -p quality-results
+            TOOLS="${{ matrix.tool }}"
+            [ "$TOOLS" = "all" ] && TOOLS="lint phpcs phpmd psalm phpstan"
+            for T in $TOOLS; do echo skipped > "quality-results/$T.txt"; done
+            echo "Diff scope: this change touches no PHP file and no PHP tool configuration, so [$TOOLS] have nothing to examine. They run in full on releases, nightly and on a manual run."
+            exit 0
+          fi
+
           # `composer <script>` exits 1 for BOTH "the script ran and returned 1"
           # and "Command \"<script>\" is not defined." Any leg that interprets
           # exit 1 (the phpcs warnings-are-non-blocking rule below) therefore
@@ -1444,6 +1684,10 @@ jobs:
             case "$1" in
             lint)
               require_script lint "the enable-php input" || return 1
+              if [ "$DIFF" = true ]; then
+                printf '%s\0' "${CHANGED[@]}" | xargs -0 -r -n1 php -l || return $?
+                return 0
+              fi
               composer lint || return $?
               ;;
             phpcs)
@@ -1498,7 +1742,11 @@ jobs:
               # NB: capture via `|| RC=$?` — a bare `composer phpcs; RC=$?`
               # is killed by `set -e` before RC is ever assigned.
               RC=0
-              composer phpcs -- --runtime-set ignore_warnings_on_exit 1 || RC=$?
+              if [ "$DIFF" = true ]; then
+                on_lib phpcs --runtime-set ignore_warnings_on_exit 1 || RC=$?
+              else
+                composer phpcs -- --runtime-set ignore_warnings_on_exit 1 || RC=$?
+              fi
 
               # ---------------------------------------------------------------
               # The mapping above was measured against phpcs 3.13.6. THE CODES
@@ -1552,6 +1800,10 @@ jobs:
                 return 0
               fi
               require_script phpmd "the enable-phpmd input" || return 1
+              if [ "$DIFF" = true ]; then
+                phpmd_diff || return $?
+                return 0
+              fi
               composer phpmd || return $?
               ;;
             psalm)
@@ -1560,6 +1812,28 @@ jobs:
                 return 0
               fi
               require_script psalm "the enable-psalm input" || return 1
+              if [ "$DIFF" = true ]; then
+                # findUnusedBaselineEntry would call every baseline entry of an
+                # unanalysed file unused, so the subset run gets the baseline
+                # entries of its own files only.
+                local base extra=()
+                base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
+                if [ -n "$base" ] && [ -f "$base" ] && [ "${#LIB[@]}" -gt 0 ]; then
+                  python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' && extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
+          import sys
+          import xml.etree.ElementTree as ET
+          tree = ET.parse(sys.argv[1])
+          keep = set(sys.argv[3:])
+          root = tree.getroot()
+          for f in list(root.findall("file")):
+              if f.get("src") not in keep:
+                  root.remove(f)
+          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
+          PYEOF
+                fi
+                on_lib psalm "${extra[@]}" || return $?
+                return 0
+              fi
               composer psalm || return $?
               ;;
             phpstan)
@@ -1568,6 +1842,10 @@ jobs:
                 return 0
               fi
               require_script phpstan "the enable-phpstan input" || return 1
+              if [ "$DIFF" = true ]; then
+                on_lib phpstan || return $?
+                return 0
+              fi
               composer phpstan || return $?
               ;;
             phpmetrics)
@@ -1576,6 +1854,10 @@ jobs:
                 return 0
               fi
               require_script phpmetrics "the enable-phpmetrics input" || return 1
+              if [ "${SCOPE:-full}" = "diff" ]; then
+                echo "phpmetrics measures the whole tree; it runs in full scope only."
+                return 0
+              fi
               composer phpmetrics || return $?
               ;;
             *)
@@ -1594,7 +1876,10 @@ jobs:
           # end of its case arm and the function would return 0 — a red tool
           # reported as green, in the job that exists to catch red tools.
           TOOLS="${{ matrix.tool }}"
-          [ "$TOOLS" = "all" ] && TOOLS="lint phpcs phpmd psalm phpstan phpmetrics"
+          if [ "$TOOLS" = "all" ]; then
+            TOOLS="lint phpcs phpmd psalm phpstan phpmetrics"
+            [ "${SCOPE:-full}" = "diff" ] && TOOLS="lint phpcs phpmd psalm phpstan"
+          fi
 
           mkdir -p quality-results
           FAILED=""
@@ -1708,7 +1993,7 @@ jobs:
   # is ready.
   app-check-code:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-check-code && needs.changes.outputs.php != 'false' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-check-code && needs.changes.outputs.php != 'false' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Nextcloud API check (app:check-code)"
     timeout-minutes: 20
@@ -1801,8 +2086,9 @@ jobs:
   # Non-blocking by default for the same reason as app:check-code — 2 of the 4
   # apps sampled ship a REUSE.toml at all.
   reuse:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-reuse }}
+    needs: [route, changes]
+    # Whole-tree licensing check: full scope only.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-reuse && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "REUSE compliance"
     timeout-minutes: 10
@@ -1852,8 +2138,9 @@ jobs:
   # silently. If the fetch fails the job FAILS — a validator that cannot get its
   # schema has validated nothing, and saying so is the whole point.
   info-xml:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php }}
+    needs: [route, changes]
+    # Diff scope: only when appinfo/info.xml changed.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.appinfo == 'true') }}
     runs-on: ubuntu-latest
     name: "info.xml lint"
     # 🔑 A JOB CAP MUST BE LARGER THAN ITS OWN STEPS' WORST CASE, OR THE
@@ -1916,8 +2203,12 @@ jobs:
 
           # Fallback, bounded so its worst case fits this job's cap:
           # 3 × (120s + 180s) + 2 × 10s ≈ 15.3 min against timeout-minutes: 20.
+          # A third-party source on the image (packages.microsoft.com answered 403 on
+          # ubuntu 26.04 runners, 20 Dec 2026) makes `apt-get update` exit non-zero
+          # although the Ubuntu indexes refreshed; only the install decides.
           for attempt in 1 2 3; do
-            if timeout 120 sudo apt-get update -q && timeout 180 sudo apt-get install -y -q libxml2-utils; then
+            timeout 120 sudo apt-get update -q || echo "::warning::apt-get update reported an error (often one unreachable third-party source); trying the install anyway."
+            if timeout 180 sudo apt-get install -y -q libxml2-utils; then
               exit 0
             fi
             echo "::warning::apt attempt ${attempt}/3 failed or timed out; retrying."
@@ -2002,7 +2293,9 @@ jobs:
   # ── Group 2: Vue Quality ────────────────────────
   vue-quality:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Present on every diff, like PHP Quality: the required checks name these
+    # legs, and in diff scope a leg with nothing to examine passes in seconds.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend }}
     runs-on: ubuntu-latest
     name: "Vue Quality (${{ matrix.tool }})"
     # Observed across 494 executions: median 0.6 min, p95 1.2 min, max 2.1 min
@@ -2021,6 +2314,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node.js
+        if: ${{ needs.changes.outputs.frontend_run != 'false' }}
         uses: actions/setup-node@v4
         with:
           node-version: "${{ inputs.node-version }}"
@@ -2028,10 +2322,34 @@ jobs:
           cache-dependency-path: "${{ inputs.frontend-path }}/package-lock.json"
 
       - name: Install dependencies
+        if: ${{ needs.changes.outputs.frontend_run != 'false' }}
         run: npm ci
 
       - name: Run ${{ matrix.tool }}
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          FE_RUN: ${{ needs.changes.outputs.frontend_run }}
+          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
         run: |
+          # Diff scope: the linters examine the changed files only (paths
+          # relative to frontend-path), inside the directories the fleet's lint
+          # scripts cover; `*` means the whole tree because tool or CI
+          # configuration changed.
+          DIFF=false
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${FE_FILES:-}" != "*" ]; then
+            DIFF=true
+            mapfile -t SCRIPTS < <(printf '%s\n' "${FE_FILES:-}" | grep -E '\.(vue|js|mjs|cjs|ts|tsx)$' | grep -E '^(src|tests|scripts)/' || true)
+            mapfile -t STYLES < <(printf '%s\n' "${FE_FILES:-}" | grep -E '\.(vue|css|scss)$' | grep -E '^(src|css)/' || true)
+            echo "Diff scope: ${#SCRIPTS[@]} changed script file(s), ${#STYLES[@]} changed style file(s)."
+          fi
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${FE_RUN:-true}" = "false" ]; then
+            mkdir -p ${{ inputs.frontend-path }}/quality-results
+            TOOLS="${{ matrix.tool }}"
+            [ "$TOOLS" = "all" ] && TOOLS="eslint stylelint"
+            for T in $TOOLS; do echo skipped > "${{ inputs.frontend-path }}/quality-results/$T.txt"; done
+            echo "Diff scope: this change touches no frontend file and no frontend tool configuration, so [$TOOLS] have nothing to examine. They run in full on releases, nightly and on a manual run."
+            exit 0
+          fi
           # `|| return $?` on every tool: `set -e` is suspended inside a function
           # called on the left of `||`, so without it a failing linter would
           # fall through its case arm and the family would report green.
@@ -2042,11 +2360,27 @@ jobs:
                 echo "ESLint is disabled — skipping."
                 return 0
               fi
+              if [ "$DIFF" = true ]; then
+                if [ "${#SCRIPTS[@]}" -eq 0 ]; then
+                  echo "Diff scope: no changed script file, so ESLint has nothing to examine."
+                  return 0
+                fi
+                npx --no-install eslint "${SCRIPTS[@]}" || return $?
+                return 0
+              fi
               npm run lint || return $?
               ;;
             stylelint)
               if [ "${{ inputs.enable-stylelint }}" != "true" ]; then
                 echo "Stylelint is disabled — skipping."
+                return 0
+              fi
+              if [ "$DIFF" = true ]; then
+                if [ "${#STYLES[@]}" -eq 0 ]; then
+                  echo "Diff scope: no changed style file under src/ or css/, so Stylelint has nothing to examine."
+                  return 0
+                fi
+                npx --no-install stylelint --allow-empty-input "${STYLES[@]}" || return $?
                 return 0
               fi
               npm run stylelint || return $?
@@ -2171,7 +2505,8 @@ jobs:
   # even when blocking is on.
   lockfile-sync:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Diff scope: only when package.json or package-lock.json changed.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.npm_lock == 'true') }}
     runs-on: ubuntu-latest
     name: "Lockfile Sync"
     # Seconds in the normal case. 10 min is a hang-breaker, not a budget.
@@ -2348,7 +2683,8 @@ jobs:
   # run loudly in the `if:` instead of silently voiding the job.
   frontend-checks:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && join(fromJSON(inputs.frontend-checks), ',') != '' && needs.changes.outputs.frontend != 'false' }}
+    # Whole-tree checks (format, l10n, manifest): full scope only.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && join(fromJSON(inputs.frontend-checks), ',') != '' && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Frontend Check (${{ matrix.script }})"
     # Observed across 102 executions: median 0.6 min, p95 1.4 min, max 2.1 min
@@ -2445,7 +2781,9 @@ jobs:
   # verdict.
   frontend-build:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Full scope only: its consumers (Playwright, journeydoc) do not run in
+    # diff scope, and the linters and unit tests cover the changed files.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Frontend Build"
     # UNMEASURED as a standalone job — it has never existed. The best proxy is
@@ -2632,7 +2970,8 @@ jobs:
   # doriath's "passing" unit gate was running nothing at all.
   frontend-tests:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Diff scope: only the tests related to the changed modules.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.frontend_run != 'false' }}
     runs-on: ubuntu-latest
     name: "Frontend Tests (unit)"
     # Observed across 232 executions: median 0.6 min, p95 1.5 min, max 2.0 min
@@ -2716,11 +3055,40 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: npm ci
 
+      # Diff scope runs the tests related to the changed modules through the
+      # runner's own related-file mode (vitest `related`, jest
+      # `--findRelatedTests`); a script that uses neither runs in full.
       - name: Run unit tests
         if: steps.detect.outputs.run == 'true'
         env:
           SCRIPT: ${{ steps.detect.outputs.script }}
-        run: npm run "$SCRIPT"
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
+        run: |
+          if [ "${SCOPE:-full}" != "diff" ] || [ "${FE_FILES:-}" = "*" ]; then
+            npm run "$SCRIPT"
+            exit
+          fi
+          mapfile -t CHANGED < <(printf '%s\n' "${FE_FILES:-}" | grep -E '\.(vue|js|mjs|cjs|ts|tsx)$' || true)
+          if [ "${#CHANGED[@]}" -eq 0 ]; then
+            echo "Diff scope: no changed script module, so no unit test is related to this change."
+            exit 0
+          fi
+          BODY="$(node -e "console.log((require('./package.json').scripts || {})[process.argv[1]] || '')" "$SCRIPT")"
+          case "$BODY" in
+            *vitest*)
+              echo "Diff scope: vitest tests related to ${#CHANGED[@]} changed module(s)."
+              npx --no-install vitest related --run --passWithNoTests "${CHANGED[@]}"
+              ;;
+            *jest*)
+              echo "Diff scope: jest tests related to ${#CHANGED[@]} changed module(s)."
+              npx --no-install jest --findRelatedTests --passWithNoTests "${CHANGED[@]}"
+              ;;
+            *)
+              echo "Diff scope: '$SCRIPT' uses neither vitest nor jest, so it runs in full."
+              npm run "$SCRIPT"
+              ;;
+          esac
 
       - name: Record result
         if: always()
@@ -2792,8 +3160,10 @@ jobs:
   #
   # ══════════════════════════════════════════════════════════════════════════
   security:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' }}
+    needs: [route, changes]
+    # Diff scope: composer audit only when composer.json or composer.lock
+    # changed, npm audit only when package.json or package-lock.json did.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.security_ecosystems != '[]') }}
     runs-on: ubuntu-latest
     name: "Security (${{ matrix.ecosystem }})"
     # Observed across 505 executions: median 0.4 min, p95 1.0 min, max 5.7 min
@@ -2801,7 +3171,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        ecosystem: ${{ inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["composer", "npm"]') }}
+        ecosystem: ${{ needs.changes.outputs.scope == 'diff' && fromJSON(needs.changes.outputs.security_ecosystems) || (inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["composer", "npm"]')) }}
       fail-fast: false
 
     steps:
@@ -3094,8 +3464,9 @@ jobs:
   #   5. Fails the workflow if any dependency has a disallowed license
   # ────────────────────────────────────────────────
   license:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-license-check }}
+    needs: [route, changes]
+    # Diff scope: only when a dependency manifest or lockfile changed.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-license-check && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.composer_lock == 'true' || needs.changes.outputs.npm_lock == 'true') }}
     runs-on: ubuntu-latest
     name: "License (${{ matrix.ecosystem }})"
     # Observed across 497 executions: median 0.7 min, p95 1.4 min, max 1.9 min
@@ -3473,8 +3844,9 @@ jobs:
   # resolved set, computed and printed, and for the derived path it is the
   # action's own `branches-max` output rather than anything this file infers.
   nextcloud-matrix:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' }}
+    needs: [route, changes]
+    # Diff scope: only when PHPUnit has tests to run.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.phpunit != 'false') }}
     runs-on: ubuntu-latest
     name: "Nextcloud test matrix"
     # No `if:` and no `needs:`. Every consumer below is a different combination
@@ -3493,6 +3865,11 @@ jobs:
       nextcloud-refs: ${{ steps.phpunit-matrix.outputs.nextcloud-refs }}
       coverage-php: ${{ steps.phpunit-matrix.outputs.coverage-php }}
       reduced: ${{ steps.phpunit-matrix.outputs.reduced }}
+      # The PHPUnit canary towards releases: one leg first, the rest after it.
+      phpunit-canary: ${{ steps.phpunit-matrix.outputs.canary }}
+      canary-php-versions: ${{ steps.phpunit-matrix.outputs.canary-php-versions }}
+      canary-nextcloud-refs: ${{ steps.phpunit-matrix.outputs.canary-nextcloud-refs }}
+      phpunit-exclude: ${{ steps.phpunit-matrix.outputs.phpunit-exclude }}
     steps:
       - name: Checkout the app manifest
         uses: actions/checkout@v4
@@ -3948,6 +4325,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           REF: ${{ github.ref }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
           import json
           import os
@@ -3983,22 +4361,45 @@ jobs:
           branch = ref[len("refs/heads/"):].lower() if ref.startswith("refs/heads/") else ""
           towards_mainline = (event == "pull_request" and base in bases) or (event == "push" and branch in bases)
           reduced = towards_mainline and os.environ.get("FULL_MATRIX", "false") != "true"
+          # Diff scope runs one pair, whatever the base or full-phpunit-matrix.
+          if os.environ.get("SCOPE", "") == "diff":
+              reduced = True
 
           newest = max(versions, key=version_key)
           php_versions = [newest] if reduced else versions
           nextcloud_refs = ([single] if single else []) if reduced else branches
           coverage_php = newest if reduced else os.environ["PHP_VERSION"]
 
+          # THE CANARY (CI backlog report, Ruben 17 Dec 2026). A full run (towards
+          # beta/stable, dispatch, schedule) first runs ONE pair, the newest PHP
+          # against the newest declared Nextcloud, in the `phpunit-canary` job;
+          # the `phpunit` job runs the other pairs only once that did not fail,
+          # and excludes the canary pair so it is not run twice. A reduced run
+          # already is that one pair, and a full product of one pair has nothing
+          # to wait for: no canary then, and `phpunit` runs as before.
+          canary = (not reduced) and bool(single) and single in nextcloud_refs and len(php_versions) * len(nextcloud_refs) > 1
+          # Never an empty vector, even without a canary: an empty matrix vector
+          # DELETES the job instead of skipping it, and `phpunit` reads its result.
+          # Without a canary the job's `if:` skips this one leg.
+          canary_php = [newest]
+          canary_refs = [single or (nextcloud_refs[0] if nextcloud_refs else "master")]
+          phpunit_exclude = [{"php-version": newest, "nextcloud-ref": single}] if canary else []
+
           print(f"event={event} base_ref={base or '-'} ref={ref or '-'} reduced bases={json.dumps(bases)}")
           print(f"reduced        = {str(reduced).lower()}" + (" (full-phpunit-matrix forces the full product)" if towards_mainline and not reduced else ""))
           print(f"php-versions   = {json.dumps(php_versions)}")
           print(f"nextcloud-refs = {json.dumps(nextcloud_refs)}")
           print(f"coverage-php   = {coverage_php}")
+          print(f"canary         = {str(canary).lower()}" + (f" (PHP {newest}, NC {single} first)" if canary else ""))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"reduced={str(reduced).lower()}\n")
               fh.write(f"php-versions={json.dumps(php_versions)}\n")
               fh.write(f"nextcloud-refs={json.dumps(nextcloud_refs)}\n")
               fh.write(f"coverage-php={coverage_php}\n")
+              fh.write(f"canary={str(canary).lower()}\n")
+              fh.write(f"canary-php-versions={json.dumps(canary_php)}\n")
+              fh.write(f"canary-nextcloud-refs={json.dumps(canary_refs)}\n")
+              fh.write(f"phpunit-exclude={json.dumps(phpunit_exclude)}\n")
           for problem in problems:
               print(f"::error::{problem}")
           if problems:
@@ -4038,7 +4439,7 @@ jobs:
   phpunit-plan:
     name: "PHPUnit shard plan"
     needs: [route, changes]
-    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), inputs.phpunit-shards) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -4155,7 +4556,19 @@ jobs:
     # repos and read as unremarkable. `'' != 'false'` runs the tests instead.
     # The cost of the filter being broken is runner minutes; the cost of it
     # being trusted while broken is a verdict nobody notices is missing.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once the
+    # frontend lint and unit tests have not failed. A disabled or path-skipped
+    # stage counts as passed ('skipped' is not 'failure').
+    # php-quality is NOT a stage gate here, nor on phpunit-canary (coordinator
+    # decision 20 Dec 2026): a lint red may not hide a test red. With it,
+    # openregister's inherited phpmd findings skipped every PHPUnit leg on main
+    # ('Coverage from 0 of 4 shards'), the 2026-08-04 procest shape described
+    # above. It stays in `needs:` for ordering; phpmd still fails the run
+    # through the Quality Report.
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    # CANARY: towards releases the other pairs wait for `phpunit-canary`; a
+    # skipped canary (reduced run, one-pair product) is not a failure.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.changes.outputs.phpunit != 'false' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # ── INSTALL ONLY ON A database-install-matrix LEG ───────────────────────
     #
@@ -4177,7 +4590,7 @@ jobs:
     #
     # The same holds for the shard suffix: only with phpunit-shards above 1,
     # and never on an install-only leg, which has no `shard` and runs no suite.
-    name: "PHPUnit (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ matrix.extra-database && ', install only' || '' }}${{ (inputs.phpunit-shards > 1 && !matrix.extra-database) && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }})"
+    name: "PHPUnit (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ matrix.extra-database && ', install only' || '' }}${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && !matrix.extra-database) && format(', shard {0} of {1}', matrix.shard, fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) || '' }})"
     # `nextcloud-matrix` is a REAL edge, unlike `security`: this job's matrix
     # dimension and its coverage-guard steps both read that job's outputs.
     # `!cancelled()` in the `if:` above still suppresses the implicit success(),
@@ -4187,13 +4600,14 @@ jobs:
     # `phpunit-plan` is a real edge too, with phpunit-shards 2 to 8: the shard
     # steps read the digest of its durations file. Unsharded it is skipped, and the
     # `!cancelled()` in the `if:` keeps a skipped need from skipping this job.
-    needs: [route, security, nextcloud-matrix, changes, phpunit-plan]
+    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check, phpunit-canary]
     # Observed across 337 SUCCESSFUL executions: median 1.7 min, p95 13.6 min,
     # max 18.9 min (shillinq, green). The spread is huge because each leg
     # installs a full Nextcloud server before the suite runs, so a tight bound
     # would newly fail shillinq's already-green runs. 45 min is ~2.4x the worst
     # observed green run and still cuts a hang from 6 hours to 45 minutes.
-    timeout-minutes: 45
+    # `phpunit-timeout-minutes` (default 45) lets a large suite raise it.
+    timeout-minutes: ${{ inputs.phpunit-timeout-minutes }}
     # READ-ONLY TOKEN, AND NO TOKEN ON DISK (keepiq#881). This job installs
     # code from OTHER repositories (`additional-apps`, cloned at a branch such
     # as `development`) and runs their composer scripts, migrations and app
@@ -4207,21 +4621,23 @@ jobs:
     # journeydoc-capture keeps its write grant because it pushes screenshots,
     # and passes the token to that one `git push` only.
     # Asserted by scripts/assert-sibling-jobs-read-only-token.py.
-    permissions:
+    # The YAML anchors on permissions, env, services and steps are reused by
+    # `phpunit-canary` below, so the canary runs exactly these steps.
+    permissions: &phpunit-permissions
       contents: read
 
     # The cache key of a commit's coverage report, without the commit (see "A
     # COMMIT'S COVERAGE IS MEASURED ONCE" at `Restore the merge base's
     # coverage`). The `phpunit-shards` job writes the sharded form of the same
     # key; scripts/test-phpunit-coverage-merge.py fails when the two differ.
-    env:
-      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ needs.nextcloud-matrix.outputs.coverage-php }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}
+    env: &phpunit-env
+      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ needs.nextcloud-matrix.outputs.coverage-php }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && 'shards') || matrix.database }}
 
     # A service whose `image` evaluates to an empty string is not started, which
     # is how one job definition serves several backends. All three are keyed off
     # matrix.database rather than inputs.database so a multi-database matrix
     # starts the right container per leg, and at most one of them per leg.
-    services:
+    services: &phpunit-services
       postgres:
         image: ${{ matrix.database == 'pgsql' && 'postgres:16' || '' }}
         env:
@@ -4319,14 +4735,19 @@ jobs:
         # and an empty vector does not skip a job — it DELETES it from the run,
         # with no row, no annotation and no trace. Measured on this repo's
         # self-test for frontend-checks: 19 jobs instead of 21.
-        database: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)) }}
+        # Diff scope: one sqlite leg, and no install-only database legs.
+        database: ${{ needs.changes.outputs.scope == 'diff' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
         # One install-only leg per database-install-matrix entry, built by the
         # nextcloud-matrix job (INSTALL ONLY, at the top of this job). Each
         # leg's php-version and nextcloud-ref are the reduced PR pair, so these
         # legs run on a reduced pull request too. "[]" for every caller
         # without database-install-matrix, which adds nothing. `|| '[]'`
         # covers an output that was never written.
-        include: ${{ fromJSON(needs.nextcloud-matrix.outputs.database-extra-legs || '[]') }}
+        include: ${{ fromJSON(needs.changes.outputs.scope != 'diff' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]') }}
+        # The canary pair, run by `phpunit-canary` on a full run, so it is not
+        # run twice. "[]" whenever there is no canary. `include:` is applied
+        # after `exclude:`, so the install-only legs above stay.
+        exclude: ${{ fromJSON(needs.nextcloud-matrix.outputs.phpunit-exclude || '[]') }}
         # ── SHARDS (opt-in, `phpunit-shards`), the Playwright job's table ─────
         #
         # One shard when phpunit-shards is 1, so the matrix keeps exactly its
@@ -4342,10 +4763,10 @@ jobs:
         # `failure` when any shard fails and the Quality Report waits for all of
         # them. `fail-fast: false` below keeps one red shard from cancelling the
         # others before they reach their own verdict.
-        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', inputs.phpunit-shards)] || fromJSON('[1]') }}
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)))] || fromJSON('[1]') }}
       fail-fast: false
 
-    steps:
+    steps: &phpunit-steps
       - name: Checkout Nextcloud server
         uses: actions/checkout@v4
         with:
@@ -4676,21 +5097,26 @@ jobs:
       # count while the others deal by duration would put a file on no shard.
       # Nothing published deals every shard out by count.
       - name: Download the shard plan's durations
-        if: ${{ inputs.phpunit-shards != 1 && matrix.extra-database != true && needs.phpunit-plan.outputs.durations-sha256 != '' }}
+        if: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) != 1 && matrix.extra-database != true && needs.phpunit-plan.outputs.durations-sha256 != '' }}
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phpunit-shard-plan-durations
           path: ${{ runner.temp }}/phpunit-shard-plan
 
+      # In diff scope the same planner writes the configuration for the
+      # tests that cover the change (SELECT): one shard, the configured suites
+      # intersected with the selected files, so a selected file outside the
+      # suites is never run. Exit 3 is "none of them is in a suite".
       - name: Plan this shard
         id: phpunit-shard-plan
-        if: ${{ inputs.phpunit-shards != 1 && matrix.extra-database != true }}
+        if: ${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) != 1 || (needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*')) && matrix.extra-database != true }}
         env:
           SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ inputs.phpunit-shards }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
+          SELECT: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests || '' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           cat > "$RUNNER_TEMP/phpunit-shard-plan.py" <<'PYEOF'
@@ -4701,7 +5127,8 @@ jobs:
 
           raw = os.environ.get("SHARDS", "")
           shards = int(raw) if raw.isdigit() else 0
-          if not 2 <= shards <= 8:
+          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in os.environ.get("SELECT", "").splitlines() if l.strip()}
+          if not (2 <= shards <= 8 or (select and shards == 1)):
               print(f"::error::phpunit-shards is '{raw}'. It must be a whole number from 1 to 8. This leg runs no tests, so the value you set is not in effect.")
               sys.exit(1)
           shard = int(os.environ["SHARD"])
@@ -4771,6 +5198,15 @@ jobs:
           if not files:
               print(f"::error::The test suites in {config} select no test file, so there is nothing to split.")
               sys.exit(1)
+          if select:
+              outside = sorted(select - files)
+              files &= select
+              for f in outside:
+                  print(f"Diff scope: {f} covers the change but is in no configured suite, so it does not run.")
+              if not files:
+                  print(f"Diff scope: none of the {len(select)} selected test file(s) is in a suite of {config}.")
+                  sys.exit(3)
+              print(f"Diff scope: {len(files)} test file(s) cover the change.")
 
           durations_file = os.environ.get("DURATIONS_FILE") or ""
           want = os.environ.get("DURATIONS_SHA256") or ""
@@ -4818,6 +5254,15 @@ jobs:
           text = re.sub(r'(<phpunit\b[^>]*?)\s+defaultTestSuite="[^"]*"', r"\1", text, count=1, flags=re.S)
           out.write_text(text, encoding="utf-8")
           PYEOF
+          if [ -n "${SELECT:-}" ]; then
+            RC=0
+            python3 "$RUNNER_TEMP/phpunit-shard-plan.py" || RC=$?
+            if [ "$RC" -eq 3 ]; then
+              echo "none=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit "$RC"
+          fi
           python3 "$RUNNER_TEMP/phpunit-shard-plan.py"
 
       # Sharded, the coverage leg writes its part as `--coverage-php`, which the
@@ -4827,11 +5272,28 @@ jobs:
       - name: Run PHPUnit tests
         if: matrix.extra-database != true
         env:
-          SHARDED: ${{ inputs.phpunit-shards > 1 }}
+          SHARDED: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 }}
           SHARD: ${{ matrix.shard }}
           COVERAGE_LEG: ${{ matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          SELECTED: ${{ needs.changes.outputs.phpunit_tests }}
+          NO_SELECTED_IN_SUITE: ${{ steps.phpunit-shard-plan.outputs.none }}
         run: |
           cd server/apps/${{ inputs.app-name }}
+          # Diff scope: the tests that cover the change, from the configuration
+          # the planner wrote; `*` runs the whole suite on this one leg.
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED:-}" != "*" ]; then
+            if [ "${NO_SELECTED_IN_SUITE:-}" = "true" ]; then
+              echo "Diff scope: no configured suite holds a test that covers this change, so PHPUnit has nothing to run."
+              exit 0
+            fi
+            ./vendor/bin/phpunit \
+              -c phpunit-shard.xml \
+              --colors=always \
+              --coverage-clover=coverage/clover.xml \
+              --log-junit="$RUNNER_TEMP/phpunit-junit.xml"
+            exit
+          fi
           if [ "$SHARDED" = "true" ]; then
             ARGS=(-c phpunit-shard.xml --colors=always --log-junit="$RUNNER_TEMP/phpunit-junit.xml")
             if [ "$COVERAGE_LEG" = "true" ]; then
@@ -4930,7 +5392,7 @@ jobs:
       #   new logic -> 27027b32  (merge-base of a92d8707 and 986730b8)
       - name: Resolve the merge base
         id: merge-base
-        if: ${{ inputs.enable-coverage-guard && github.event_name == 'pull_request' && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && github.event_name == 'pull_request' && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -5068,9 +5530,9 @@ jobs:
         id: merge-base-coverage
         if: ${{ steps.merge-base.outputs.sha != '' }}
         env:
-          SHARDED: ${{ inputs.phpunit-shards > 1 }}
+          SHARDED: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ inputs.phpunit-shards }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DATABASE: ${{ matrix.database }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
@@ -5165,7 +5627,7 @@ jobs:
       # ONCE" above). Only a green suite's: this step is skipped after a red one.
       - name: Keep this commit's coverage
         id: head-coverage
-        if: ${{ inputs.enable-coverage-guard && github.event_name == 'push' && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && github.event_name == 'push' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           DATABASE: ${{ matrix.database }}
         run: |
@@ -5200,7 +5662,7 @@ jobs:
       # Sharded, no shard holds the whole report; the guard runs on the merged
       # report in the `phpunit-shards` job instead, with the same rules.
       - name: Guard coverage baseline
-        if: inputs.enable-coverage-guard && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         env:
           # Through `env:`, never interpolated into the script body. A branch
           # name is attacker-controlled text and git permits a double quote in
@@ -5354,7 +5816,7 @@ jobs:
           fi
 
       - name: Upload coverage artifact
-        if: always() && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: always() && needs.changes.outputs.scope != 'diff' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -5366,7 +5828,7 @@ jobs:
       # `phpunit-shards` job: this shard's coverage, and on a pull request its
       # part of the merge base and the merge base itself.
       - name: Upload shard coverage
-        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ !cancelled() && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phpunit-coverage-${{ matrix.database }}-shard-${{ matrix.shard }}
@@ -5379,7 +5841,7 @@ jobs:
       # time per test file. Only that leg: on a reduced pull request it is the
       # only leg there is, so every run measures the same configuration.
       - name: Upload shard test report
-        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ !cancelled() && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         # Feeds the next plan; it must never fail the shard it measured.
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -5427,22 +5889,22 @@ jobs:
         # test-quality-test-counts.py case `groups-match-matrix` fails when
         # they drift apart.
         env:
-          LEG: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }}"
+          LEG: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format(', shard {0} of {1}', matrix.shard, fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) || '' }}"
           GROUP: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}"
           GROUP_PHP: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.php-versions)) }}
           GROUP_NEXTCLOUD: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.nextcloud-refs)) }}
-          GROUP_DATABASE: ${{ toJSON(join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
-          SHARD: ${{ inputs.phpunit-shards > 1 && matrix.shard || '' }}
-          SHARDS: ${{ inputs.phpunit-shards > 1 && inputs.phpunit-shards || '' }}
+          GROUP_DATABASE: ${{ toJSON(needs.changes.outputs.scope == 'diff' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)))) }}
+          SHARD: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && matrix.shard || '' }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) || '' }}
           TOTAL: ${{ strategy.job-total }}
-          EXTRA_LEGS: ${{ needs.nextcloud-matrix.outputs.database-extra-legs }}
+          EXTRA_LEGS: ${{ needs.changes.outputs.scope != 'diff' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]' }}
           # Whether a step before this one failed. A shard can fail with every
           # test passed (PHPUnit fails a run on a risky test, and the merge
           # base is measured after the suite), and the report has no other way
           # to name it: on thematiq#2368 shard 1 failed on three risky tests
           # and the cell listed only shards 4 and 6.
           JOB_STATUS: ${{ job.status }}
-          OUT: "test-counts/phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format('-shard-{0}', matrix.shard) || '' }}.json"
+          OUT: "test-counts/phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format('-shard-{0}', matrix.shard) || '' }}.json"
         run: |
           mkdir -p test-counts
           # The heredoc body sits at the run block's own indentation, so the
@@ -5503,10 +5965,47 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: test-counts-phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format('-shard-{0}', matrix.shard) || '' }}
+          name: test-counts-phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format('-shard-{0}', matrix.shard) || '' }}
           path: test-counts/
           retention-days: 14
           if-no-files-found: ignore
+
+  # ── PHPUNIT CANARY: ONE LEG FIRST TOWARDS RELEASES (CI backlog report) ─────
+  #
+  # Ruben, 17 Dec 2026. A full PHPUnit run (towards beta and stable*, dispatch,
+  # schedule; ADR-142) used to start every php x Nextcloud pair at once, so a
+  # suite that is red everywhere booted a Nextcloud per pair to say so. This
+  # job runs ONE pair first, the newest PHP against the newest declared
+  # Nextcloud (the pair main already runs), with every database and shard of
+  # that pair. The `phpunit` job then runs the other pairs, and only when this
+  # did not fail. Playwright's full shard set waits for it too.
+  #
+  # The same job, not a copy: permissions, env, services and steps are YAML
+  # aliases of the `phpunit` job's anchors, so a step changed there changes
+  # here. Only `name`, `if`, `needs` and the matrix differ.
+  #
+  # Skipped (no canary) on a reduced run, where `phpunit` already is that one
+  # pair, and when the full product has one pair. `fail-fast: false` stays on
+  # both jobs. A failing canary is in the Quality Report's `needs:` and is read
+  # first by the PHPUnit row, so the skipped `phpunit` hides no green
+  # (scripts/assert-no-producer-deletes-a-verdict.py, STAGE_GATES).
+  phpunit-canary:
+    if: ${{ !cancelled() && needs.nextcloud-matrix.outputs.phpunit-canary == 'true' && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    runs-on: ubuntu-latest
+    name: "PHPUnit canary (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format(', shard {0} of {1}', matrix.shard, fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) || '' }})"
+    needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check]
+    timeout-minutes: ${{ inputs.phpunit-timeout-minutes }}
+    permissions: *phpunit-permissions
+    env: *phpunit-env
+    services: *phpunit-services
+    strategy:
+      matrix:
+        php-version: ${{ fromJSON(needs.nextcloud-matrix.outputs.canary-php-versions || '[]') }}
+        nextcloud-ref: ${{ fromJSON(needs.nextcloud-matrix.outputs.canary-nextcloud-refs || '[]') }}
+        database: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)) }}
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)))] || fromJSON('[1]') }}
+      fail-fast: false
+    steps: *phpunit-steps
 
   # ── PHPUNIT SHARDS: THE MERGED COVERAGE, ITS GUARD AND THE NEXT PLAN ──────
   #
@@ -5543,7 +6042,7 @@ jobs:
     name: "PHPUnit shards"
     needs: [route, changes, nextcloud-matrix, phpunit]
     # The shard counts the matrix expands, as on `phpunit-plan`.
-    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), inputs.phpunit-shards) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -5558,6 +6057,12 @@ jobs:
           persist-credentials: false
           path: server/apps/${{ inputs.app-name }}
           fetch-depth: 0
+          # Without blobs, as in Changed paths and Coverage Baseline
+          # Protection: the history is read for commits and trees, and only
+          # the checked-out tree's files are fetched. openregister's full clone
+          # spent nine minutes in "Fetching the repository" before the run was
+          # cancelled (openregister#16484, run 50601947491).
+          filter: blob:none
 
       - name: Download shard test reports
         continue-on-error: true
@@ -5667,7 +6172,7 @@ jobs:
       - name: Merge the shards' coverage
         id: merge
         env:
-          SHARDS: ${{ inputs.phpunit-shards }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           PRIMARY_DATABASE: ${{ inputs.database }}
           EVENT_NAME: ${{ github.event_name }}
           KEEP_COVERAGE: ${{ inputs.enable-coverage-guard && (github.event_name != 'push' || needs.phpunit.result == 'success') }}
@@ -5900,11 +6405,15 @@ jobs:
     # seconds, so keeping it costs no measurable time. No step here reads
     # `needs.*`.
     # Release-bound (ADR-145): the `changes` job's release-path verdict.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Integration Tests (Newman)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix, changes]
+    needs: [route, security, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # Observed across 39 executions: median 1.9 min, max 7.5 min (launchpad).
     # Also installs a full Nextcloud server first, so 30 min — 4x the worst run.
     timeout-minutes: 30
@@ -6704,7 +7213,12 @@ jobs:
     # `!= 'false'` for the same reason as `code` above: a `changes` job that
     # fails, is cancelled or is deleted publishes the EMPTY STRING, and the
     # suite must run rather than vanish.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    # CANARY: towards releases the full shard set waits for `phpunit-canary`.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # The name carries a matrix expression on purpose. A matrix job whose name
     # does not mention `matrix` gets its values appended by GitHub, and the
@@ -6780,7 +7294,7 @@ jobs:
     # job run and simply rebuild the bundle itself.
     #
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, frontend-build, nextcloud-matrix, changes]
+    needs: [route, security, frontend-build, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check, phpunit-canary]
     # No job in this file declared a timeout, so a hung suite ran to GitHub's
     # 6-hour default. Observed durations once the suite is healthy: 4-10 min
     # (planix 0.8, doriath 4.2, zaakafhandelapp 5.3, softwarecatalog 6.1,
@@ -8743,6 +9257,23 @@ jobs:
           SPEC_COVERAGE_JS
           node /tmp/spec-coverage.js
 
+      # The app under test is installed with `composer install --no-dev`, so
+      # conduction/hydra-gates (a require-dev package) is never vendored in
+      # this job, and the step below could not find check_e2e_skips.py in any
+      # app: launchpad, which opts in with e2e-skip-blocking, went red on every
+      # shard for that alone (run 50507725635). Take the helper from this
+      # repository's default branch instead. No `ref:` from an input: a
+      # caller-chosen ref whose script this job then runs is what CodeQL flags
+      # as cache poisoning.
+      - name: Checkout the skip discipline helper
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: ConductionNL/.github
+          path: skip-gates
+          sparse-checkout: hydra-gates/scripts/lib
+
       # ── e2e skip discipline: read the REPORT, not the source ───────────────
       #
       # Every other e2e check in this file reads `tests/e2e/**` source. gate-19
@@ -8801,7 +9332,8 @@ jobs:
           for candidate in \
             "server/apps/${{ inputs.app-name }}/vendor/conduction/hydra-gates/hydra-gates/scripts/lib/check_e2e_skips.py" \
             "server/apps/${{ inputs.app-name }}/vendor/conduction/hydra-gates/scripts/lib/check_e2e_skips.py" \
-            "hydra-gates/scripts/lib/check_e2e_skips.py"; do
+            "hydra-gates/scripts/lib/check_e2e_skips.py" \
+            "skip-gates/hydra-gates/scripts/lib/check_e2e_skips.py"; do
             if [ -f "${candidate}" ]; then GATE="${candidate}"; break; fi
           done
           if [ -z "${GATE}" ]; then
@@ -9049,11 +9581,15 @@ jobs:
     # measurable time. Unlike php-quality on the phpunit/newman/playwright jobs,
     # there was nothing here worth removing.
     # Release-bound (ADR-145): the `changes` job's release-path verdict.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' }}
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Journeydoc Capture (screenshots)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
-    needs: [route, security, nextcloud-matrix, changes]
+    needs: [route, security, nextcloud-matrix, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # UNMEASURED: no caller in the fleet currently sets
     # `enable-journeydoc-capture: true`, so this job has never executed (312
     # skipped records, 0 executions, across 15 repos). Its step list is a
@@ -9648,8 +10184,9 @@ jobs:
   # ╚══════════════════════════════════════════════╝
 
   baseline-protection:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-coverage-guard && github.event_name == 'pull_request' }}
+    needs: [route, changes]
+    # The coverage guard: full scope only.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-coverage-guard && github.event_name == 'pull_request' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Coverage Baseline Protection"
     # Observed across 8 executions: median 0.3 min, max 1.0 min (procest).
@@ -9659,6 +10196,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # Without blobs, as in Changed paths (000f18a): the step below reads
+          # commits and trees (`git diff --name-only`) and one file of the base
+          # branch (`git show`), which git fetches on demand. openregister's
+          # full clone (7,600+ branches) ran 15 minutes in "Fetching the
+          # repository" and was cancelled (openregister#16484, 20 Dec 2026).
+          filter: blob:none
       # .coverage-baseline is the conservative fail-safe floor — the ratchet
       # proper is the measured merge-base comparison in the phpunit job. This
       # job used to ban every manual change outright, which was coherent only
@@ -9798,8 +10341,12 @@ jobs:
     # skipped, gates RAN each time) now belongs to `hydra-gates-axe` below,
     # which is the job that still carries the Playwright edge; the note lives
     # there.
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates }}
+    needs: [route, changes, php-quality, vue-quality, frontend-tests, supersede-check]
+    # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
+    # static analysis and the frontend unit tests have not failed. A disabled
+    # or path-skipped stage counts as passed ('skipped' is not 'failure').
+    # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Hydra Gates"
     # ── NO `needs:`, AND THAT IS THE POINT ─────────────────────────────────
@@ -10357,6 +10904,7 @@ jobs:
           # JSON arrays). Passed even when both are `[]`, so "installs nothing"
           # and "was not told" stay different answers.
           HYDRA_GATE_ADDITIONAL_APPS: "[${{ inputs.additional-apps }},${{ inputs.e2e-additional-apps }}]"
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
           set -u
           ARGS="--app-dir ${GITHUB_WORKSPACE}/app"
@@ -10367,6 +10915,10 @@ jobs:
           if [ "${{ steps.base.outputs.scope }}" = "full" ]; then
             ARGS="${ARGS} --full"
             echo "SCOPE: full-repo. ${{ github.event_name }} has no diff base, so every gate is run against the entire tree rather than refused."
+          elif [ "${RUN_SCOPE:-}" = "diff" ]; then
+            # The run's diff scope: the state gates open the changed files only.
+            ARGS="${ARGS} --scope-to-diff"
+            echo "SCOPE: diff, files narrowed to the change (scope input). Untouched files are judged by the full run on releases, nightly and on a manual run."
           else
             echo "SCOPE: diff. ADR-020 diff-scoping against the base resolved above."
           fi
@@ -10466,11 +11018,12 @@ jobs:
           exit 1
 
       # The maintainability floor: the same model as the coverage ratchet. A
-      # pull request is measured against its merge base; a push is held to the
-      # committed floor file. Exit 4 (no floor file, no measured source) is
+      # pull request is measured against its merge base AND held to the
+      # committed floor (floor_check.py compare), so 0.01 slides cannot add up
+      # across merges; a push is held to the committed floor file. Exit 4 (no floor file, no measured source) is
       # not applicable, not a failure.
       - name: Maintainability floor
-        if: ${{ !cancelled() && inputs.enable-maintainability-floor }}
+        if: ${{ !cancelled() && inputs.enable-maintainability-floor && needs.changes.outputs.scope != 'diff' }}
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ steps.base.outputs.base }}
@@ -10668,7 +11221,7 @@ jobs:
     # Do not "simplify" this to a bare `inputs.enable-axe`: that restores the
     # implicit `success()` and deletes the job with no red, no skip and no
     # trace whenever Playwright does not succeed.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && inputs.enable-axe }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && inputs.enable-axe && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Hydra Gates (axe)"
     # `changes` is here for its `e2e` output ONLY — the producer probe below
@@ -11011,7 +11564,7 @@ jobs:
     # its guard live in `phpunit-shards`, and a sharded run must not report
     # before that verdict exists. Unsharded both are skipped, which gates
     # nothing and waits for nothing.
-    needs: [route, php-quality, vue-quality, lockfile-sync, frontend-build, frontend-checks, frontend-tests, security, license, nextcloud-matrix, phpunit-plan, phpunit, phpunit-shards, newman, playwright, journeydoc-capture, baseline-protection, sbom, features-check, features-extract, hydra-gates, hydra-gates-axe, app-check-code, info-xml, reuse, changes]
+    needs: [route, php-quality, vue-quality, lockfile-sync, frontend-build, frontend-checks, frontend-tests, security, license, nextcloud-matrix, phpunit-plan, phpunit-canary, phpunit, phpunit-shards, newman, playwright, journeydoc-capture, baseline-protection, sbom, features-check, features-extract, hydra-gates, hydra-gates-axe, app-check-code, info-xml, reuse, changes]
     if: ${{ always() && needs.route.outputs.run != 'false' }}
     # Observed across 266 executions: median 0.6 min — but 2% of runs sit at
     # ~30 min because the `Install PDF tools` apt-get step stalls on the Ubuntu
@@ -11103,8 +11656,10 @@ jobs:
             exit 0
           fi
 
+          # As in 'Install xmllint': one unreachable third-party source fails the update, only the install decides.
           for attempt in 1 2 3; do
-            if timeout 300 sudo apt-get update -q && timeout 300 sudo apt-get install -y -q pandoc wkhtmltopdf; then
+            timeout 300 sudo apt-get update -q || echo "::warning::apt-get update reported an error; trying the install anyway."
+            if timeout 300 sudo apt-get install -y -q pandoc wkhtmltopdf; then
               echo "available=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -11138,7 +11693,11 @@ jobs:
         run: |
           set -uo pipefail
 
-          TIP="$(gh api "repos/${RUN_REPO}/commits/${RUN_REF}" --jq .sha 2>/dev/null || true)"
+          # The ref is URL-encoded (feature/x has a slash) and only a full sha is
+          # accepted: on an error gh prints the error JSON to stdout, which used
+          # to land in TIP, break GITHUB_OUTPUT and read as "superseded".
+          TIP="$(gh api "repos/${RUN_REPO}/commits/$(jq -rn --arg r "$RUN_REF" '$r|@uri')" --jq .sha 2>/dev/null || true)"
+          [[ "$TIP" =~ ^[0-9a-f]{40}$ ]] || TIP=""
           SUPERSEDED=false
           if [ -n "$TIP" ] && [ "$TIP" != "$RUN_SHA" ]; then
             SUPERSEDED=true
@@ -11192,7 +11751,7 @@ jobs:
         env:
           # Sharded, the coverage merge and its guard run in `phpunit-shards`;
           # its failure is a PHPUnit failure, so the row reads it first.
-          PHPUNIT_RESULT: ${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || needs.phpunit.result }}
+          PHPUNIT_RESULT: ${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}
           NEWMAN_RESULT: ${{ needs.newman.result }}
           PLAYWRIGHT_RESULT: ${{ needs.playwright.result }}
         run: |
@@ -11408,6 +11967,7 @@ jobs:
           # deliberate cost control rendered as a missing test tier, on every
           # dev PR, forever (observed on keepiq#479). Env rather than inline
           # `${{ }}`: `reason` is free text and does not belong in the script.
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
           PATH_FILTER_CODE: ${{ needs.changes.outputs.code }}
           PATH_FILTER_REASON: ${{ needs.changes.outputs.reason }}
           # The E2E trigger filter's own verdict AND ITS REASON, both from the
@@ -11498,7 +12058,11 @@ jobs:
           # from the gate.
           PHPUNIT_SKIP_REASON=""
           PLAYWRIGHT_SKIP_REASON=""
-          if [ "$E2E_TRIGGER" = "false" ]; then
+          if [ "${RUN_SCOPE:-}" = "diff" ]; then
+            PHPUNIT_SKIP_REASON="diff scope: no test covers this change"
+            PLAYWRIGHT_SKIP_REASON="diff scope: runs on releases, nightly and on a manual run"
+          fi
+          if [ "$E2E_TRIGGER" = "false" ] && [ -z "$PLAYWRIGHT_SKIP_REASON" ]; then
             PLAYWRIGHT_SKIP_REASON="deferred: ${E2E_TRIGGER_REASON}"
           fi
           if [ "$PATH_FILTER_CODE" = "false" ]; then
@@ -11601,7 +12165,7 @@ jobs:
             # release-bound like Playwright (ADR-145), so it shares that reason.
             # The *_COUNTS tallies come from the "Compute test counts" step and
             # are empty when the job left none.
-            echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
+            echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
             echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}' "$PLAYWRIGHT_SKIP_REASON")${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
             # A green job whose suite failed under `e2e-blocking: false` is not
             # a ✅: `Compute test counts` sets PLAYWRIGHT_NONBLOCKING for it.
@@ -11812,7 +12376,9 @@ jobs:
           RUN_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           SECURITY_RESULT: ${{ needs.security.result }}
           PHPUNIT_ENABLED: ${{ inputs.enable-php && inputs.enable-phpunit }}
-          PHPUNIT_RESULT: ${{ needs.phpunit.result }}
+          # A failed canary skips `phpunit`; the canary's verdict is then PHPUnit's.
+          PHPUNIT_RESULT: ${{ (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}
+          PHPUNIT_CANARY_RESULT: ${{ needs.phpunit-canary.result }}
           NEWMAN_ENABLED: ${{ inputs.enable-newman }}
           NEWMAN_RESULT: ${{ needs.newman.result }}
           PLAYWRIGHT_ENABLED: ${{ inputs.enable-playwright }}
@@ -11844,6 +12410,8 @@ jobs:
           # report, with a message that says why.
           ROUTE_HEAVY: ${{ needs.route.outputs.heavy }}
           ROUTE_REASON: ${{ needs.route.outputs.reason }}
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
+          RUN_SCOPE_REASON: ${{ needs.changes.outputs.scope_reason }}
         run: |
           set -uo pipefail
 
@@ -11853,6 +12421,11 @@ jobs:
           QUICK_LANE_REASON=""
           if [ "${ROUTE_HEAVY:-}" = "false" ]; then
             QUICK_LANE_REASON="quick lane — ${ROUTE_REASON:-draft pull request}"
+          fi
+          # Diff scope leaves the heavy tier out by design: a declared state,
+          # not a missing verdict.
+          if [ -z "$QUICK_LANE_REASON" ] && [ "${RUN_SCOPE:-}" = "diff" ]; then
+            QUICK_LANE_REASON="diff scope — ${RUN_SCOPE_REASON:-only the change was checked} The full suite runs on releases, nightly and on a manual run."
           fi
 
           MISSING=""
@@ -11911,7 +12484,13 @@ jobs:
           if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
             PLAYWRIGHT_RESULT="suite failed, not blocking (e2e-blocking: false)"
           fi
-          classify "Playwright"         "$PLAYWRIGHT_ENABLED" "$PLAYWRIGHT_RESULT" true "$E2E_REASON"
+          # Playwright waits for the PHPUnit canary; skipped behind a failed one is
+          # declared, and the PHPUnit row above already carries the red.
+          PLAYWRIGHT_REASON="$E2E_REASON"
+          if [ -z "$PLAYWRIGHT_REASON" ] && [ "${PHPUNIT_CANARY_RESULT:-}" = "failure" ]; then
+            PLAYWRIGHT_REASON="the PHPUnit canary failed, so the full E2E shard set did not start"
+          fi
+          classify "Playwright"         "$PLAYWRIGHT_ENABLED" "$PLAYWRIGHT_RESULT" true "$PLAYWRIGHT_REASON"
           classify "Journeydoc capture" "$JOURNEYDOC_ENABLED" "$JOURNEYDOC_RESULT" false "$E2E_REASON"
 
           # A filtered run is a pass ABOUT THE DIFF IT EXAMINED, and it must not
@@ -11944,7 +12523,11 @@ jobs:
             exit 0
           fi
 
-          TIP="$(gh api "repos/${RUN_REPO}/commits/${RUN_REF}" --jq .sha 2>/dev/null || true)"
+          # The ref is URL-encoded (feature/x has a slash) and only a full sha is
+          # accepted: on an error gh prints the error JSON to stdout, which used
+          # to land in TIP, break GITHUB_OUTPUT and read as "superseded".
+          TIP="$(gh api "repos/${RUN_REPO}/commits/$(jq -rn --arg r "$RUN_REF" '$r|@uri')" --jq .sha 2>/dev/null || true)"
+          [[ "$TIP" =~ ^[0-9a-f]{40}$ ]] || TIP=""
           if [ -n "$TIP" ] && [ "$TIP" != "$RUN_SHA" ]; then
             echo "::notice::Test job(s) did not run, but this run has been SUPERSEDED (${RUN_REF} is now at ${TIP:0:7}, this run is ${RUN_SHA:0:7}). The newer run is the one whose verdict counts — staying quiet."
             exit 0
@@ -12066,7 +12649,11 @@ jobs:
         run: |
           set -uo pipefail
 
-          TIP="$(gh api "repos/${RUN_REPO}/commits/${RUN_REF}" --jq .sha 2>/dev/null || true)"
+          # The ref is URL-encoded (feature/x has a slash) and only a full sha is
+          # accepted: on an error gh prints the error JSON to stdout, which used
+          # to land in TIP, break GITHUB_OUTPUT and read as "superseded".
+          TIP="$(gh api "repos/${RUN_REPO}/commits/$(jq -rn --arg r "$RUN_REF" '$r|@uri')" --jq .sha 2>/dev/null || true)"
+          [[ "$TIP" =~ ^[0-9a-f]{40}$ ]] || TIP=""
 
           if [ -n "$TIP" ] && [ "$TIP" != "$RUN_SHA" ]; then
             echo "::notice::Job(s) cancelled, but this run has been SUPERSEDED (${RUN_REF} is now at ${TIP:0:7}, this run is ${RUN_SHA:0:7}). Concurrency cancellation of an outdated run is not a defect — staying quiet."
@@ -12108,10 +12695,10 @@ jobs:
   # ╚══════════════════════════════════════════════╝
 
   sbom:
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && inputs.enable-sbom && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/development') }}
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && inputs.enable-sbom && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/development') && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "SBOM"
-    needs: [route, security]
+    needs: [route, security, changes]
     # Observed across 54 executions: median 1.1 min, max 1.9 min
     # (nextcloud-app-template). Does composer install + npm install + a Grype
     # download + a CVE scan, all network-bound, so 30 min rather than 10.
@@ -12365,8 +12952,8 @@ jobs:
   # keeps the PR diff clean (no bot commits on top of the human's work) and
   # forces the author to regenerate locally so they see the change.
   features-check:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name == 'pull_request' }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name == 'pull_request' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Features Check"
     # Observed across 174 executions: median 0.2 min, max 3.1 min
@@ -12406,8 +12993,8 @@ jobs:
   # (see CONVENTIONS.md § features.json is generated at commit time); CI
   # only verifies and hands back the regenerated file as an artifact.
   features-extract:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name != 'pull_request' }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name != 'pull_request' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Features Extract"
     # Observed across 76 executions: median 0.2 min, max 2.5 min

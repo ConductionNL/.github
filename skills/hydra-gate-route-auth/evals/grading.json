@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-route-auth",
+  "gate_index": 5,
+  "run_at": "2026-06-11T09:22:55+00:00",
+  "scenarios": [
+    {
+      "id": "missing-auth-attribute",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-5] route-auth: FAIL \u2014 1 routed method(s) missing auth attribute \u2014 see /tmp/hydra-gate-route-auth.log",
+      "passed": true
+    },
+    {
+      "id": "auth-attribute-present",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-5] route-auth: PASS",
+      "passed": true
+    },
+    {
+      "id": "public-page-attribute",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-5] route-auth: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

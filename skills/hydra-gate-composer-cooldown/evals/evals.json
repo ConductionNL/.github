@@ -1,0 +1,95 @@
+{
+  "skill_name": "hydra-gate-composer-cooldown",
+  "version": "1.0.0",
+  "created": "2026-08-17",
+  "last_updated": "2026-08-17",
+  "gate_index": 93,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "fires_on_missing_or_weak_cooldown",
+        "weight": 0.4,
+        "description": "Gate emits FAIL when the composer entry's cooldown.default-days < 2, or cooldown.exclude lacks conduction/*, or no composer entry/dependabot.yml exists at all \u2014 full-tree, regardless of diff"
+      },
+      {
+        "id": "silent_on_compliant",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the composer entry has cooldown.default-days >= 2 and exclude contains conduction/*"
+      },
+      {
+        "id": "not_applicable_without_composer_json",
+        "weight": 0.3,
+        "description": "Gate is not applicable (does not FAIL) when the repo has no composer.json at all"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "compliant-composer-cooldown-passes",
+      "description": "Negative \u2014 composer entry has default-days: 2 and exclude: [conduction/*] \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && mkdir -p .github && cat > .github/dependabot.yml <<'EOF'\nversion: 2\nupdates:\n  - package-ecosystem: \"npm\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n    cooldown:\n      default-days: 1\n      exclude:\n        - \"@conduction/*\"\n  - package-ecosystem: \"composer\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n    open-pull-requests-limit: 10\n    cooldown:\n      default-days: 2\n      include:\n        - \"*\"\n      exclude:\n        - \"conduction/*\"\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '# touched' >> .github/dependabot.yml && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "cooldown-days-too-low-fails",
+      "description": "Positive \u2014 composer entry has default-days: 1 (below the fleet minimum of 2) \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && mkdir -p .github && cat > .github/dependabot.yml <<'EOF'\nversion: 2\nupdates:\n  - package-ecosystem: \"composer\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n    cooldown:\n      default-days: 1\n      exclude:\n        - \"conduction/*\"\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '# touched' >> .github/dependabot.yml && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "FAIL",
+        "log_must_contain": "composer-cooldown-days-too-low"
+      }
+    },
+    {
+      "id": "missing-conduction-exclude-fails",
+      "description": "Positive \u2014 composer entry has default-days: 2 but no exclude at all \u2192 gate FAILs (silently delays our own packages same as anyone else's)",
+      "setup_bash": "git init -q -b main && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && mkdir -p .github && cat > .github/dependabot.yml <<'EOF'\nversion: 2\nupdates:\n  - package-ecosystem: \"composer\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n    cooldown:\n      default-days: 2\n      include:\n        - \"*\"\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '# touched' >> .github/dependabot.yml && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "FAIL",
+        "log_must_contain": "composer-cooldown-missing-conduction-exclude"
+      }
+    },
+    {
+      "id": "no-composer-entry-fails",
+      "description": "Positive \u2014 dependabot.yml exists with only an npm entry, no composer entry at all \u2192 gate FAILs (mandatory once composer.json exists, not skip-until-adopted)",
+      "setup_bash": "git init -q -b main && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && mkdir -p .github && cat > .github/dependabot.yml <<'EOF'\nversion: 2\nupdates:\n  - package-ecosystem: \"npm\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n    cooldown:\n      default-days: 1\n      exclude:\n        - \"@conduction/*\"\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '# touched' >> composer.json && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "FAIL",
+        "log_must_contain": "declares no composer package-ecosystem entry"
+      }
+    },
+    {
+      "id": "no-dependabot-file-fails",
+      "description": "Positive \u2014 composer.json exists but .github/dependabot.yml does not exist at all \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && git add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '# touched' >> composer.json && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "FAIL",
+        "log_must_contain": "no .github/dependabot.yml"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "App's dependabot.yml composer entry has cooldown.default-days: 1",
+      "App's dependabot.yml composer entry has cooldown.default-days: 0 (disabled, not weakened)",
+      "App's dependabot.yml composer entry has a cooldown block but no exclude key at all",
+      "App's dependabot.yml composer entry excludes '@conduction/*' (the npm-scoped pattern) instead of 'conduction/*'",
+      "App has composer.json but no .github/dependabot.yml at all",
+      "App's dependabot.yml has npm and github-actions entries but no composer entry",
+      "App's dependabot.yml composer entry has no cooldown block at all",
+      "A previously-compliant app's PR removes the exclude line from its composer cooldown block",
+      "softwarecatalog's actual pre-rollout state: default-days 1, no exclude"
+    ],
+    "should_not_trigger": [
+      "App's dependabot.yml composer entry has cooldown.default-days: 2 and exclude: [conduction/*]",
+      "App's dependabot.yml composer entry has cooldown.default-days: 5 (higher than the minimum) and the correct exclude",
+      "App has no composer.json at all (e.g. a Python ExApp sidecar) \u2014 gate is not applicable",
+      "App's dependabot.yml has additional exclude patterns alongside conduction/* (e.g. [conduction/*, some-other-vendor/*])",
+      "App's dependabot.yml composer entry also sets target-branch, open-pull-requests-limit, or other unrelated keys this gate has no opinion on",
+      "PR touches only .vue files, no dependabot.yml or composer.json change \u2014 gate still runs (full-tree) and passes if the repo's existing state is compliant"
+    ]
+  }
+}

@@ -686,5 +686,31 @@ class ContractCoverageComponentLayout(unittest.TestCase):
         self.assertTrue(ccc._is_controller_path("lib/Search/Odd.php", {"lib/Search/Odd.php": {"odd"}}))
 
 
+class DocblockAboveAMultiLineAttribute(unittest.TestCase):
+    """The docblock is found above a multi-line attribute with ) ] in it."""
+
+    LINES = [
+        "    /**",
+        "     * Do it.",
+        "     *",
+        "     * @contract tests/contract/RunTest.php",
+        "     */",
+        "    #[McpTool(",
+        "        name: 'a', // ) ]",
+        "        description: ')]',",
+        "    )]",
+        "    #[NoAdminRequired]",
+        "    public function run(): void {",
+    ]
+
+    def test_docblock_found(self):
+        block = [line.strip() for line in ccc._docblock_block(self.LINES, 10)]
+        self.assertIn("/**", block)
+        self.assertIn("* @contract tests/contract/RunTest.php", block)
+
+    def test_CONTROL_no_docblock(self):
+        self.assertEqual(ccc._docblock_block(self.LINES[5:], 5), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

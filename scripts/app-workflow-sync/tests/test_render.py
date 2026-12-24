@@ -52,6 +52,16 @@ class RenderTest(unittest.TestCase):
     def test_checks_get_the_app_name_and_facts(self):
         self.assertEqual(self.ci['jobs']['checks']['with'], {'app-name': 'dossiq', 'l10n': True})
 
+    def test_a_published_release_starts_beta_rc_and_stable(self):
+        # The shared release workflow builds beta, rc and stable on branch-model main
+        # only from the `release` event, so the caller must listen for it.
+        doc = yaml.safe_load(self.files['release.yml'])
+        self.assertEqual(doc[True]['release'], {'types': ['published']})
+        job = doc['jobs']['release']
+        self.assertEqual(job['if'], "github.event_name == 'release'")
+        self.assertIn("'-beta.') && 'beta'", job['with']['release-type'])
+        self.assertIn("'-rc.') && 'rc'", job['with']['release-type'])
+
     def test_release_inputs(self):
         rel = yaml.safe_load(self.files['release.yml'])['jobs']
         for job in ('unstable', 'release'):
@@ -111,6 +121,12 @@ class RenderTest(unittest.TestCase):
             for n in ('ci.yml', 'backport.yml', 'codeql.yml'):
                 open(os.path.join(d, n), 'w').close()
             self.assertEqual(render.deletions(d, []), ['codeql.yml'])
+
+    def test_nightly_cron_is_stable_daily_and_apart_from_the_weekly_slot(self):
+        nightly = render.nightly_cron('dossiq').split()
+        self.assertEqual(render.nightly_cron('dossiq'), render.nightly_cron('dossiq'))
+        self.assertEqual(nightly[2:], ['*', '*', '*'])
+        self.assertNotEqual(nightly[1], render.weekly_cron('dossiq').split()[1])
 
     def test_cron_is_stable_and_weekly(self):
         self.assertEqual(render.weekly_cron('dossiq'), render.weekly_cron('dossiq'))

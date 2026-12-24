@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-route-auth",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 5,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "missing-auth-attribute",
+      "description": "Positive \u2014 controller method routed but no auth attribute \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller appinfo && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => []];\nEOF\ncat > lib/Controller/ExistingController.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [['name' => 'foo#bar', 'url' => '/api/foo', 'verb' => 'GET']]];\nEOF\ncat > lib/Controller/FooController.php <<'EOF'\n<?php\nclass FooController {\n    public function bar() { return 'ok'; }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-route",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "auth-attribute-present",
+      "description": "Negative \u2014 controller method has #[NoAdminRequired] \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller appinfo && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => []];\nEOF\ncat > lib/Controller/ExistingController.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [['name' => 'foo#bar', 'url' => '/api/foo', 'verb' => 'GET']]];\nEOF\ncat > lib/Controller/FooController.php <<'EOF'\n<?php\nclass FooController {\n    #[NoAdminRequired]\n    public function bar() { return 'ok'; }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-route",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "public-page-attribute",
+      "description": "Negative \u2014 controller method has #[PublicPage] \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller appinfo && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => []];\nEOF\ncat > lib/Controller/ExistingController.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > appinfo/routes.php <<'EOF'\n<?php\nreturn ['routes' => [['name' => 'foo#bar', 'url' => '/api/foo', 'verb' => 'GET']]];\nEOF\ncat > lib/Controller/FooController.php <<'EOF'\n<?php\nclass FooController {\n    #[PublicPage]\n    #[NoCSRFRequired]\n    public function bar() { return 'ok'; }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-route",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "Route 'foo#bar' registered but FooController::bar() has no auth attribute",
+      "New API endpoint without #[PublicPage]/#[NoAdminRequired]/#[NoCSRFRequired]",
+      "Refactored route lost its annotation block",
+      "Newly added method routed but missing #[NoAdminRequired]",
+      "Controller method called from route but lacks any NC auth tag",
+      "PR adds 'webhook#receive' route but the controller method is bare",
+      "Docblock-style @NoAdminRequired present but on a property not method",
+      "Auth attribute outside the docblock (typo)",
+      "Route to a method that has #[NoCSRFRequired] only (intentional but flagged for review)",
+      "API endpoint that needs explicit auth posture"
+    ],
+    "should_not_trigger": [
+      "Route registered with method carrying #[NoAdminRequired]",
+      "Route registered with method carrying #[PublicPage]",
+      "Route registered with method carrying #[AuthorizedAdminSetting(...)]",
+      "Legacy @NoAdminRequired docblock tag honoured",
+      "PR removes a route entry (deletion-only)",
+      "PR only modifies HTTP verbs in routes.php (annotation unchanged)",
+      "Methods without route entries (not in scope)",
+      "PR only touches Vue files",
+      "PR docs-only",
+      "tests/ controllers ignored"
+    ]
+  }
+}

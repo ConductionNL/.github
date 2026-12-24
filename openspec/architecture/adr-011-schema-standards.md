@@ -1,0 +1,9 @@
+- schema.org types/properties as primary vocabulary (`schema:Person`, `schema:Organization`, `schema:Event`).
+- Contact schemas: align with vCard properties (`fn`, `email`, `tel`, `adr`).
+- Dutch government fields: mapping layer translating between international standards and Dutch APIs (VNG, ZGW).
+- NO custom property names when schema.org equivalent exists.
+- Relations: OpenRegister relation mechanism (register + schema + objectId). NO foreign keys or embedded objects.
+- Versioning: removing/renaming properties = BREAKING → migration via repair step. Adding optional = non-breaking.
+- Specs MUST define data models using schema.org vocabulary; design docs MUST include schema definitions with types, required flags, relations.
+- Exception: app-specific workflow states (pipeline stages, process statuses) MAY use custom vocabularies.
+- **Human-friendly property metadata (MANDATORY):** every property of every schema MUST declare a human-friendly English `title` and a `description`. The technical camelCase key (`governanceBody`, `closedAt`, `eventAttendanceMode`) is NEVER what users see — the nextcloud-vue form/list renderer uses `label: prop.title || key` (`fieldsFromSchema` / `columnsFromSchema`), so a property without a `title` leaks its raw key into the create/edit form and table headers. The `title` is the field label; the `description` is the help text shown beneath it. This applies recursively to nested object `properties` and array `items.properties`. Reference exemplars with full coverage: `docudesk`, `softwarecatalog`. Enforced mechanically by `run-hydra-gates.sh` gate 28 (`schema-property-titles`), diff-scoped per ADR-020.

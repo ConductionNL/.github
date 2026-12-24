@@ -176,7 +176,7 @@ def save_cache(path, cache, used):
 
 def measure(app, lizard, reader):
     """gate 122's four-star report of `app`, without the jscpd cross-check."""
-    return sig.build_report(app, lizard, None, "four-star", reader=reader)
+    return sig.build_report(app, lizard, None, "four-star", reader=reader, counting="plain")
 
 
 def check_rows(report, profile_name):

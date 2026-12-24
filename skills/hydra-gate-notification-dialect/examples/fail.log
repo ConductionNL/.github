@@ -1,0 +1,5 @@
+# Sample output when this gate fails — paired with the per-gate detail log at /tmp/hydra-gate-notification-dialect.log
+# The fail signal is the hard violation in lib/Settings/*register*.json.
+[gate-18] notification-dialect: FAIL — 2 legacy-dialect token(s) in register file(s) — see /tmp/hydra-gate-notification-dialect.log
+# A second, non-blocking signal can also appear on the same run when imperative dispatch is detected.
+[gate-18] notification-dialect: WARNING — 1 imperative-dispatch site(s) (advisory, non-blocking) — see /tmp/hydra-gate-notification-dialect.warn.log

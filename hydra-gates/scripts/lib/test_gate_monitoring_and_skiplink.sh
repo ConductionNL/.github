@@ -103,6 +103,15 @@ done
 # 1. THE POSITIVE CONTROL, first. Everything in section 2 is only meaningful
 #    because these fire.
 # ---------------------------------------------------------------------------
+# The same app with health routed by #[FrontpageRoute] instead of a routes.php
+# line. Before attribute routes were read, gate-30 saw 1 finding here (metrics
+# only) and never judged health.
+if _run "${FIXTURES}/accidental-attribute"; then
+    _expect_gate 30 FAIL "accidental-attribute: an attribute-routed monitoring endpoint is judged"
+    _expect_log "${_PMLOG}" 'HealthController.php:[0-9]+ method=index' \
+        "accidental-attribute: the attribute-routed health endpoint is named"
+fi
+
 if _run "${FIXTURES}/accidental"; then
     _expect_gate 30 FAIL "accidental: an undeclared monitoring posture is still reported"
     _expect_log "${_PMLOG}" 'MetricsController.php:[0-9]+ method=index' \

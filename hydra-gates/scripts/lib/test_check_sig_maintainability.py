@@ -80,6 +80,12 @@ def nloc(lines, branches=0):
     return lines + branches + 4
 
 
+# The report counts a PHP file's code outside its methods as one more unit
+# (ScanUnitReader): php_class() leaves `<?php`, `namespace`, `class` and the two
+# class braces, five code lines.
+FILE_UNIT = 5
+
+
 def php_class(name, methods):
     return f"<?php\nnamespace OCA\\Fx\\Service;\n\nclass {name}\n{{\n" + "".join(methods) + "}\n"
 
@@ -126,6 +132,26 @@ class Units(unittest.TestCase):
         src = "<?php\nclass A {\n    public function w(int $a, ?string $b = null, array $c = [], $d = 1, \\Foo $e = null): int { return 1; }\n}\n"
         (u,) = self.reader.units("A.php", "php", src)
         self.assertEqual(u["params"], 5)
+
+    def test_php_named_case_argument_is_not_a_decision_point(self):
+        named = "<?php\nclass A {\n    public function f(array $x): bool {\n        return $this->g(case: $x, b: 1);\n    }\n}\n"
+        (u,) = self.reader.units("A.php", "php", named)
+        self.assertEqual(u["ccn"], 1)
+        # Control: a real switch case still counts.
+        switch = "<?php\nclass A {\n    public function f(int $x): int {\n        switch ($x) { case 1: return 1; default: return 0; }\n    }\n}\n"
+        (u,) = self.reader.units("A.php", "php", switch)
+        self.assertEqual(u["ccn"], 2)
+
+    def test_php_nullable_types_are_not_decision_points(self):
+        src = ("<?php\nclass A {\n    private ?string $p = null;\n"
+               "    public function f(?array $x, ?\\Foo $y = null): ?string {\n        return $this->g(a: $x, b: $y);\n    }\n}\n")
+        got = {u["name"]: u for u in self.reader.units("A.php", "php", src)}
+        self.assertEqual(got["A::f"]["ccn"], 1)
+        self.assertEqual(got["A::f"]["params"], 2)
+        # Control: a real ternary, also one right after a nullable parameter, still counts.
+        tern = "<?php\nclass A {\n    public function f(?array $x): int {\n        return $x === null ? 0 : count($x);\n    }\n}\n"
+        (u,) = self.reader.units("A.php", "php", tern)
+        self.assertEqual(u["ccn"], 2)
 
     def test_code_lines_skip_licence_headers_and_comments(self):
         php = "<?php\n/**\n * SPDX-License-Identifier: EUPL-1.2\n */\n\ndeclare(strict_types=1);\n// note\n$a = 1; // end\n"
@@ -245,7 +271,15 @@ class ScopeRules(unittest.TestCase):
 
 
 class Ratchet(unittest.TestCase):
+    """The ratchet's mechanics (new, worse, inherited, duplication) on fixtures sized for the former
+    60 / 10 / 4 bounds, which this class pins through the environment; RatchetFiveStarBounds covers
+    the defaults."""
+
     def setUp(self):
+        env = mock.patch.dict(os.environ, {"HYDRA_GATE_SIG_MAX_NLOC": "60", "HYDRA_GATE_SIG_MAX_CCN": "10",
+                                           "HYDRA_GATE_SIG_MAX_PARAMS": "4"})
+        env.start()
+        self.addCleanup(env.stop)
         self.repo = Repo()
         self.repo.write("lib/Service/Legacy.php", php_class("Legacy", [
             php_method("big", lines=70, tag="a"),
@@ -335,6 +369,30 @@ class Ratchet(unittest.TestCase):
         clones = sig.run_jscpd(self.repo.dir, JSCPD, ["lib/Service/First.php", "lib/Service/Second.php"])
         self.assertEqual(clones, [])
 
+    def test_a_wide_constructor_is_not_a_parameter_finding(self):
+        ctor = php_method("__construct", params=6, tag="k").replace("): int", ")")
+        self.add_class([ctor, php_method("wide", params=6, tag="w")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::wide: 5 or more parameters: 6", out)
+        self.assertIn("note (not blocking): lib/Service/Fresh.php:6 Fresh::__construct: constructor with 6 parameters", out)
+        self.assertNotIn("__construct: 5 or more parameters", out)
+        self.assertIn("FAIL: 1 finding(s)", out)
+
+    def test_a_shared_use_list_is_not_a_new_clone(self):
+        uses = "".join(f"use OCA\\Fx\\Model\\Thing{i}Mapper;\n" for i in range(12))
+        def with_uses(name, tag):
+            return php_class(name, [php_method("one", lines=2, tag=tag)]).replace(
+                "namespace OCA\\Fx\\Service;\n", "namespace OCA\\Fx\\Service;\n\n" + uses)
+        self.repo.git("checkout", "-q", "base")
+        self.repo.write("lib/Service/First.php", with_uses("First", "o"))
+        self.repo.commit("base with a use list")
+        self.repo.git("checkout", "-q", "-B", "change", "base")
+        self.repo.write("lib/Service/Second.php", with_uses("Second", "t"))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("duplicated fragment", out)
+
     def test_edit_inside_an_existing_clone_is_not_new(self):
         self.repo.git("checkout", "-q", "base")
         self.repo.write("lib/Service/Twin.php", php_class("Twin", [
@@ -392,6 +450,35 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("duplicated fragment of 6+ lines", out)
 
+    def move_big_to_fresh(self, body):
+        """Take Legacy::big out of Legacy and put `body` in a new class Fresh (a class split)."""
+        self.edit(php_method("big", lines=70, tag="a"), "")
+        self.add_class([body])
+
+    def test_a_unit_moved_to_another_file_unchanged_is_not_new(self):
+        # shillinq#4026: a phpmd class split moved hundreds of methods into new
+        # helper classes, and every moved method counted as a new unit.
+        self.move_big_to_fresh(php_method("big", lines=70, tag="a"))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"Fresh::big: NLOC > 60: {nloc(70)}", out.split("inherited, not counted")[1])
+        self.assertIn("1 unit(s) compared with where they moved from", out)
+
+    def test_a_unit_moved_and_made_worse_is_new(self):
+        self.move_big_to_fresh(php_method("big", lines=70, tag="a").replace(
+            "$a5 = 5 + strlen('abig');", "$a5 = 5 + strlen('abig');\n        $grow = 1;"))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"lib/Service/Fresh.php:6 Fresh::big: NLOC > 60: {nloc(71)} (was {nloc(70)})", out)
+
+    def test_a_new_unit_does_not_borrow_a_departed_unit_of_another_name(self):
+        self.edit(php_method("big", lines=70, tag="a"), "")
+        self.add_class([php_method("other", lines=70, tag="a")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"Fresh::other: NLOC > 60: {nloc(70)}", out)
+        self.assertNotIn("(was", out)
+
     def test_a_change_with_no_measured_source_is_not_applicable(self):
         self.repo.write("README.md", "changed\n")
         self.repo.write("tests/Unit/FreshTest.php", php_class("FreshTest", [php_method("t", lines=80)]))
@@ -408,6 +495,61 @@ class Ratchet(unittest.TestCase):
         self.repo.commit("change")
         rc, out = run("ratchet", self.repo.dir, "--base-ref", "other")
         self.assertEqual(rc, 3, out)
+
+
+class RatchetFiveStarBounds(unittest.TestCase):
+    """The default bounds: a new unit over 15 code lines, McCabe 5 or 2 parameters is a finding."""
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {})
+        env.start()
+        self.addCleanup(env.stop)
+        for key in sig.RATCHET_ENV.values():
+            os.environ.pop(key, None)
+        self.repo = Repo()
+        self.repo.write("lib/Service/Legacy.php", php_class("Legacy", [php_method("big", lines=20, tag="a")]))
+        self.repo.write("README.md", "fixture\n")
+        self.repo.commit("base")
+        self.repo.git("branch", "-M", "base")
+        self.repo.git("checkout", "-q", "-b", "change")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def ratchet(self, *flags):
+        self.repo.commit("change")
+        return run("ratchet", self.repo.dir, "--base-ref", "base", *flags)
+
+    def test_a_new_unit_over_each_default_bound_is_a_finding(self):
+        self.repo.write("lib/Service/Fresh.php", php_class("Fresh", [
+            php_method("long", lines=12, tag="e"), php_method("wide", params=3, tag="f"),
+            php_method("branchy", branches=5, tag="g"), php_method("fine", lines=7, params=2, branches=4, tag="h")]))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"Fresh::long: NLOC > 15: {nloc(12)}", out)
+        self.assertIn("Fresh::wide: 3 or more parameters: 3", out)
+        self.assertIn("Fresh::branchy: McCabe > 5: 6", out)
+        self.assertNotIn("Fresh::fine", out)
+        self.assertEqual(nloc(7, 4), 15)
+
+    def test_a_legacy_unit_over_the_bound_not_made_worse_stays_inherited(self):
+        path = os.path.join(self.repo.dir, "lib/Service/Legacy.php")
+        with open(path) as fh:
+            text = fh.read()
+        with open(path, "w") as fh:
+            fh.write(text.replace("$a3 = 3 + strlen('abig');", "$a3 = 4 + strlen('abig');", 1))
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("inherited, not counted: 1 finding(s)", out)
+
+    def test_the_environment_and_then_the_flag_override_the_bounds(self):
+        self.repo.write("lib/Service/Fresh.php", php_class("Fresh", [php_method("wide", params=3, tag="f")]))
+        os.environ["HYDRA_GATE_SIG_MAX_PARAMS"] = "3"
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        rc, out = run("ratchet", self.repo.dir, "--base-ref", "base", "--max-params", "2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::wide: 3 or more parameters: 3", out)
 
 
 class Report(unittest.TestCase):
@@ -429,15 +571,15 @@ class Report(unittest.TestCase):
             report = json.load(fh)
         os.unlink(out_json)
         php = report["languages"]["php"]
-        self.assertEqual(php["units"], 2)
+        self.assertEqual(php["units"], 3)
         total = php["unit_loc"]
         size = {r["above"]: r for r in php["unit_size"]}
-        self.assertEqual(total, nloc(40) + nloc(5))
+        self.assertEqual(total, nloc(40) + nloc(5) + FILE_UNIT)
         self.assertAlmostEqual(size[30]["share"], round(nloc(40) / total, 4))
         self.assertFalse(size[30]["ok"])
         self.assertEqual(size[60]["share"], 0)
-        self.assertIn("[gate-122] sig-maintainability: report: 2 unit(s) in 1 file(s), languages php", out)
-        self.assertIn("| php | 2 |", out)
+        self.assertIn("[gate-122] sig-maintainability: report: 3 unit(s) in 1 file(s), languages php", out)
+        self.assertIn("| php | 3 |", out)
 
     def test_jscpd_runs_with_a_raised_node_heap(self):
         with mock.patch.dict(os.environ, {"NODE_OPTIONS": "--no-warnings"}):
@@ -561,11 +703,22 @@ class Profiles(unittest.TestCase):
         self.assertIn("Estimated SIG maintainability rating", out)
         self.assertIn("4★", out)
 
+    def test_report_lists_every_star_band(self):
+        report, _ = self.report()
+        bands = report["bands"]
+        self.assertEqual(bands["unit_size"]["bounds"], [15, 30, 60])
+        self.assertEqual(bands["unit_size"]["4"], [.480, .242, .091])
+        self.assertEqual(bands["unit_complexity"]["5"], [.158, .044, .005])
+        self.assertEqual(bands["duplication"], {"5": .035, "4": .058, "3": .116, "2": .230})
+        self.assertEqual(bands["component_independence"], {"5": .973, "4": .945})
+        self.assertEqual(set(bands), {"unit_size", "unit_complexity", "unit_interfacing", "module_coupling",
+                                      "duplication", "component_independence", "component_entanglement"})
+
     def test_default_is_four_star(self):
         report, out = self.report()
         self.assertEqual(report["profile"], "four-star")
         row = self.above_30(report)
-        self.assertAlmostEqual(row["share"], round(nloc(40) / (nloc(40) + 22 * nloc(5)), 4))
+        self.assertAlmostEqual(row["share"], round(nloc(40) / (nloc(40) + 22 * nloc(5) + FILE_UNIT), 4))
         self.assertEqual(row["limit"], .242)
         self.assertTrue(row["ok"])
         self.assertEqual(report["languages"]["php"]["duplication"]["limit"], .058)
@@ -710,6 +863,32 @@ class Structure(unittest.TestCase):
         self.assertEqual(php["components"].keys(), {"Service", "Db"})
         self.assertNotIn("warning", php)
         self.assertIsNotNone(php["component_independence"]["stars"])
+
+    def test_one_component_counted_trivially_for_floors_recorded_before_17_nov(self):
+        # The floors of launchpad and filinq (11 Nov) record 5.50 for both
+        # component properties: the estimator then rated one component as fully
+        # independent and not entangled. --single-component trivial restores
+        # that counting so floor_check.py compares them under it, not as "none".
+        repo = Repo()
+        self.addCleanup(repo.close)
+        repo.write("sigrid.yaml", 'component_base_dirs: [""]\n')
+        repo.write("lib/Service/A.php", "<?php\nnamespace OCA\\Fx\\Service;\nuse OCA\\Fx\\Db\\Thing;\nclass A { public function f(Thing $t): void {} }\n")
+        repo.write("lib/Db/Thing.php", "<?php\nnamespace OCA\\Fx\\Db;\nclass Thing {}\n")
+        repo.commit("app")
+        self.addCleanup(setattr, sig, "COMPONENTS_FROM_SCOPE", False)
+        self.addCleanup(setattr, sig, "SINGLE_COMPONENT", "unrated")
+        sig.COMPONENTS_FROM_SCOPE = True
+        sig.SINGLE_COMPONENT = "trivial"
+        report = sig.build_report(repo.dir, LIZARD, None, counting="plain")
+        self.assertIn("one component", report["structure"]["php"]["warning"])
+        props = report["rating"]["properties"]
+        self.assertEqual(props["component_independence"]["rating"], 5.5)
+        self.assertEqual(props["component_entanglement"]["rating"], 5.5)
+
+        sig.SINGLE_COMPONENT = "unrated"
+        props = sig.build_report(repo.dir, LIZARD, None, counting="plain")["rating"]["properties"]
+        self.assertIsNone(props["component_independence"]["rating"])
+        self.assertIsNone(props["component_entanglement"]["rating"])
 
     def test_component_root_in_a_python_service_and_modules_outside_it(self):
         files = ["src/__init__.py", "src/api/main.py", "src/api/routers/a.py", "src/api/routers/b.py",

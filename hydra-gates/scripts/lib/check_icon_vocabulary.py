@@ -88,6 +88,33 @@ _URLISH = ('/', 'http://', 'https://', 'data:')
 _CAPTION_DEAD_KEYS = '\x00caption-dead-keys'
 
 
+# NAMED, REASON-BEARING EXCEPTIONS TO A TIER A MUST.
+#
+# Keyed on (app id, menu entry id, concept, the icon it carries), so the
+# exemption covers that one entry with that one glyph: a different icon, a
+# renamed entry or another app is judged as before. Each entry says who
+# decided it and why. Add one only on a recorded decision, never to quiet a
+# run.
+TIER_A_EXEMPTIONS = {
+    ('dossiq', 'WorkGroup', 'my-work', 'InboxOutline'): (
+        "coordinator decision 2026-12-17 11:04Z: the design-system boards draw "
+        "the WorkGroup menu group with InboxOutline and its sibling entry "
+        "'Assigned to me' already carries ClipboardAccountOutline; two menu "
+        "rows with one glyph would be worse than the drift"
+    ),
+}
+
+
+def _app_id(repo: str) -> str | None:
+    """The app's <id> from appinfo/info.xml, or None."""
+    try:
+        with open(os.path.join(repo, 'appinfo', 'info.xml'), encoding='utf-8') as fh:
+            m = re.search(r'<id>\s*([^<\s]+)\s*</id>', fh.read())
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
 def _is_svg_path(value: str) -> bool:
     """Whether the value looks like a raw SVG path payload rather than a name."""
     return bool(re.match(r'^[Mm]\s*[-\d.]', value))
@@ -497,6 +524,7 @@ def main() -> int:
 
     fails: list[str] = []
     warns: list[str] = []
+    notes: list[str] = []
     used_mdi: set[str] = set()
     # Non-vocabulary icon names this run could not check for existence because
     # vue-material-design-icons is not installed. EMPTY means the run is fully
@@ -639,7 +667,10 @@ def main() -> int:
                     ident = f' [id={entry_id}]' if entry_id else ''
                     msg = (f'{where}{ident}: concept "{concept}" must use '
                            f'"{expected}", found "{icon}"')
-                    if concept in tier_a:
+                    exempt = TIER_A_EXEMPTIONS.get((_app_id(repo), entry_id, concept, icon))
+                    if concept in tier_a and exempt:
+                        notes.append(msg + f' (ADR-077 Tier A, exempted: {exempt}).')
+                    elif concept in tier_a:
                         fails.append(msg + ' (ADR-077 Tier A — MUST).')
                     else:
                         warns.append(msg + ' (ADR-077 Tier B — SHOULD).')
@@ -696,6 +727,8 @@ def main() -> int:
               f'pages could not be computed ({expansion_problem}) — their substituted '
               f'icon values were NOT judged by this run.')
 
+    for n in notes:
+        print(f'NOTE  {n}')
     for w in warns:
         print(f'WARN  {w}')
     for f in fails:

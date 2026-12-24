@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-spdx",
+  "gate_index": 1,
+  "run_at": "2026-06-11T09:22:56+00:00",
+  "scenarios": [
+    {
+      "id": "missing-license-tag",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-1] spdx-headers: FAIL \u2014 1 missing @license, 1 missing @copyright",
+      "passed": true
+    },
+    {
+      "id": "license-tag-present",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-1] spdx-headers: PASS",
+      "passed": true
+    },
+    {
+      "id": "out-of-scope-file-not-flagged",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-1] spdx-headers: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

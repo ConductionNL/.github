@@ -1,0 +1,30 @@
+{
+  "skill_name": "hydra-gate-unsafe-auth-resolver",
+  "gate_index": 8,
+  "run_at": "2026-06-11T09:22:58+00:00",
+  "scenarios": [
+    {
+      "id": "fail-open-throwable",
+      "expected_status": "FAIL",
+      "observed_status": "FAIL",
+      "observed_gate_line": "[gate-8] unsafe-auth-resolver: FAIL \u2014 1 fail-open pattern(s) \u2014 see /tmp/hydra-gate-unsafe-auth-resolver.log",
+      "passed": true
+    },
+    {
+      "id": "safe-resolver-throws",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-8] unsafe-auth-resolver: PASS",
+      "passed": true
+    },
+    {
+      "id": "non-auth-method-throwable-allowed",
+      "expected_status": "PASS",
+      "observed_status": "PASS",
+      "observed_gate_line": "[gate-8] unsafe-auth-resolver: PASS",
+      "passed": true
+    }
+  ],
+  "baseline_score": 1.0,
+  "pass_rate": 1.0
+}

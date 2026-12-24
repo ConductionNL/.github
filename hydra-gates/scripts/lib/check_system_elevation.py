@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Gate 96 — system-elevation-reachability (ADR-099 rule 9).
 
-`runAsSystem()` / `SystemOperationContext::run()` runs a callable as a
+`runAsSystem()` / `SystemOperationContext::run()` / `->run()` on an
+injected `SystemOperationContextInterface` runs a callable as a
 trusted userless principal: no RBAC, no tenancy, no owner. It exists for
 work that genuinely has nobody to act for — an installation seeding its own
 shipped registers, a migration, a repair step. A schema migration runs on
@@ -92,6 +93,45 @@ import sys
 ELEVATION_RX = re.compile(
     r'(?:->\s*runAsSystem\s*\(|SystemOperationContext\s*::\s*run\s*\()'
 )
+
+# OpenRegister's scope as a CONTRACT (Kernel\Contracts\SystemOperationContextInterface,
+# injected) replaces the static call above. Its elevating call is `->run(` on
+# something typed by the contract, which a bare `->run(` pattern cannot tell
+# apart from every other run() in a codebase. So the names come from the file
+# itself: a property, promoted constructor parameter or parameter declared
+# with the contract type (or the implementing class) is followed to its
+# `->run(` calls. A lookup chained straight off the container
+# (`->get(SystemOperationContextInterface::class)->run(`) is matched too.
+# A name typed elsewhere (a trait, a parent class) is not followed; see WHAT
+# IT CANNOT SEE above.
+CONTRACT_TYPED_RX = re.compile(
+    r'\b(?:SystemOperationContextInterface|SystemOperationContext)\s*'
+    r'(?:\|\s*null\s*)?&?\s*(?:\.\.\.)?\s*\$(\w+)'
+)
+# Also an instance built in place and run at once, alone or as the fallback of
+# an injected one: `(new SystemOperationContext())->run(` and
+# `($this->scope ?? new SystemOperationContext())->run(`.
+CONTRACT_CHAIN_RX = re.compile(
+    r'SystemOperationContext(?:Interface)?\s*::\s*class\s*\)\s*->\s*run\s*\('
+    r'|new\s+\\?(?:\w+\\)*SystemOperationContext\s*(?:\(\s*\))?\s*\)\s*->\s*run\s*\('
+)
+
+
+def _elevation_patterns(masked: str):
+    """The elevating-call patterns for one (masked) file.
+
+    Always the static and runAsSystem forms and the container chain; plus,
+    for every name the file types with the contract, `$name->run(`,
+    `->name->run(` and `->name?->run(`.
+    """
+    patterns = [ELEVATION_RX, CONTRACT_CHAIN_RX]
+    names = sorted(set(CONTRACT_TYPED_RX.findall(masked)))
+    if names:
+        alt = '|'.join(re.escape(n) for n in names)
+        patterns.append(re.compile(
+            r'(?:\$(?:' + alt + r')|->\s*(?:' + alt + r'))\s*\??->\s*run\s*\('
+        ))
+    return patterns
 
 # Directory prefixes a call may NOT appear under, and the reason each is
 # forbidden. The reason travels into the failure message: "forbidden" alone
@@ -265,10 +305,11 @@ def main() -> int:
             continue
 
         masked = _mask(src)
+        patterns = _elevation_patterns(masked)
         hits = [
             idx + 1
             for idx, line in enumerate(masked.split('\n'))
-            if ELEVATION_RX.search(line)
+            if any(rx.search(line) for rx in patterns)
         ]
         if not hits:
             continue

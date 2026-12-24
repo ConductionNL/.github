@@ -1,0 +1,36 @@
+---
+name: after-a-wsl-restart-custom-apps-mount-empty-and-status-reads-healthy
+description: After the 2026-09-27 WSL crash all 35 custom_apps bind mounts came up as empty tmpfs in the nextcloud container, so status.php said 200 and needsDbUpgrade false while no custom app was loaded
+metadata:
+  type: reference
+  node_type: memory
+  hub: dev-environment
+  visibility: public
+---
+
+On 2026-09-27 after a WSL crash the `nextcloud` container started before the workspace paths were available: every `custom_apps/<app>` bind mount was an empty tmpfs (`mount` showed `none on /var/www/html/custom_apps/learniq type tmpfs`, dirs owned by root, created at boot). `status.php` returned 200 with `needsDbUpgrade:false` and I reported the instance healthy and the pending upgrade as done. It was neither: `occ app:list` listed core apps only. A lane's start-state check caught it. A manual container restart (another session) restored the mounts, after which the instance demanded the upgrade again.
+
+**Why:** `status.php` answers about the apps the instance can SEE. With nothing mounted there is nothing to upgrade, so the healthy reading is the adjacent answer ([[the-instrument-answers-about-something-adjacent]]).
+
+**How to apply:** after any WSL or Docker restart, the health check is `occ app:list | grep -E 'openregister|<app>'` plus `docker exec nextcloud ls custom_apps/<app>/appinfo/info.xml`, not `status.php`. If the mounts are empty, the fix is a container restart once the paths exist, which is Ruben's or the owning session's call. Every live-check brief states the expected start state and tells the lane to STOP if it differs; that rule is what caught this.
+
+**Sequel (2026-10-01, Woo programme): the empty window also DELETES background jobs.** While the mounts were empty, Nextcloud cron ran and dropped `OCA\OpenCatalogi\BackgroundJob\SavedSearchMatchingJob` from `oc_jobs` (a job whose class cannot load is removed). It had been registered by hand, because :8080's opencatalogi never ran an install/upgrade that registers info.xml jobs. The e2e J6 then failed with "is registered as a background job: 0". Fix: re-add via `IJobList::add` (`docker exec -u www-data nextcloud php -r 'require "/var/www/html/lib/base.php"; \OC::$server->get(\OCP\BackgroundJob\IJobList::class)->add("<FQCN>");'`), check with `occ background-job:list --class=<FQCN>`.
+**How to apply:** after every WSL restart with empty mounts, re-check every hand-registered job before trusting a red that mentions background jobs.
+
+**Third time, 17 Oct 2026 (screens round 12):** the containers had restarted around 10:30. LIVE-Dq measured on for a while, then every dossiq route showed "Pagina niet gevonden" and the OpenRegister API returned 404, while status.php said healthy. `docker restart nextcloud` (coordinator) restored the mounts, with needsDbUpgrade still false. The hand-registered `SavedSearchMatchingJob` was absent from oc_jobs afterwards. The lane's case screenshots from the empty window were invalid and the round had to be rerun. **How to apply:** a measuring lane checks `custom_apps/<app>/appinfo/info.xml` in the container before each round, not only at the start.
+
+**Fourth time, 18 Oct 2026:** WSL rebooted at 08:49 while the session was out (the 5-hour limit reset). I resumed at 08:53 and restarted lanes without checking the mounts. A builder spotted it about 15 minutes later: the OpenRegister objects API returned 404 for pieter while status.php said 200. `docker restart nextcloud` fixed it. **How to apply:** after any session resume, run `uptime -s` first. If the box booted since the last session, check `docker exec nextcloud ls /var/www/html/custom_apps/<app> | wc -l` before resuming any measuring lane.
+
+**Fifth time, 19 Oct 2026:** the nextcloud container restarted at 09:38 UTC (not by LIVE-Dq). Every /home bind mount (dossiq, filinq, pipelinq...) read empty while status.php said 200. LIVE-Dq's health gate (info.xml + OR API per shot) caught it right after the batch-9 pass, which had ended at 09:15 UTC, so its shots stayed valid. **How to apply:** compare the last shot time with `docker inspect nextcloud --format '{{.State.StartedAt}}'` to decide which shots survive.
+
+**Repeated 27 Oct 2026 (laptop reset):** in recovery the coordinator checked `docker ps`, status.php (200) and the browser service, called :8080 "fine", and restarted 13 agents. Four hours of probes and loader checks then ran against an instance with zero custom apps. One loader-check script even reported a false exit 0 because its command printed nothing. Two lanes caught it. **Recovery checklist after ANY reset, crash or standby:** `docker exec nextcloud ls /var/www/html/custom_apps/openregister | wc -l` (must be >0) AND `occ app:list --shipped=false | grep -c '^  - '`, before telling any lane the instance is up.
+
+**28 Oct 2026 repeat (16:47 reboot):** the mounts came up empty again (custom_apps/openregister = 0) and `docker restart nextcloud` fixed it (90). New in this one: `appstoreenabled` was UNSET after the reboot, which means the app store is ON. Set it explicitly (`occ config:app:set core appstoreenabled --value=false --type=boolean`) before any occ upgrade, or an upgrade can refetch released packages over the mounted clones (see [[occ-upgrade-on-a-mounted-clone-can-wipe-src]]). All session subagents and session-only crons are lost on a reboot; respawn from a recovery brief.
+
+**Again 29 Oct 2026 14:08 (reboot):** status.php healthy, but `occ app:list` listed no custom app and custom_apps/openregister and dossiq were empty. `docker restart nextcloud` re-bound every mount (no data lost). Check with `docker exec nextcloud test -f /var/www/html/custom_apps/openregister/appinfo/info.xml` after every reboot, before resuming lanes.
+
+**1 Nov 2026 17:02 (after the 12:34 global OOM):** same picture: status.php 200, 79 apps "enabled", every custom_apps dir 0 entries. `docker restart nextcloud` fixed it (dossiq 72, openregister 85); appstoreenabled was already false. Note: dossiq's mount source is still the old folder `apps-extra/procest` (host `apps-extra/dossiq` is empty), so check the mount's Source with `docker inspect`, not the folder by the new name. The browser service came up later than Claude Code, so the session's browser-1/2/3 connections failed at start and stay down until `/mcp` reconnects; lanes fall back to scripted Playwright.
+
+**Again 6 Nov 2026 (laptop reset):** I reported ":8080 is up" off status.php 200 and restarted ten lanes, the exact mistake above. A Vue lane caught it. `docker restart nextcloud` fixed it (openregister 85, dossiq 73; appstoreenabled false; needsDbUpgrade false). `SavedSearchMatchingJob` was absent afterwards. The recovery check is the info.xml test, never status.php.
+
+- 1 Dec 2026 recurrence (kvk-local on :8392): after a reboot Docker Desktop started the containers before the WSL bind sources existed; all five app mounts were empty, occ listed none of the apps and /apps/dossiq 404d while /login still answered 200. Fix that worked: `docker compose -p kvk-local up -d --force-recreate nextcloud cron`, then check `ls custom_apps/<app> | wc -l` inside the container. 🔑 after every reboot, check the mounts before trusting a demo.

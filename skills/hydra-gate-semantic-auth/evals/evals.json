@@ -1,0 +1,81 @@
+{
+  "skill_name": "hydra-gate-semantic-auth",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 9,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "positive_fires",
+        "weight": 0.5,
+        "description": "Gate emits FAIL on the documented violation shape"
+      },
+      {
+        "id": "negative_silent",
+        "weight": 0.3,
+        "description": "Gate emits PASS when the rule is honoured"
+      },
+      {
+        "id": "scope_aware",
+        "weight": 0.2,
+        "description": "Out-of-scope / pre-existing cases handled per ADR-020"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "no-admin-with-require-admin-body",
+      "description": "Positive \u2014 #[NoAdminRequired] coexisting with $this->requireAdmin() body \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && cat > lib/Controller/Existing.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Controller/SettingsController.php <<'EOF'\n<?php\nclass SettingsController {\n    #[NoAdminRequired]\n    public function load() {\n        $this->requireAdmin();\n        return 'data';\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-controller",
+      "expected": {
+        "status": "FAIL"
+      }
+    },
+    {
+      "id": "consistent-public-page",
+      "description": "Negative \u2014 #[PublicPage] + no in-body auth check \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && cat > lib/Controller/Existing.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Controller/PublicController.php <<'EOF'\n<?php\nclass PublicController {\n    #[PublicPage]\n    #[NoCSRFRequired]\n    public function status() {\n        return 'ok';\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-controller",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "authorized-admin-setting-correct-shape",
+      "description": "Negative \u2014 #[AuthorizedAdminSetting(...)] is the right shape for an admin-only method \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && cat > lib/Controller/Existing.php <<'EOF'\n<?php\nclass ExistingController {}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && cat > lib/Controller/SettingsController.php <<'EOF'\n<?php\nclass SettingsController {\n    #[AuthorizedAdminSetting('SomeApp')]\n    public function load() {\n        return 'data';\n    }\n}\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m add-controller",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "#[NoAdminRequired] alongside $this->requireAdmin() body",
+      "#[NoAdminRequired] alongside isAdmin() body check",
+      "@NoAdminRequired with requireAdmin() body call",
+      "#[PublicPage] alongside isAdmin() body check",
+      "#[PublicPage] alongside userSession null-check (contradicts public)",
+      "Builder satisfied gate-5 by adding #[NoAdminRequired] but body still admin-only",
+      "Annotation contradicts the body's actual authorization requirement",
+      "@PublicPage but body calls $this->groupManager->isAdmin()",
+      "@NoAdminRequired but body throws OCSForbiddenException unless admin",
+      "Mismatched attribute set on a method whose body requires admin"
+    ],
+    "should_not_trigger": [
+      "#[NoAdminRequired] with consistent body (no admin checks)",
+      "#[PublicPage] with no in-body auth checks",
+      "#[AuthorizedAdminSetting(APP_ID)] for admin-only methods",
+      "Methods with no auth attribute at all (gate-5's domain)",
+      "Tests-only PR",
+      "PR is docs-only",
+      "Pre-existing semantic mismatch (provenance filter handles it)",
+      "Body has only ensureXxx() calls (not isAdmin)",
+      "Body has Http::STATUS_UNAUTHORIZED but matching auth attr",
+      "Vue-only PR"
+    ]
+  }
+}

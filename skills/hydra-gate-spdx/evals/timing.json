@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-spdx",
+  "run_at": "2026-06-11T09:22:56+00:00",
+  "scenarios": [
+    {
+      "id": "missing-license-tag",
+      "duration_s": 0.245
+    },
+    {
+      "id": "license-tag-present",
+      "duration_s": 0.245
+    },
+    {
+      "id": "out-of-scope-file-not-flagged",
+      "duration_s": 0.244
+    }
+  ]
+}

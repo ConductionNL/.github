@@ -68,12 +68,48 @@ ALLOWLIST: dict[str, str] = {
 }
 
 
+# STAGING (CI backlog report, Ruben 17 Dec 2026). The heavy jobs (PHPUnit,
+# Newman, Playwright, journeydoc capture, Hydra Gates) start only after lint,
+# static analysis and the frontend unit tests did not fail, so a red lint run
+# spends no Nextcloud boots. That IS a result gate, so it is named here and
+# nowhere else: only these producers, only as `!= 'failure'`, and only while
+# each is itself in the Quality Report's `needs:`. A failing producer is then
+# already red in the required check, so the skipped consumer hides no green.
+# #194's producer (`security`, an advisory feed) stays forbidden.
+#
+# The PHPUnit canary (same report, item: canary towards releases) is the same
+# shape: `phpunit` and `playwright` wait for `phpunit-canary`, which runs one
+# PHPUnit pair first on a full run. It is in the Quality Report's `needs:` and
+# the PHPUnit row reads its result first, so a failed canary is red there.
+STAGE_GATES = {"php-quality", "vue-quality", "frontend-tests", "phpunit-canary"}
+STAGE_GATE_RE = re.compile(
+    r"needs\.([A-Za-z0-9_-]+)\.result\s*!=\s*'failure'"
+)
+
+
+def _report_needs(jobs: dict) -> set[str]:
+    for job in jobs.values():
+        if isinstance(job, dict) and job.get("name") == "Quality Report":
+            needs = job.get("needs") or []
+            return {needs} if isinstance(needs, str) else set(needs)
+    return set()
+
+
+def _strip_stage_gates(cond: str, report_needs: set[str]) -> str:
+    def repl(m: re.Match) -> str:
+        if m.group(1) in STAGE_GATES and m.group(1) in report_needs:
+            return ""
+        return m.group(0)
+    return STAGE_GATE_RE.sub(repl, cond)
+
+
 def check(workflow: dict, injected: dict | None = None) -> list[str]:
     jobs = dict(workflow.get("jobs") or {})
     if injected:
         jobs.update(injected)
 
     problems: list[str] = []
+    report_needs = _report_needs(jobs)
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -92,7 +128,7 @@ def check(workflow: dict, injected: dict | None = None) -> list[str]:
                 f"`!cancelled()` to the condition."
             )
 
-        m = RESULT_GATE_RE.search(cond)
+        m = RESULT_GATE_RE.search(_strip_stage_gates(cond, report_needs))
         if m:
             problems.append(
                 f"{job_id}: `if:` gates on `{m.group(0)}…` — a producer's result "

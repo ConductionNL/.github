@@ -1,0 +1,82 @@
+{
+  "skill_name": "hydra-gate-license-triangle",
+  "version": "1.0.0",
+  "created": "2026-06-09",
+  "last_updated": "2026-06-09",
+  "last_validated": "2026-06-11",
+  "gate_index": 28,
+  "baseline_score": 1.0,
+  "grading_rubric": {
+    "pass_threshold": 1.0,
+    "criteria": [
+      {
+        "id": "fires_on_drift",
+        "weight": 0.4,
+        "description": "Gate emits FAIL when a lib/**.php has @license != composer.json.license AND the file is in PR scope"
+      },
+      {
+        "id": "silent_on_match",
+        "weight": 0.3,
+        "description": "Gate emits PASS when every in-scope file's @license matches composer.json"
+      },
+      {
+        "id": "skips_info_xml",
+        "weight": 0.3,
+        "description": "Gate does NOT flag the documented agpl-in-info.xml exception per ADR-014 (info.xml is not checked at all)"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": "drift-detected-when-file-in-scope",
+      "description": "Positive \u2014 a PR-modified lib/Controller has @license MIT while composer.json says EUPL-1.2 \u2192 gate FAILs",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && cat > lib/Controller/PageController.php <<'EOF'\n<?php\n/**\n * @license MIT\n * @copyright C\n */\nclass PageController { public function index() {} }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '// touched' >> lib/Controller/PageController.php && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "FAIL",
+        "log_must_contain": "license-triangle-drift"
+      }
+    },
+    {
+      "id": "no-drift-when-aligned",
+      "description": "Negative \u2014 every in-scope file's @license matches composer.json's EUPL-1.2 \u2192 gate PASSes",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && cat > lib/Controller/PageController.php <<'EOF'\n<?php\n/**\n * @license EUPL-1.2\n * @copyright C\n */\nclass PageController { public function index() {} }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '// touched' >> lib/Controller/PageController.php && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "info-xml-agpl-not-flagged",
+      "description": "ADR-014 carve-out \u2014 info.xml <licence>agpl</licence> alongside EUPL-1.2 in composer + headers is the legacy NC appstore signal and must NOT trip the gate. This documents the deliberately-narrow scope of the check (composer.json \u2194 per-file headers; info.xml is intentionally skipped).",
+      "setup_bash": "git init -q -b main && mkdir -p lib/Controller appinfo && printf '{\"name\":\"t/a\",\"license\":\"EUPL-1.2\"}\\n' > composer.json && printf '<info><licence>agpl</licence></info>\\n' > appinfo/info.xml && cat > lib/Controller/PageController.php <<'EOF'\n<?php\n/**\n * @license EUPL-1.2\n * @copyright C\n */\nclass PageController { public function index() {} }\nEOF\ngit add -A && git -c user.email=t@t -c user.name=t commit -q -m initial && git checkout -q -b feature && echo '// touched' >> lib/Controller/PageController.php && git -c user.email=t@t -c user.name=t commit -qa -m touch",
+      "expected": {
+        "status": "PASS"
+      }
+    }
+  ],
+  "trigger_tests": {
+    "should_trigger": [
+      "PHP file in lib/Controller has @license MIT but composer.json says EUPL-1.2",
+      "New service class shipped with @license Apache-2.0 in a project where composer says EUPL-1.2",
+      "Composer.json bumped from agpl to EUPL-1.2 but one stale file still has @license agpl",
+      "New PR adds 3 new PHP files all with @license MIT in a EUPL-1.2 project",
+      "Refactored lib/Service/Foo.php loses its EUPL-1.2 header and inherits a default MIT from a generator",
+      "Per-file @license drifted because someone copy-pasted from an external repo",
+      "Renamed Bar.php \u2192 BarHandler.php in the PR diff and the header value changed",
+      "Composer.json license is BSD-2-Clause and a new lib/Mapper has @license EUPL-1.2",
+      "A new lib/Db/* file has @license GPL-3.0-or-later but composer says EUPL-1.2",
+      "Author runs a code-gen tool that stamps @license MIT on emitted PHP"
+    ],
+    "should_not_trigger": [
+      "All in-scope lib/**.php files have @license EUPL-1.2 matching composer.json",
+      "Project legitimately uses Apache-2.0 across composer + every file header",
+      "info.xml has <licence>agpl</licence> while composer.json + headers are EUPL-1.2 (ADR-014 carve-out)",
+      "PR only touches Vue files, no PHP changes in scope",
+      "Composer.json has no license field (gate becomes informational)",
+      "Repo has no lib/ directory (gate exits cleanly)",
+      "PR only adds .gitignore changes",
+      "Per-file @license is intentionally absent (gate-1 owns that, gate-28 only checks values)",
+      "lib/Test/Fixture.php uses @license Apache-2.0 but tests/ is out of gate-28's scan path",
+      "PR touches docs/ only, no PHP file in lib/ is in scope"
+    ]
+  }
+}

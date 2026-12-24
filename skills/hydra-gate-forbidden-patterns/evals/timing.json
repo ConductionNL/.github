@@ -1,0 +1,18 @@
+{
+  "skill_name": "hydra-gate-forbidden-patterns",
+  "run_at": "2026-06-11T09:22:47+00:00",
+  "scenarios": [
+    {
+      "id": "var-dump-detected",
+      "duration_s": 0.256
+    },
+    {
+      "id": "die-statement-detected",
+      "duration_s": 0.255
+    },
+    {
+      "id": "clean-implementation",
+      "duration_s": 0.252
+    }
+  ]
+}
