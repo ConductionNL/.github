@@ -226,5 +226,160 @@ class ACommentDoesNotManufactureAFinding(unittest.TestCase):
         self.assertIn("_code_text(path, text)", src)
 
 
+# ---------------------------------------------------------------------------
+# FLEET_APP_IDS — current ids plus the retired ones (ADR-134 Consequences).
+# ---------------------------------------------------------------------------
+
+class FleetAppIdsTest(unittest.TestCase):
+    def test_current_ids_are_known(self):
+        for app_id in ("filinq", "dossiq", "decidiq", "learniq", "integriq", "humaniq", "planninq"):
+            self.assertIn(app_id, pcar.FLEET_APP_IDS, app_id)
+
+    def test_retired_ids_stay_phantom_targets(self):
+        for app_id in ("docudesk", "procest", "decidesk", "scholiq", "openconnector"):
+            self.assertIn(app_id, pcar.FLEET_APP_IDS, app_id)
+
+    def test_call_to_a_current_id_flagged(self):
+        out = _scan("<?php\n$registry->call('filinq', 'generate', []);\n")
+        self.assertTrue(any("phantom-registry-call" in ln for ln in out), out)
+
+
+# ---------------------------------------------------------------------------
+# Rule F — the filinq channel (ADR-134 Decision 10). WARN lines only.
+# ---------------------------------------------------------------------------
+
+def _scan_as(src: str, self_app: str, suffix: str = ".php") -> list[str]:
+    with tempfile.NamedTemporaryFile(
+        suffix=suffix, mode="w", encoding="utf-8", delete=False
+    ) as fh:
+        fh.write(src)
+        fh_name = fh.name
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            pcar.scan_file(fh_name, self_app)
+    finally:
+        os.unlink(fh_name)
+    return [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+
+
+def _rules(out: list[str]) -> list[str]:
+    return [ln.split(" rule=")[1].split(" ")[0] for ln in out]
+
+
+class RuleFFilinqChannelTest(unittest.TestCase):
+    def test_every_rule_f_line_is_a_warning(self):
+        src = (
+            "<?php\n"
+            "$svc = $this->container->get(\\OCA\\Filinq\\Service\\PdfService::class);\n"
+            "$pdf = \"%PDF-1.4\\n\";\n"
+        )
+        out = _scan_as(src, "dossiq")
+        self.assertEqual(len(out), 2, out)
+        self.assertTrue(all(" severity=warn " in ln for ln in out), out)
+
+    def test_F1_internal_class_flagged(self):
+        out = _scan_as("<?php\nuse OCA\\Filinq\\Service\\DocumentService;\n", "dossiq")
+        self.assertEqual(_rules(out), ["filinq-internal-class"], out)
+
+    def test_F1_string_class_name_flagged(self):
+        out = _scan_as("<?php\nconst S = 'OCA\\\\DocuDesk\\\\Service\\\\PdfService';\n", "decidiq")
+        self.assertEqual(_rules(out), ["filinq-internal-class"], out)
+
+    def test_F1_contract_event_not_flagged(self):
+        src = "<?php\nuse OCA\\Filinq\\Event\\DocumentGenerationRequestedEvent;\n"
+        self.assertEqual(_scan_as(src, "dossiq"), [])
+
+    def test_F1_bare_namespace_root_not_flagged(self):
+        src = "<?php\n$map = ['filinq' => ['OCA\\Filinq', 'OCA\\DocuDesk']];\n"
+        self.assertEqual(_scan_as(src, "launchpad"), [])
+
+    def test_F1_filinq_itself_not_flagged(self):
+        src = "<?php\nuse OCA\\Filinq\\Service\\DocumentService;\n"
+        self.assertEqual(_scan_as(src, "filinq"), [])
+
+    def test_F2_loopback_with_session_still_flagged(self):
+        src = (
+            "<?php\n"
+            "$client = $this->clientService->newClient();\n"
+            "$client->post($base . '/index.php/apps/filinq/api/pdf', [\n"
+            "    'headers' => ['Cookie' => $cookie],\n"
+            "]);\n"
+        )
+        out = _scan_as(src, "pipelinq")
+        self.assertEqual(_rules(out), ["filinq-loopback-http"], out)
+
+    def test_F2_docudesk_route_flagged(self):
+        src = (
+            "<?php\n"
+            "$url = $this->urlGenerator->linkToRouteAbsolute('docudesk.pdf.render');\n"
+            "$r = $this->clientService->newClient()->post($url, ['headers' => ['requesttoken' => $t]]);\n"
+        )
+        out = _scan_as(src, "decidiq")
+        self.assertEqual(_rules(out), ["filinq-loopback-http"], out)
+
+    def test_F2_link_for_the_browser_not_flagged(self):
+        src = "<?php\n$link = $this->urlGenerator->linkToRoute('filinq.page.index');\n"
+        self.assertEqual(_scan_as(src, "dossiq"), [])
+
+    def test_F2_not_double_counted_with_rule_D(self):
+        src = (
+            "<?php\n"
+            "$url = $this->urlGenerator->linkToRoute('filinq.pdf.render');\n"
+            "$this->clientService->newClient()->post($url, ['body' => $x]);\n"
+        )
+        out = _scan_as(src, "dossiq")
+        self.assertEqual(_rules(out), ["phantom-http-rpc"], out)
+
+    def test_F3_pdf_bytes_flagged(self):
+        out = _scan_as("<?php\n$pdf = \"%PDF-1.4\\n\" . $body;\n", "openregister")
+        self.assertEqual(_rules(out), ["pdf-byte-assembly"], out)
+
+    def test_F3_sprintf_pdf_bytes_flagged(self):
+        out = _scan_as("<?php\nreturn sprintf(\"%%PDF-1.7\\n%s\", $x);\n", "integriq")
+        self.assertEqual(_rules(out), ["pdf-byte-assembly"], out)
+
+    def test_F3_js_pdf_bytes_flagged(self):
+        out = _scan_as("const pdf = '%PDF-1.4\\n' + body\n", "dossiq", ".js")
+        self.assertEqual(_rules(out), ["pdf-byte-assembly"], out)
+
+    def test_F3_magic_byte_check_not_flagged(self):
+        src = (
+            "<?php\n"
+            "if (str_starts_with($bytes, '%PDF-') === true) { return; }\n"
+            "if (substr($bytes, 0, 8) === '%PDF-1.4') { return; }\n"
+        )
+        self.assertEqual(_scan_as(src, "opencatalogi"), [])
+
+    def test_F3_filinq_itself_not_flagged(self):
+        self.assertEqual(_scan_as("<?php\n$pdf = \"%PDF-1.7\\n\";\n", "filinq"), [])
+
+    def test_F3_comment_not_flagged(self):
+        self.assertEqual(_scan_as("<?php\n// writes %PDF-1.4 by hand\n", "dossiq"), [])
+
+    def test_F4_other_apps_vendor_flagged(self):
+        src = "<?php\n$a = $this->appManager->getAppPath('openregister').'/vendor/autoload.php';\n"
+        out = _scan_as(src, "integriq")
+        self.assertEqual(_rules(out), ["foreign-vendor-autoload"], out)
+
+    def test_F4_relative_path_into_a_sibling_flagged(self):
+        src = "<?php\nrequire_once __DIR__ . '/../../../filinq/vendor/autoload.php';\n"
+        out = _scan_as(src, "dossiq")
+        self.assertEqual(_rules(out), ["foreign-vendor-autoload"], out)
+
+    def test_F4_applies_inside_filinq_too(self):
+        src = "<?php\nrequire_once \\OC_App::getAppPath('openregister') . '/vendor/autoload.php';\n"
+        out = _scan_as(src, "filinq")
+        self.assertEqual(_rules(out), ["foreign-vendor-autoload"], out)
+
+    def test_F4_own_vendor_not_flagged(self):
+        src = (
+            "<?php\n"
+            "include_once __DIR__ . '/../../vendor/autoload.php';\n"
+            "$p = $this->appManager->getAppPath('dossiq') . '/vendor/autoload.php';\n"
+        )
+        self.assertEqual(_scan_as(src, "dossiq"), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

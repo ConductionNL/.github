@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: EUPL-1.2
-"""Gate — no-phantom-cross-app-rpc (ADR-041).
+r"""Gate — no-phantom-cross-app-rpc (ADR-041, ADR-134 Decisions 7 and 10).
 
 The gate enforces ADR-041 in two sub-cases:
 
@@ -97,12 +97,18 @@ Mechanical rules, each emitting one line per HARD finding to stdout:
     call is validated against it; until the artifact exists this half emits
     only non-blocking stderr warnings, so it never breaks CI fleet-wide.
 
+  Rule F — the filinq channel (ADR-134 Decision 10), WARN.
+    filinq internals reached outside its contract, loopback HTTP to
+    `/apps/filinq/` or `/apps/docudesk/`, PDF bytes assembled by hand, and
+    another app's `vendor/` autoload. See ``scan_filinq_channel``.
+
 Print format (mirrors the other gates):
     <file>:<line> rule=<rule-id> detail=<short>
+    <file>:<line> rule=<rule-id> severity=warn detail=<short>   (Rule F)
 
-Only HARD findings go to stdout; the bash wrapper counts printed stdout
-lines (and applies ADR-020 diff scoping). Non-blocking warnings go to
-stderr. Exit code is always 0. Designed to finish well under 2s on the
+Findings go to stdout; the bash wrapper counts the lines without
+``severity=warn`` as HARD and the rest as warnings (and applies ADR-020
+diff scoping). The forward contract half writes to stderr. Exit code is always 0. Designed to finish well under 2s on the
 largest app.
 """
 
@@ -114,6 +120,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_stale_fleet_app_id import IDS as RETIRED_APP_IDS  # noqa: E402
 from source_scope import js_comment_mask, php_mask  # noqa: E402
 
 # A COMMENT MUST NOT MANUFACTURE A FINDING (#415/#423).
@@ -165,22 +172,39 @@ def _code_text(path: str, text: str) -> str:
     return masker(text) if masker else text
 
 
-# Known fleet app ids. A ->call('<id>', ...) with one of these as the
-# first string-literal argument is a phantom cross-app RPC (Rule B).
-FLEET_APP_IDS = {
-    "decidesk",
-    "docudesk",
-    "shillinq",
-    "pipelinq",
-    "procest",
-    "opencatalogi",
-    "openconnector",
-    "softwarecatalog",
-    "zaakafhandelapp",
-    "larpingapp",
-    "scholiq",
+# Fleet app ids. A ->call('<id>', ...) with one of these as the first
+# string-literal argument is a phantom cross-app RPC (Rule B), and a
+# linkToRoute('<id>.…') behind a session-less client call is Rule D.
+#
+# CURRENT_APP_IDS is `<id>` in each core app's appinfo/info.xml on its
+# integration branch (development; main for openregister), read 2026-12-01.
+# The retired ids come from gate-115's rename record rather than a second
+# copy: a call addressed to a retired id never reaches anything, so it stays
+# phantom after the rename.
+CURRENT_APP_IDS = {
     "openregister",
+    "opencatalogi",
+    "integriq",
+    "filinq",
+    "thematiq",
+    "launchpad",
+    "stackiq",
+    "larpinq",
+    "zaakafhandelapp",
+    "dossiq",
+    "pipelinq",
+    "shillinq",
+    "learniq",
+    "portaliq",
+    "decidiq",
+    "buildiq",
+    "keepiq",
+    "hermiq",
+    "humaniq",
+    "versioniq",
+    "planninq",
 }
+FLEET_APP_IDS = CURRENT_APP_IDS | set(RETIRED_APP_IDS)
 
 # Rule A — any getLeaf( call. Matches ->getLeaf( / ::getLeaf( / .getLeaf(
 # (PHP and JS/Vue call sites). The registry has no such method, so this is
@@ -294,7 +318,7 @@ def _load_or_contract() -> dict | None:
         return None
 
 
-def scan_file(path: str) -> int:
+def scan_file(path: str, self_app: str = "") -> int:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             text = fh.read()
@@ -366,6 +390,7 @@ def scan_file(path: str) -> int:
                     violations += 1
 
     # Rule D — IClientService POST/GET to a sibling route used as RPC.
+    d_lines: set[int] = set()
     # This rule needs a small window (the client call + the URL expression
     # are often on adjacent lines), so it is evaluated over a sliding
     # window rather than single lines.
@@ -397,9 +422,150 @@ def scan_file(path: str) -> int:
             f"{path}:{idx} rule=phantom-http-rpc "
             f"detail=IClientService-to-{route_app}-route-without-session-forward"
         )
+        d_lines.add(idx)
         violations += 1
 
+    violations += scan_filinq_channel(path, lines, self_app, d_lines)
+
     return violations
+
+
+# ---------------------------------------------------------------------------
+# Rule F — the filinq channel (ADR-134 Decision 10). WARN, not hard.
+#
+# filinq generates the fleet's documents and PDFs, and an app reaches it only
+# through its published contract. Four ways around that contract, each printed
+# with `severity=warn` so the wrapper keeps them out of the hard count until
+# the known violations are gone (HYDRA_GATE_FILINQ_CHANNEL_BLOCKING=1 makes
+# them count per repo):
+#
+#   F1 filinq-internal-class   an `OCA\Filinq\…` / `OCA\DocuDesk\…` class
+#                              outside the contract namespaces (Event,
+#                              Contract): getting filinq's services from the
+#                              container instead of dispatching its events.
+#   F2 filinq-loopback-http    a PHP HTTP client call within ±6 lines of a
+#                              `/apps/filinq/` or `/apps/docudesk/` path or a
+#                              `linkToRoute('filinq.…')`. Banned with or
+#                              without a forwarded session.
+#   F3 pdf-byte-assembly       a `%PDF-<version>` literal that is not a magic
+#                              byte comparison: PDF bytes written by hand.
+#   F4 foreign-vendor-autoload a `vendor/` path built from another app's
+#                              getAppPath() or naming another fleet app's
+#                              directory.
+#
+# F1 to F3 do not apply inside filinq itself. F4 applies everywhere.
+# ---------------------------------------------------------------------------
+FILINQ_APP_IDS = {"filinq", "docudesk"}
+FILINQ_CONTRACT_SEGMENTS = {"Event", "Contract"}
+
+_FILINQ_CLASS_RE = re.compile(
+    r"OCA\\{1,2}(Filinq|DocuDesk|Docudesk)\\{1,2}([A-Za-z_][A-Za-z0-9_]*)"
+)
+_FILINQ_ROUTE_RE = re.compile(
+    r"/apps/(filinq|docudesk)(?:/|['\"])"
+    r"|linkToRoute(?:Absolute)?\s*\(\s*['\"](filinq|docudesk)\."
+)
+_HTTP_CLIENT_RE = re.compile(
+    r"newClient\s*\(|clientService\b|IClientService|GuzzleHttp"
+    r"|curl_(?:init|exec|setopt)\s*\(|file_get_contents\s*\(\s*\$?[A-Za-z_'\"]"
+)
+_PDF_HEADER_RE = re.compile(r"%%?PDF-\d")
+_PDF_COMPARE_RE = re.compile(
+    r"str_starts_with|strncmp|strpos|stripos|substr\s*\(|preg_match"
+    r"|startsWith|indexOf|[!=]=="
+)
+_VENDOR_PATH_RE = re.compile(r"vendor/")
+_GET_APP_PATH_RE = re.compile(r"getAppPath\s*\(\s*(?:(['\"])([A-Za-z0-9_]+)\1)?")
+_APP_DIR_VENDOR_RE = re.compile(r"[/'\"]([a-z][a-z0-9_]*)/vendor/")
+
+
+def _warn_line(path: str, idx: int, rule: str, detail: str) -> None:
+    print(f"{path}:{idx} rule={rule} severity=warn detail={detail}")
+
+
+def scan_filinq_channel(
+    path: str, lines: list[str], self_app: str, reported: set[int]
+) -> int:
+    """Rule F over *lines* (comments already masked). Returns the WARN count.
+
+    *reported* holds the line numbers Rule D already reported as a hard
+    finding, so one call site is never counted twice.
+    """
+    is_php = path.lower().endswith(".php")
+    in_filinq = self_app in FILINQ_APP_IDS
+    warnings = 0
+
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.lstrip()
+        if stripped.startswith(("//", "*", "/*", "#")):
+            continue
+
+        if is_php and not in_filinq:
+            for m in _FILINQ_CLASS_RE.finditer(line):
+                if m.group(2) in FILINQ_CONTRACT_SEGMENTS:
+                    continue
+                _warn_line(
+                    path, idx, "filinq-internal-class",
+                    f"OCA\\{m.group(1)}\\{m.group(2)}-is-outside-filinq's-contract;"
+                    "-dispatch-its-typed-event-(ADR-134-D10)",
+                )
+                warnings += 1
+                break
+
+        if is_php and not in_filinq:
+            route = _FILINQ_ROUTE_RE.search(line)
+            if route:
+                lo = max(0, idx - 1 - 6)
+                hi = min(len(lines), idx - 1 + 7)
+                window = "\n".join(lines[lo:hi])
+                near_d = any(lo < n <= hi for n in reported)
+                if _HTTP_CLIENT_RE.search(window) and not near_d:
+                    target = route.group(1) or route.group(2)
+                    _warn_line(
+                        path, idx, "filinq-loopback-http",
+                        f"HTTP-call-to-{target}'s-routes;"
+                        "-use-filinq's-contract-(ADR-134-D10)",
+                    )
+                    warnings += 1
+
+        if not in_filinq and _PDF_HEADER_RE.search(line) and not _PDF_COMPARE_RE.search(line):
+            _warn_line(
+                path, idx, "pdf-byte-assembly",
+                "PDF-bytes-written-by-hand;-generate-through-filinq-(ADR-134-D10)",
+            )
+            warnings += 1
+
+        if is_php and _VENDOR_PATH_RE.search(line):
+            foreign = ""
+            gap = _GET_APP_PATH_RE.search(line)
+            if gap:
+                named = gap.group(2) or ""
+                if named != self_app:
+                    foreign = named or "a-dynamic-app"
+            else:
+                for m in _APP_DIR_VENDOR_RE.finditer(line):
+                    if m.group(1) in FLEET_APP_IDS and m.group(1) != self_app:
+                        foreign = m.group(1)
+                        break
+            if foreign:
+                _warn_line(
+                    path, idx, "foreign-vendor-autoload",
+                    f"loads-{foreign}'s-vendor/-directory;"
+                    "-depend-on-its-contract-instead-(ADR-134-D10)",
+                )
+                warnings += 1
+
+    return warnings
+
+
+def self_app_id(root: str = ".") -> str:
+    """`<id>` from *root*/appinfo/info.xml, or '' when there is none."""
+    try:
+        with open(os.path.join(root, "appinfo", "info.xml"), "r", encoding="utf-8") as fh:
+            m = re.search(r"<id>\s*([^<\s]+)\s*</id>", fh.read())
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
 
 
 # Identify a variable that is (very likely) an OpenRegister ObjectService /
@@ -460,8 +626,9 @@ def check_against_or_contract(path: str, contract: dict) -> None:
 
 def main(argv: list[str]) -> int:
     contract = _load_or_contract()
+    self_app = self_app_id()
     for path in argv[1:]:
-        scan_file(path)
+        scan_file(path, self_app)
         # Forward half runs only when the OR contract artifact exists; it is
         # stderr-only (pass-with-warning), so the denylist stays the active
         # rule and CI is never broken fleet-wide before the contract ships.
