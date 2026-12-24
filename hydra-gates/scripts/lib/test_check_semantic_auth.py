@@ -922,5 +922,200 @@ class ACommentDoesNotManufactureAFinding(unittest.TestCase):
         self.assertIn("head = src[head_start:body_start]", src)
 
 
+ROUTES = """<?php
+return [
+    'routes' => [
+        ['name' => 'thing#create', 'url' => '/things', 'verb' => 'POST'],
+        ['name' => 'thing#index', 'url' => '/things', 'verb' => 'GET'],
+        ['name' => 'thing#update_title', 'url' => '/things/{id}', 'verb' => 'PUT'],
+        // ['name' => 'thing#ghost', 'url' => '/ghost', 'verb' => 'DELETE'],
+    ],
+    'resources' => [
+        'note' => ['url' => '/notes'],
+    ],
+];
+"""
+
+
+def _scan_writes(php: str, routes: str = ROUTES, name: str = "ThingController.php") -> list[str]:
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "appinfo").mkdir()
+        (Path(d) / "appinfo" / "routes.php").write_text(routes, encoding="utf-8")
+        p = Path(d) / name
+        p.write_text(php, encoding="utf-8")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            csa.main(["x", "--routes-root", d, str(p)])
+    return [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+
+
+MISSING = "no-admin-required-write-without-action-gate"
+
+
+class MissingActionGate(unittest.TestCase):
+    """ADR-132 Decision 12: a #[NoAdminRequired] write carries a recognised guard."""
+
+    def test_unguarded_post_is_reported(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function create(string $title): JSONResponse
+    {
+        return new JSONResponse($this->service->create($title));
+    }
+"""
+        self.assertEqual(_rules(_scan_writes(php)), [MISSING])
+
+    def test_a_get_is_not_a_write(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function index(): JSONResponse
+    {
+        return new JSONResponse($this->service->all());
+    }
+"""
+        self.assertEqual(_scan_writes(php), [])
+
+    def test_snake_case_action_resolves_to_the_camel_case_method(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function updateTitle(int $id): JSONResponse
+    {
+        return new JSONResponse($this->service->rename($id));
+    }
+"""
+        self.assertEqual(_rules(_scan_writes(php)), [MISSING])
+
+    def test_each_recognised_guard_clears_it(self):
+        for guard in (
+            "$this->actionAuth->requireAction($user, 'thing.create');",
+            "$this->thingService->authorizeThing($id, $user);",
+            "$org = $this->organisationService->getActiveOrganisation();",
+            "$scope = $this->groupManager->isAdmin($uid) ? null : $uid;",
+        ):
+            with self.subTest(guard=guard):
+                php = CLASS % (
+                    """
+    #[NoAdminRequired]
+    public function create(int $id): JSONResponse
+    {
+        %s
+        return new JSONResponse($this->service->create($id));
+    }
+""" % guard
+                )
+                self.assertEqual(_scan_writes(php), [])
+
+    def test_a_guard_in_a_helper_one_frame_down_counts(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function create(int $id): JSONResponse
+    {
+        $this->guard($id);
+        return new JSONResponse([]);
+    }
+
+    private function guard(int $id): void
+    {
+        $this->actionAuth->requireAction($this->user(), 'thing.create');
+    }
+"""
+        self.assertEqual(_scan_writes(php), [])
+
+    def test_a_guard_in_a_comment_does_not_count(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function create(int $id): JSONResponse
+    {
+        // TODO $this->actionAuth->requireAction($user, 'thing.create');
+        return new JSONResponse([]);
+    }
+"""
+        self.assertEqual(_rules(_scan_writes(php)), [MISSING])
+
+    def test_resources_routes_are_writes(self):
+        php = CLASS.replace("ThingController", "NoteController") % """
+    #[NoAdminRequired]
+    public function destroy(int $id): JSONResponse
+    {
+        return new JSONResponse($this->service->delete($id));
+    }
+"""
+        self.assertEqual(_rules(_scan_writes(php, name="NoteController.php")), [MISSING])
+
+    def test_a_commented_out_route_is_not_a_route(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function ghost(): JSONResponse
+    {
+        return new JSONResponse([]);
+    }
+"""
+        self.assertEqual(_scan_writes(php), [])
+
+    def test_attribute_route_verb_counts(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    #[ApiRoute(verb: 'DELETE', url: '/api/things/{id}')]
+    public function purgeOne(int $id): JSONResponse
+    {
+        return new JSONResponse([]);
+    }
+"""
+        self.assertEqual(_rules(_scan_writes(php)), [MISSING])
+
+    def test_public_page_and_admin_postures_are_not_this_rule(self):
+        for head in ("#[PublicPage]", "#[AuthorizedAdminSetting(settings: AdminSettings::class)]", ""):
+            with self.subTest(head=head):
+                php = CLASS % (
+                    """
+    %s
+    public function create(): JSONResponse
+    {
+        return new JSONResponse([]);
+    }
+""" % head
+                )
+                self.assertEqual(
+                    [f for f in _scan_writes(php) if MISSING in f], []
+                )
+
+    def test_redundant_require_action_under_admin_setting_is_a_note(self):
+        php = CLASS % """
+    #[AuthorizedAdminSetting(settings: AdminSettings::class)]
+    public function create(): JSONResponse
+    {
+        $this->actionAuth->requireAction($user, 'thing.create');
+        return new JSONResponse([]);
+    }
+"""
+        out = _scan_writes(php)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0].startswith("NOTE "))
+        self.assertIn("redundant-require-action-under-admin-setting", out[0])
+
+    def test_without_routes_root_the_rule_does_not_run(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function create(): JSONResponse
+    {
+        return new JSONResponse([]);
+    }
+"""
+        self.assertEqual(_scan(php), [])
+
+    def test_admin_body_advice_names_the_settings_class_not_the_app_id(self):
+        php = CLASS % """
+    #[NoAdminRequired]
+    public function purge(): JSONResponse
+    {
+        $this->requireAdmin();
+        return new JSONResponse([]);
+    }
+"""
+        out = _scan(php)
+        self.assertIn("<AdminSettingsClass>::class", out[0])
+        self.assertNotIn("AuthorizedAdminSetting(Application::APP_ID)", out[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
