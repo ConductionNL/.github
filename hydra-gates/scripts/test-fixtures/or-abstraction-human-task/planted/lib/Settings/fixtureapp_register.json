@@ -1,0 +1,10 @@
+{
+  "openapi": "3.0.0",
+  "info": {"title": "Fixture register", "version": "1.0.0"},
+  "components": {
+    "schemas": {
+      "meeting": {"slug": "meeting", "properties": {"title": {"type": "string"}, "status": {"type": "string"}}},
+      "followUpTask": {"slug": "follow-up-task", "properties": {"assignee": {"type": "string"}, "status": {"type": "string"}, "dueDate": {"type": "string", "format": "date"}}}
+    }
+  }
+}
