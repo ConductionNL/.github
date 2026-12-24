@@ -10828,6 +10828,8 @@ jobs:
       # run is the one context where inherited debt is the thing being asked
       # about. Expect a dispatch to be redder than a PR — that is the honest
       # answer, and it is the answer someone pressing "Run workflow" wants.
+      # The one exception: a dispatch with `scope: diff` asks for the diff
+      # alone, so it takes origin/main as its base and `--scope-to-diff`.
       #
       # `--full` is safe to pass at ANY pin. Verified against every published
       # tag of the gate package (v1.0.0 through v1.6.0): all of them parse
@@ -10856,6 +10858,8 @@ jobs:
           # one, so `case "${{ ... }}" in` would be a script-injection site.
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           BASE_REF: ${{ github.base_ref }}
+          # The run's resolved scope (`diff` or `full`) from the `changes` job.
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
           set -u
           EVENT="${{ github.event_name }}"
@@ -10957,6 +10961,15 @@ jobs:
             BASE=""
             SCOPE="diff"
             WHY="this is a push, so the previous tip (github.event.before) is a real base and ADR-020 diff-scoping applies."
+          elif [ "${RUN_SCOPE:-}" = "diff" ]; then
+            # A manual run (or any other event) with `scope: diff`. The
+            # `changes` job already resolved a non-empty diff against the merge
+            # base with origin/main, or it would have fallen back to `full`. So
+            # main is a real base here, and the gates take the same diff the
+            # light jobs examine, as on a pull request run.
+            BASE="origin/main"
+            SCOPE="diff"
+            WHY="this is a '${EVENT}' run with scope diff, so origin/main is the base, as for the light jobs of this run."
           else
             # workflow_dispatch, schedule, and anything else with no diff to
             # take. Full-repo, stated out loud, never silently empty.
