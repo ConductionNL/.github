@@ -157,8 +157,27 @@ class DsoDeadlineJobTest {
 	public function testDeadlineWarning(): void {}
 }
 PHP
-_assert "a REAL #T02 anchor, resolved through the date-prefixed archive → PASS" \
-    "PASS" "$(_run46 "${_app}")"
+# Since ADR-140 Decision 6 the tag RESOLVES (no FAIL) but is a WARNING: it
+# points into an archived change, and /opsx-archive rewrites such tags to the
+# living requirement. Resolving through the archive is still what this arm pins.
+_assert "a REAL #T02 anchor, resolved through the date-prefixed archive → WARNING, not FAIL" \
+    "WARNING — 1 @spec tag(s) point into an archived change" "$(_run46 "${_app}")"
+
+# ARM 2b — the same tag while the change is ACTIVE is allowed: PASS.
+mkdir -p "${_app}/openspec/changes/dso-omgevingsloket"
+cp "${_app}/openspec/changes/archive/2026-06-13-dso-omgevingsloket/tasks.md" \
+   "${_app}/openspec/changes/dso-omgevingsloket/tasks.md"
+_assert "the same tag against an ACTIVE change → PASS" "PASS" "$(_run46 "${_app}")"
+rm -rf "${_app}/openspec/changes/dso-omgevingsloket"
+
+# ARM 2c — the per-repo promotion turns the archived-change warning into a FAIL.
+_arm2c=$(HYDRA_GATE_SPEC_ANCHOR_ARCHIVED_BLOCKING=1 _run46 "${_app}")
+_assert "HYDRA_GATE_SPEC_ANCHOR_ARCHIVED_BLOCKING=1 → FAIL" "FAIL" "${_arm2c}"
+if grep -q 'points into archived change 2026-06-13-dso-omgevingsloket' "$(cat "${_LAST_LOG_PTR}")" 2>/dev/null; then
+    _ok "the archived-change finding NAMES the archived change"
+else
+    _bad "the archived-change finding does not name the archived change"
+fi
 
 # ---------------------------------------------------------------------------
 # ARM 3 — a target FILE that never existed is reported from tests/ too, not
@@ -232,7 +251,8 @@ cat > "${_app}/appinfo/routes.php" <<'PHP'
  */
 return ['routes' => [['name' => 'thing#index', 'url' => '/api/thing', 'verb' => 'GET']]];
 PHP
-_assert "a REAL anchor in appinfo/routes.php → PASS" "PASS" "$(_run46 "${_app}")"
+# The tag resolves (no FAIL); it points into an archived change, so WARNING.
+_assert "a REAL anchor in appinfo/routes.php → resolved, WARNING not FAIL" "WARNING — 1 @spec tag(s) point into an archived change" "$(_run46 "${_app}")"
 
 # ---------------------------------------------------------------------------
 # ARM 7 — `scripts/` too. The weaker half of #727: 7 anchors in one app and
