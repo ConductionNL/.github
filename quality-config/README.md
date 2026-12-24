@@ -106,7 +106,11 @@ here as the canonical copy and an app carries a byte-identical copy under
 
 **`assert-lockfile-matches-install.js`** fails a local build when the installed
 `node_modules` tree disagrees with `package-lock.json` on a runtime dependency
-(hydra ADR-090, dependency integrity gates). An app picks it up like this:
+(hydra ADR-090, dependency integrity gates). It also fails when `package.json`
+or `package-lock.json` resolves a dependency to a local path (`file:`, `link:` or
+a relative path, which `npm i ../nextcloud-vue` writes into both). The one route
+to a local nextcloud-vue build is the opt-in `USE_LOCAL_LIB=true` switch (hydra
+ADR-139). An app picks it up like this:
 
 1. Copy the file: `cp vendor/conduction/hydra-gates/quality-config/assert-lockfile-matches-install.js scripts/`
    (or take it from this directory on `main`). Do not edit the copy; a fix goes
