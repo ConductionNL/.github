@@ -43,13 +43,31 @@ def weekly_cron(app):
     return f'{h % 60} {1 + (h // 60) % 5} * * {(h // 300) % 7}'
 
 
-def render(config, pin):
+def calls_openregister(app_dir):
+    """Whether the app's lib/ names an OCA\\OpenRegister\\ symbol."""
+    lib = os.path.join(app_dir, 'lib')
+    for root, _dirs, names in os.walk(lib):
+        for name in names:
+            if not name.endswith('.php'):
+                continue
+            with open(os.path.join(root, name), encoding='utf-8', errors='replace') as fh:
+                if 'OCA\\OpenRegister\\' in fh.read():
+                    return True
+    return False
+
+
+def render(config, pin, app_dir=None):
     if not re.fullmatch(r'[0-9a-f]{40}', pin):
         raise ValueError('--pin must be a full 40-character commit sha')
     quality = dict(config.get('quality') or {})
     app = quality.get('app-name')
     if not app:
         raise ValueError('quality.app-name is required')
+    # An app that calls OpenRegister is analysed against its newest release
+    # (quality.yml's openregister-compat job), unless its config says otherwise.
+    if (app_dir and app != 'openregister' and 'enable-openregister-compat' not in quality
+            and calls_openregister(app_dir)):
+        quality['enable-openregister-compat'] = True
     checks = {'app-name': app}
     extra = dict(config.get('checks') or {})
     unknown = set(extra) - CHECKS_KEYS
@@ -95,7 +113,9 @@ def main(argv=None):
     a = p.parse_args(argv)
     with open(a.config, encoding='utf-8') as fh:
         config = yaml.safe_load(fh) or {}
-    files = render(config, a.pin)
+    # --existing is <app>/.github/workflows, so the app's checkout is two up.
+    app_dir = os.path.dirname(os.path.dirname(os.path.abspath(a.existing))) if a.existing else None
+    files = render(config, a.pin, app_dir)
     os.makedirs(a.out, exist_ok=True)
     for name, text in files.items():
         with open(os.path.join(a.out, name), 'w', encoding='utf-8') as fh:

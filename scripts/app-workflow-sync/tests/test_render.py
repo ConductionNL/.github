@@ -94,3 +94,35 @@ class RenderTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OpenRegisterCompatTest(unittest.TestCase):
+    def app(self, php):
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, 'lib', 'Service'))
+        with open(os.path.join(root, 'lib', 'Service', 'X.php'), 'w', encoding='utf-8') as fh:
+            fh.write(php)
+        return root
+
+    def quality(self, config, app_dir):
+        return yaml.safe_load(render.render(config, PIN, app_dir)['ci.yml'])['jobs']['quality']['with']
+
+    def test_an_app_that_calls_openregister_gets_the_compat_job(self):
+        app_dir = self.app('<?php\nuse OCA\\OpenRegister\\Service\\ObjectService;\n')
+        self.assertIs(self.quality(load('dossiq.workflow-sync.yml'), app_dir).get('enable-openregister-compat'), True)
+
+    def test_an_app_that_does_not_call_it_does_not(self):
+        app_dir = self.app('<?php\nuse OCP\\IUser;\n')
+        self.assertNotIn('enable-openregister-compat', self.quality(load('dossiq.workflow-sync.yml'), app_dir))
+
+    def test_openregister_itself_and_an_explicit_choice_are_left_alone(self):
+        app_dir = self.app('<?php\nuse OCA\\OpenRegister\\Db\\Schema;\n')
+        config = load('dossiq.workflow-sync.yml')
+        config['quality']['enable-openregister-compat'] = False
+        self.assertIs(self.quality(config, app_dir)['enable-openregister-compat'], False)
+        own = load('dossiq.workflow-sync.yml')
+        own['quality']['app-name'] = 'openregister'
+        self.assertNotIn('enable-openregister-compat', self.quality(own, app_dir))
+
+    def test_without_an_app_dir_nothing_is_added(self):
+        self.assertNotIn('enable-openregister-compat', self.quality(load('dossiq.workflow-sync.yml'), None))
