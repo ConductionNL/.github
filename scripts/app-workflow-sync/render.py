@@ -43,19 +43,37 @@ def weekly_cron(app):
     return f'{h % 60} {1 + (h // 60) % 5} * * {(h // 300) % 7}'
 
 
+def calls_openregister(app_dir):
+    """Whether the app's lib/ names an OCA\\OpenRegister\\ symbol."""
+    lib = os.path.join(app_dir, 'lib')
+    for root, _dirs, names in os.walk(lib):
+        for name in names:
+            if not name.endswith('.php'):
+                continue
+            with open(os.path.join(root, name), encoding='utf-8', errors='replace') as fh:
+                if 'OCA\\OpenRegister\\' in fh.read():
+                    return True
+    return False
+
+
 def nightly_cron(app):
     """A stable nightly slot per app, in the evening so it never shares a run with the weekly slot."""
     h = int(hashlib.sha1(app.encode()).hexdigest(), 16)
     return f'{h % 60} {20 + (h // 60) % 4} * * *'
 
 
-def render(config, pin):
+def render(config, pin, app_dir=None):
     if not re.fullmatch(r'[0-9a-f]{40}', pin):
         raise ValueError('--pin must be a full 40-character commit sha')
     quality = dict(config.get('quality') or {})
     app = quality.get('app-name')
     if not app:
         raise ValueError('quality.app-name is required')
+    # An app that calls OpenRegister is analysed against its newest release
+    # (quality.yml's openregister-compat job), unless its config says otherwise.
+    if (app_dir and app != 'openregister' and 'enable-openregister-compat' not in quality
+            and calls_openregister(app_dir)):
+        quality['enable-openregister-compat'] = True
     if 'scope' in quality:
         raise ValueError('quality.scope is set by the template (auto, or the dispatch choice); remove it from the config')
     checks = {'app-name': app}
@@ -104,7 +122,9 @@ def main(argv=None):
     a = p.parse_args(argv)
     with open(a.config, encoding='utf-8') as fh:
         config = yaml.safe_load(fh) or {}
-    files = render(config, a.pin)
+    # --existing is <app>/.github/workflows, so the app's checkout is two up.
+    app_dir = os.path.dirname(os.path.dirname(os.path.abspath(a.existing))) if a.existing else None
+    files = render(config, a.pin, app_dir)
     os.makedirs(a.out, exist_ok=True)
     for name, text in files.items():
         with open(os.path.join(a.out, name), 'w', encoding='utf-8') as fh:
