@@ -87,6 +87,12 @@ class RenderTest(unittest.TestCase):
                 open(os.path.join(d, n), 'w').close()
             self.assertEqual(render.deletions(d, ['packages.yml']), ['code-quality.yml', 'l10n.yml'])
 
+    def test_nightly_cron_is_stable_daily_and_apart_from_the_weekly_slot(self):
+        nightly = render.nightly_cron('dossiq').split()
+        self.assertEqual(render.nightly_cron('dossiq'), render.nightly_cron('dossiq'))
+        self.assertEqual(nightly[2:], ['*', '*', '*'])
+        self.assertNotEqual(nightly[1], render.weekly_cron('dossiq').split()[1])
+
     def test_cron_is_stable_and_weekly(self):
         self.assertEqual(render.weekly_cron('dossiq'), render.weekly_cron('dossiq'))
         self.assertEqual(len(render.weekly_cron('dossiq').split()), 5)

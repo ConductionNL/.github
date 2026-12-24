@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: EUPL-1.2
-"""Self-test for the `changes` job's stacks step in quality.yml (ADR-145).
+"""Self-test for the `changes` job's stacks step in quality.yml (ADR-145, scope input).
 
 Extracts the shipped `run:` script of step id `stacks` and executes it against
 throwaway git repositories, one changed file per case. A pull request into
@@ -19,11 +19,11 @@ wf = args[0] if args else ".github/workflows/quality.yml"
 steps = yaml.safe_load(open(wf))["jobs"]["changes"]["steps"]
 script = next(s["run"] for s in steps if s.get("id") == "stacks")
 if control:
-    sab = '[ "$BASE_REF" = "main" ] || both'
+    sab = '[ "${BASE_REF:-}" = "main" ] || both'
     assert sab in script, "positive control could not find the base check"
     script = script.replace(sab, ': || both')
 
-def run(path, base_ref="main", event="pull_request"):
+def run(path, base_ref="main", event="pull_request", ref="", scope="auto"):
     d = tempfile.mkdtemp()
     try:
         g = lambda *a: subprocess.run(["git", *a], cwd=d, check=True, capture_output=True, text=True).stdout.strip()
@@ -33,7 +33,7 @@ def run(path, base_ref="main", event="pull_request"):
         g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
         head = g("rev-parse", "HEAD")
         out = os.path.join(tempfile.mkdtemp(), "out")
-        env = dict(os.environ, EVENT=event, BASE_REF=base_ref, BASE_SHA=base, HEAD_SHA=head,
+        env = dict(os.environ, EVENT=event, BASE_REF=base_ref, BASE_SHA=base, HEAD_SHA=head, BEFORE=base, REF=ref, SCOPE_INPUT=scope,
                    GITHUB_OUTPUT=out, GITHUB_STEP_SUMMARY=os.devnull)
         subprocess.run(["bash", "-c", script], cwd=d, env=env, capture_output=True, text=True)
         kv = dict(l.split("=", 1) for l in open(out).read().splitlines() if "=" in l)
@@ -55,8 +55,17 @@ CASES = [
     ("docs/intro.md", "", "push", ("true", "true")),
 ]
 fails = 0
-for path, base, event, want in CASES:
-    got = run(path, base, event)
+CASES = [(p, b, e, "", "auto", w) for p, b, e, w in CASES] + [
+    # Pushes to main check the diff alone; pushes elsewhere and scope=full run both.
+    ("docs/intro.md", "", "push", "refs/heads/main", "auto", ("false", "false")),
+    ("lib/Service/A.php", "", "push", "refs/heads/main", "auto", ("true", "false")),
+    ("docs/intro.md", "", "push", "refs/heads/stable32", "auto", ("true", "true")),
+    ("docs/intro.md", "main", "pull_request", "", "full", ("true", "true")),
+    ("docs/intro.md", "beta", "pull_request", "", "diff", ("false", "false")),
+    ("docs/intro.md", "main", "pull_request", "", "bogus", ("true", "true")),
+]
+for path, base, event, ref, scope, want in CASES:
+    got = run(path, base, event, ref, scope)
     ok = got == want
     fails += not ok
     print(f"  {'PASS' if ok else 'FAIL'}  {event} {base or '-':9} {path:28} php/frontend={got} (want {want})")

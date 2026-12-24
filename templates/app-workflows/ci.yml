@@ -11,9 +11,21 @@ on:
     # ready_for_review: leaving draft starts the full run (ADR-144). A draft
     # itself runs no CI.
     types: [opened, synchronize, reopened, ready_for_review]
+  # A published release, the nightly run and a manual run check everything;
+  # pull requests into main and pushes to main check only what changed
+  # (quality.yml `scope: auto`).
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "full runs every job; diff checks only what changed against main."
+        type: choice
+        options: [full, diff]
+        default: full
   schedule:
     - cron: '@@CRON@@'
+    - cron: '@@NIGHTLY_CRON@@'
 
 concurrency:
   group: ci-${{ github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}
@@ -36,6 +48,7 @@ jobs:
     uses: ConductionNL/.github/.github/workflows/quality.yml@@@PIN@@
     with:
 @@QUALITY_WITH@@
+      scope: ${{ inputs.scope || 'auto' }}
 
   # Job id `branch-protection` is load-bearing: the rulesets require
   # `branch-protection / check-branch`.

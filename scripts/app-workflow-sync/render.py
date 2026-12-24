@@ -56,6 +56,12 @@ def calls_openregister(app_dir):
     return False
 
 
+def nightly_cron(app):
+    """A stable nightly slot per app, in the evening so it never shares a run with the weekly slot."""
+    h = int(hashlib.sha1(app.encode()).hexdigest(), 16)
+    return f'{h % 60} {20 + (h // 60) % 4} * * *'
+
+
 def render(config, pin, app_dir=None):
     if not re.fullmatch(r'[0-9a-f]{40}', pin):
         raise ValueError('--pin must be a full 40-character commit sha')
@@ -68,6 +74,8 @@ def render(config, pin, app_dir=None):
     if (app_dir and app != 'openregister' and 'enable-openregister-compat' not in quality
             and calls_openregister(app_dir)):
         quality['enable-openregister-compat'] = True
+    if 'scope' in quality:
+        raise ValueError('quality.scope is set by the template (auto, or the dispatch choice); remove it from the config')
     checks = {'app-name': app}
     extra = dict(config.get('checks') or {})
     unknown = set(extra) - CHECKS_KEYS
@@ -82,6 +90,7 @@ def render(config, pin, app_dir=None):
         '@@CHECKS_WITH@@': with_block(checks, 6),
         '@@RELEASE_WITH@@': with_block(release, 6),
         '@@CRON@@': weekly_cron(app),
+        '@@NIGHTLY_CRON@@': nightly_cron(app),
         '@@PIN@@': pin,
     }
     out = {}

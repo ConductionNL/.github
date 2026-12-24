@@ -84,7 +84,9 @@ jobs:
       inputs.backlog-existing == false &&
       github.event_name == 'issues' &&
       github.event.action == 'opened' &&
-      !contains(github.event.issue.labels.*.name, 'openspec')
+      !contains(github.event.issue.labels.*.name, 'openspec') &&
+      !contains(github.event.issue.labels.*.name, 'story') &&
+      !contains(github.event.issue.labels.*.name, 'epic')
 
     steps:
       - name: Triage new issue
@@ -260,10 +262,14 @@ jobs:
     permissions:
       issues: write
       contents: read
+    # Only `triage:*` labels mean anything to the script below. Filtering here,
+    # not in the script, keeps every other label change (status:claimed on a
+    # story, a points label) from taking a runner.
     if: >-
       inputs.backlog-existing == false &&
       github.event_name == 'issues' &&
-      github.event.action == 'labeled'
+      github.event.action == 'labeled' &&
+      startsWith(github.event.label.name, 'triage:')
 
     steps:
       - name: Handle triage label
