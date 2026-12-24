@@ -191,6 +191,23 @@ on:
         required: false
         type: string
         default: "[]"
+      enable-openregister-compat:
+        # Opt-in, for apps whose lib/ calls OCA\OpenRegister. Their own phpstan
+        # run excludes OpenRegister, so a renamed parameter or a removed method
+        # in an OpenRegister release only showed at runtime (22-23 Dec 2026:
+        # opencatalogi could not be enabled against OR 2.2.0-beta.5 and beta.6).
+        description: "Analyse lib/ against the newest OpenRegister release and fail on calls it no longer accepts"
+        required: false
+        type: boolean
+        default: false
+      openregister-compat-ref:
+        # Empty means the newest release that is not a nightly dev build, so a
+        # break shows before it ships. A stable branch pins its line (`v2.1.`),
+        # because it runs against that line in production, not against main's.
+        description: "OpenRegister release tag, or a tag prefix such as v2.1., to analyse against (empty: newest non-dev release)"
+        required: false
+        type: string
+        default: ""
       enable-check-code:
         # DEFAULT FLIPPED true -> false, because the command this job runs DOES
         # NOT EXIST any more and the job therefore cannot pass in any repo here.
@@ -1775,6 +1792,75 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: result-app-check-code
+          path: quality-results/
+
+  # ── OpenRegister compatibility ─────────────────────────────────────────
+  #
+  # Static analysis of the app's lib/ against an OpenRegister release
+  # (scripts/openregister-compat/check.sh in this repository): unknown named
+  # parameters, unknown methods and wrong argument counts on OCA\OpenRegister
+  # symbols. Proved on opencatalogi: v2.1.66-rc.1 against OR beta.6 gives 61
+  # findings, the ones that stopped the app from being enabled.
+  openregister-compat:
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-openregister-compat && needs.changes.outputs.php != 'false' }}
+    runs-on: ubuntu-latest
+    name: "OpenRegister compatibility"
+    timeout-minutes: 20
+    # It runs code from another repository's release (OpenRegister) through
+    # phpstan, so its token can only read.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout the compat check
+        uses: actions/checkout@v4
+        with:
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: shared
+          sparse-checkout: scripts/openregister-compat
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ inputs.php-version }}
+          coverage: none
+
+      # The Nextcloud public API, scanned so OpenRegister classes that extend
+      # OCP classes resolve. Taken from the app's declared min-version.
+      - name: Fetch the Nextcloud public API
+        id: ocp
+        run: |
+          set -euo pipefail
+          NCVERSION=$(grep -oP '<nextcloud[^>]*min-version="\K[0-9]+' app/appinfo/info.xml | head -1)
+          [ -n "${NCVERSION}" ] || { echo "::error::appinfo/info.xml declares no <nextcloud min-version>."; exit 1; }
+          git clone -q --depth 1 --branch "stable${NCVERSION}" https://github.com/nextcloud-deps/ocp.git ocp \
+            || git clone -q --depth 1 https://github.com/nextcloud-deps/ocp.git ocp
+          echo "dir=${GITHUB_WORKSPACE}/ocp" >> "$GITHUB_OUTPUT"
+
+      - name: Analyse against OpenRegister
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OCP_DIR: ${{ steps.ocp.outputs.dir }}
+        run: bash shared/scripts/openregister-compat/check.sh app "${{ inputs.openregister-compat-ref }}"
+
+      - name: Record result
+        if: always()
+        run: |
+          mkdir -p quality-results
+          echo "${{ job.status }}" > quality-results/openregister-compat.txt
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-openregister-compat
           path: quality-results/
 
   # ── REUSE / SPDX compliance ────────────────────────────────────────────
@@ -11136,7 +11222,7 @@ jobs:
     # its guard live in `phpunit-shards`, and a sharded run must not report
     # before that verdict exists. Unsharded both are skipped, which gates
     # nothing and waits for nothing.
-    needs: [route, php-quality, vue-quality, lockfile-sync, frontend-build, frontend-checks, frontend-tests, security, license, nextcloud-matrix, phpunit-plan, phpunit-canary, phpunit, phpunit-shards, newman, playwright, journeydoc-capture, baseline-protection, sbom, features-check, features-extract, hydra-gates, hydra-gates-axe, app-check-code, info-xml, reuse, changes]
+    needs: [route, php-quality, vue-quality, lockfile-sync, frontend-build, frontend-checks, frontend-tests, security, license, nextcloud-matrix, phpunit-plan, phpunit-canary, phpunit, phpunit-shards, newman, playwright, journeydoc-capture, baseline-protection, sbom, features-check, features-extract, hydra-gates, hydra-gates-axe, app-check-code, openregister-compat, info-xml, reuse, changes]
     if: ${{ always() && needs.route.outputs.run != 'false' }}
     # Observed across 266 executions: median 0.6 min — but 2% of runs sit at
     # ~30 min because the `Install PDF tools` apt-get step stalls on the Ubuntu
@@ -11717,6 +11803,7 @@ jobs:
             #   info.xml        records `job.status` and has no non-blocking
             #                   flag, so its cell and its gate agree.
             echo "| app:check-code | $(icon "$(read_result "results/result-app-check-code/app-check-code.txt")") | | | | |"
+            echo "| OpenRegister compatibility | $(icon "$(read_result "results/result-openregister-compat/openregister-compat.txt")") | | | | |"
             echo "| info.xml | $(icon "$(read_result "results/result-info-xml/info-xml.txt")") | | | | |"
             echo "| REUSE | $(icon "$(read_result "results/result-reuse/reuse.txt")") | | | | |"
 
