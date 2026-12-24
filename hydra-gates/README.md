@@ -229,6 +229,9 @@ can typehint it under PHPUnit without the OpenRegister app installed:
 | `SavePolicy.php` | class | events, validation and insert-only choices of a save |
 | `BulkBatchDefaults.php` | class | the batch defaults of a bulk save |
 | `LockRunStep.php` | class | the flow run step that takes a lock |
+| `AccessScope.php` | enum | which access checks a scoped object call applies (Caller, SkipRbac, SkipTenancy, System) |
+| `ObjectScopingInterface.php` | interface | `withScope(AccessScope)`, the flag-free replacement for `_rbac` / `_multitenancy` |
+| `ScopedObjectServiceInterface.php` | interface | the object calls `withScope()` returns, bound to one scope |
 
 Each file is a byte-for-byte copy of the same file in openregister's
 `lib/Contract/`. No namespace rewrite, no header, no index. Gate 67 fails the
@@ -288,7 +291,7 @@ A consumer that needs these contracts requires them from its own test
 bootstrap, behind a guard:
 
 ```php
-foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'FileTextReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict', 'IdentifierMatchInterface', 'ReplyThreadResolutionInterface', 'ObjectTaskReaderInterface', 'ObjectTaskRecord', 'ToolInvocationRecorderInterface', 'SearchOptions', 'ObjectSelection', 'RegisterSchemaSlugs'] as $contract) {
+foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'FileTextReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict', 'IdentifierMatchInterface', 'ReplyThreadResolutionInterface', 'ObjectTaskReaderInterface', 'ObjectTaskRecord', 'ToolInvocationRecorderInterface', 'SearchOptions', 'ObjectSelection', 'RegisterSchemaSlugs', 'AccessScope', 'ScopedObjectServiceInterface', 'ObjectScopingInterface'] as $contract) {
 	$fqcn = '\\OCA\\OpenRegister\\Contract\\' . $contract;
 	if (interface_exists($fqcn) === false && class_exists($fqcn) === false) {
 		$shipped = __DIR__ . '/../vendor/conduction/hydra-gates/hydra-gates/contracts/' . $contract . '.php';
@@ -346,6 +349,9 @@ the autoloader is precisely the defect this change removed.
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/SavePolicy.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/BulkBatchDefaults.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/LockRunStep.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/AccessScope.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ScopedObjectServiceInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectScopingInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectSaveOptions.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/BulkSaveOptions.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/LockRequest.php" />
