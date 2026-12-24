@@ -464,5 +464,67 @@ class MainStreamContract(unittest.TestCase):
         self.assertIn("declared_files=3", err)
 
 
+class InfoXmlLicence(unittest.TestCase):
+    """ADR-140 Decision 1: `<licence>` in appinfo/info.xml is EUPL-1.2 and
+    agrees with composer.json. Both ways: a drifted file is reported, and the
+    fleet's own shape is not."""
+
+    def _findings(self, body: str, composer: str = EUPL) -> list[str]:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "info.xml"
+            p.write_text(body, encoding="utf-8")
+            return clt.info_xml_findings(str(p), composer)
+
+    def test_fp_the_fleet_shape_is_clean(self):
+        self.assertEqual(self._findings('<?xml version="1.0"?>\n<info>\n <licence>EUPL-1.2</licence>\n</info>\n'), [])
+
+    def test_tp_agpl_is_not_eupl_and_drifts_from_composer(self):
+        out = self._findings("<info><licence>agpl</licence></info>")
+        self.assertEqual(len(out), 2)
+        self.assertIn("rule=infoxml-licence-not-eupl", out[0])
+        self.assertIn("infoxml_licence=agpl", out[0])
+        self.assertIn("rule=infoxml-composer-drift", out[1])
+
+    def test_tp_a_missing_licence_element_is_reported(self):
+        out = self._findings("<info><id>x</id></info>")
+        self.assertEqual(len(out), 1)
+        self.assertIn("rule=infoxml-licence-missing", out[0])
+
+    def test_tp_the_american_spelling_is_not_read_by_nextcloud(self):
+        out = self._findings("<info><license>EUPL-1.2</license></info>")
+        self.assertEqual(len(out), 1)
+        self.assertIn("rule=infoxml-licence-misspelled", out[0])
+
+    def test_fp_a_commented_out_licence_is_not_a_declaration(self):
+        self.assertEqual(self._findings("<info><!-- <licence>agpl</licence> --><licence>EUPL-1.2</licence></info>"), [])
+
+    def test_tp_a_second_licence_element_is_judged_too(self):
+        out = self._findings("<info><licence>EUPL-1.2</licence><licence>MIT</licence></info>")
+        self.assertEqual(len(out), 2)
+        self.assertTrue(all("infoxml_licence=MIT" in f for f in out))
+
+    def test_eupl_against_a_non_eupl_composer_is_drift_only(self):
+        out = self._findings("<info><licence>EUPL-1.2</licence></info>", composer="MIT")
+        self.assertEqual(len(out), 1)
+        self.assertIn("rule=infoxml-composer-drift", out[0])
+
+    def test_no_composer_licence_still_checks_the_adr_value(self):
+        out = self._findings("<info><licence>agpl</licence></info>", composer="")
+        self.assertEqual(len(out), 1)
+        self.assertIn("rule=infoxml-licence-not-eupl", out[0])
+
+    def test_main_info_xml_keeps_the_stream_split(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "info.xml"
+            p.write_text("<info><licence>agpl</licence></info>", encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = clt.main(["check_license_triangle.py", "--info-xml", str(p), EUPL])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(out.getvalue().strip().splitlines()), 2)
+        self.assertIn("infoxml_licences=1", err.getvalue())
+        self.assertNotIn("infoxml_licences=", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

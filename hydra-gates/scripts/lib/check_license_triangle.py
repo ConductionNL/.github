@@ -48,8 +48,17 @@ therefore only counted when nothing but comment syntax and whitespace
 precedes it on its line — which is true of every real header and false of
 every assertion string.
 
+THE FOURTH PLACE: appinfo/info.xml (ADR-140 Decision 1)
+-------------------------------------------------------
+ADR-140 settles what ADR-014 left contradictory: `<licence>` in
+`appinfo/info.xml` is `EUPL-1.2`, the value the fleet ships and the App Store
+schema accepts. `--info-xml` compares every `<licence>` element with that value
+and with composer.json's licence set. Those findings are advisory in the runner
+(WARNING) until the fleet is known to agree.
+
 Usage:
     check_license_triangle.py <composer-license-set> <file>...
+    check_license_triangle.py --info-xml <info.xml> <composer-license-set>
 
 `<composer-license-set>` is pipe-joined (`EUPL-1.2` or `EUPL-1.2|MIT`),
 matching what the runner already computes from composer.json.
@@ -264,7 +273,69 @@ def declared_file_count(files: list[str]) -> int:
     return n
 
 
+INFO_XML_LICENCE = 'EUPL-1.2'
+
+_LICENCE_ELEMENT = re.compile(r'<licen[cs]e>\s*([^<]*?)\s*</licen[cs]e>', re.IGNORECASE)
+_XML_COMMENT = re.compile(r'<!--.*?-->', re.DOTALL)
+
+
+def info_xml_licences(src: str) -> list[str]:
+    """Every `<licence>` value in an info.xml source, in order.
+
+    A regex over the comment-stripped text rather than an XML parser: an
+    info.xml that does not parse still ships, and its licence is still a claim.
+    `<license>` (the American spelling) is read too, because Nextcloud ignores
+    it and an app declaring only that has, in effect, declared nothing the
+    App Store reads; it is reported as such below.
+    """
+    return [m.group(1) for m in _LICENCE_ELEMENT.finditer(_XML_COMMENT.sub('', src))]
+
+
+def info_xml_findings(path: str, composer_license: str) -> list[str]:
+    """Findings for `<licence>` in *path* against ADR-140 and composer.json."""
+    src = read_text(path)
+    if src is None:
+        return [f"{path} rule=infoxml-unreadable (the file could not be read)"]
+    stripped = _XML_COMMENT.sub('', src)
+    values = info_xml_licences(src)
+    spelled = re.findall(r'<(licen[cs]e)>', stripped, re.IGNORECASE)
+    if not values:
+        return [f"{path} rule=infoxml-licence-missing "
+                f"(no <licence> element; ADR-140 requires <licence>{INFO_XML_LICENCE}</licence>)"]
+    findings: list[str] = []
+    if any(tag.lower() == 'license' for tag in spelled):
+        findings.append(f"{path} rule=infoxml-licence-misspelled "
+                        f"(<license> is not an info.xml element; Nextcloud reads <licence>)")
+    allowed = {p.strip() for p in composer_license.split('|') if p.strip()}
+    for v in values:
+        if v != INFO_XML_LICENCE:
+            findings.append(f"{path} infoxml_licence={v or '<empty>'} rule=infoxml-licence-not-eupl "
+                            f"(ADR-140 Decision 1: <licence>{INFO_XML_LICENCE}</licence>)")
+        if allowed and v not in allowed:
+            findings.append(f"{path} infoxml_licence={v or '<empty>'} "
+                            f"composer_license={'|'.join(sorted(allowed))} rule=infoxml-composer-drift")
+    return findings
+
+
+def main_info_xml(argv: list[str]) -> int:
+    """`--info-xml <path> <composer-license-set>`: findings on stdout, and an
+    `infoxml_licences=N` marker on stderr so the runner can tell a finished run
+    from a crashed one."""
+    if len(argv) != 2:
+        print("usage: check_license_triangle.py --info-xml <info.xml> <composer-license-set>",
+              file=sys.stderr)
+        return 2
+    path, composer = argv
+    for line in info_xml_findings(path, composer):
+        print(line)
+    src = read_text(path)
+    print(f"infoxml_licences={len(info_xml_licences(src)) if src is not None else 0}", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == '--info-xml':
+        return main_info_xml(argv[2:])
     if len(argv) < 2:
         print("usage: check_license_triangle.py <composer-license-set> <file>...",
               file=sys.stderr)
