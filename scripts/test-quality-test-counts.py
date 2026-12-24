@@ -40,6 +40,35 @@ FIXTURES (scripts/fixtures/test-counts/), all real tool output:
                                `globalTimeout: 4000` one test interrupted by the
                                timeout and one never started.
 
+  rows/                        The producers behind the row cells, run on what
+                               each tool prints:
+    composer-2.10-audit.txt      `composer audit --format=plain
+                                 --abandoned=report`, composer 2.10.2: six
+                                 advisories, one abandoned package.
+    composer-audit-ignored.txt   The same, from an integriq CI run: one
+                                 advisory the app ignores on purpose.
+    npm-10.8-audit-critical.txt  `npm audit --audit-level=critical --omit=dev`,
+                                 npm 10.8.2: "2 critical severity
+                                 vulnerabilities".
+    npm-11.21-audit-high.txt     The same from an opencatalogi CI run, npm
+                                 11.21.3: high and moderate only.
+    npm-10.8-audit-clean.txt     "found 0 vulnerabilities".
+    npm-10.8-ci-desync.txt       `npm ci --dry-run` on a package.json ahead of
+                                 its lockfile. Only npm's debug-log path line
+                                 was removed.
+    reuse-5.1.1-lint.json        `reuse lint --json` from the pinned
+                                 fsfe/reuse:5.1.1 image, on a tree with one file
+                                 of each kind: complete, no copyright, no
+                                 licence, neither, plus an unused licence text.
+    check-code-nc35-not-defined.log
+                                 occ on Nextcloud 35, where app:check-code no
+                                 longer exists.
+    check-code-stable21-format.log
+                                 NOT captured: app:check-code last reported
+                                 findings in Nextcloud 21, so this is written
+                                 from that release's CheckCode.php format
+                                 strings ("Analysing <file>", " <n> errors").
+
 --positive-control applies a battery of mutations to the extracted programs,
 each one re-introducing a known defect, and requires the case named for it to
 go red. A suite whose clean pass survives a mutation is not reading the
@@ -50,7 +79,7 @@ parser. The case `playwright-agrees-with-gate` runs the gate's own collect()
 on the same report and requires the two to agree.
 
 Usage:  test-quality-test-counts.py [--positive-control] [workflow.yml]
-Needs:  python3 with PyYAML.
+Needs:  python3 with PyYAML; bash and jq for the shell producers.
 Exit:   0 all assertions hold, 1 at least one failed.
 """
 
@@ -88,6 +117,16 @@ STEPS = {
     # output is the phpunit job's `include:` list and the EXTRA_LEGS the
     # phpunit program subtracts, so it decides every leg's `total`.
     "legs": "database-legs",
+    # The producers behind the row cells: they read the tool's own output
+    # and write the JSON file "Compute row details" reads. `job/id` where
+    # the step id is not unique in the workflow.
+    "check_code": "app-check-code/check",
+    "reuse_counts": "reuse-counts",
+}
+# The producers written in shell: (step, the functions it defines, in order).
+SHELL_STEPS = {
+    "security": ("audit", ["count_of", "composer_counts", "npm_counts"]),
+    "lockfile": ("lockfile-sync/check", ["desync_lines"]),
 }
 BLOB = re.compile(r"(data:application/zip;base64,)([A-Za-z0-9+/=]+)")
 
@@ -171,10 +210,38 @@ MUTATIONS = [
      "rows-security-npm-critical", "npm's critical-only count read as every advisory"),
     ("rows", 'if os.environ.get("LOCKFILE_BLOCKING") == "true":', "if True:",
      "rows-lockfile-nonblocking", "a non-blocking lockfile desync shown as ❌"),
-    ("rows", 'if result("results/result-app-check-code/app-check-code.txt") == "success":', "if False:",
+    ("rows", 'if outcome == "success":\n        return "<br>".join(["✅ not blocking (`check-code',
+     'if False:\n        return "<br>".join(["✅ not blocking (`check-code',
      "rows-check-code-nonblocking", "non-blocking check-code findings shown as ❌"),
     ("rows", 'return f"✅ none serious or critical{rest}" if minor else "✅"', 'return "✅"',
      "rows-axe-minor", "minor axe violations dropped from a green cell"),
+    ("rows", 'if not isinstance(audit, dict) or outcome not in ("success", "failure"):', "if not isinstance(audit, dict):",
+     "rows-security-cancelled", "a superseded Security job shown as a failed audit"),
+    ("rows", 'if not isinstance(found, dict) or outcome not in ("success", "failure"):\n        return ""\n'
+             '    if found.get("verdict") == "compliant":',
+     'if not isinstance(found, dict):\n        return ""\n    if found.get("verdict") == "compliant":',
+     "rows-check-code-cancelled", "a cancelled check-code job shown as compliant"),
+    ("rows", 'if not isinstance(found, dict) or outcome not in ("success", "failure"):\n        return ""\n'
+             '    if not found.get("report"):',
+     'if not isinstance(found, dict):\n        return ""\n    if not found.get("report"):',
+     "rows-axe-cancelled", "a cancelled axe job shown with its counts"),
+    ("rows", 'return re.sub(r"([\\\\`*_\\[\\]|])", r"\\\\\\1", html.escape(str(text), quote=False))', "return str(text)",
+     "rows-check-code-escaped", "a `|` from a file name splitting the table cell"),
+    ("rows", "why.get(found.get('reason'), 'see the log')", 'why["absent"]',
+     "rows-axe-rejected", "a rejected axe report blamed on the Playwright run"),
+    ("rows", "if not total:", "if False:",
+     "rows-license-empty", "a licence report that read nothing shown as all allowed"),
+    ("check_code", r'found = re.match(r"\s*(\d+) errors?\s*$", line)', r'found = re.match(r"(\d+) errors?$", line)',
+     "producer-check-code-findings", "occ's indented error count not read"),
+    ("reuse_counts", 'int(summary["files_total"]) - len(incomplete)', 'int(summary["files_with_licensing_info"])',
+     "producer-reuse", "files with a licence but no copyright counted as complete"),
+    ("security", "'Found [0-9]+ security vulnerability advisor'", "'Found [0-9]+ .*security vulnerability advisor'",
+     "producer-composer-ignored", "an advisory the app ignores counted as a finding"),
+    ("security", """total="$(count_of '^[0-9]+ .*vulnerabilit' "$summary")\"""",
+     """total="$(count_of '^[0-9]+ vulnerabilit' "$summary")\"""",
+     "producer-npm-critical", "npm's \"2 critical severity vulnerabilities\" summary read as no total"),
+    ("lockfile", "| sed -E 's/^npm (error|ERR!) //' ", "",
+     "producer-lockfile", "npm's `npm error` prefix kept in the cell's lines"),
     ("phpunit", 'total -= len(json.loads(os.environ.get("EXTRA_LEGS") or "[]"))', "pass",
      "phpunit-extra-database-legs", "install-only database legs counted as legs that owe a count"),
     ("legs", 'os.environ.get("INSTALL_MATRIX", "")', 'os.environ.get("TEST_MATRIX", "")',
@@ -202,19 +269,40 @@ MUTATIONS = [
 ]
 
 
-def extract(workflow: Path, step_id: str) -> str:
-    """Return the Python inside the `<<'PYEOF'` heredoc of the step with this id."""
+def step_run(workflow: Path, step_id: str) -> str:
+    """Return the `run:` of the step with this id, or `job/id` to look in one job only."""
     data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    job_key, _, step_id = step_id.rpartition("/")
+    jobs = data.get("jobs") or {}
+    if job_key:
+        jobs = {job_key: jobs.get(job_key) or {}}
     matches = [
         step
         # A YAML-aliased steps list (phpunit-canary) is the same object; count it once.
-        for job in {id(j.get("steps")): j for j in (data.get("jobs") or {}).values()}.values()
+        for job in {id(j.get("steps")): j for j in jobs.values()}.values()
         for step in (job.get("steps") or [])
         if step.get("id") == step_id
     ]
     if len(matches) != 1:
         raise SystemExit(f"FATAL: expected exactly one step with id {step_id!r} in {workflow}, found {len(matches)}.")
-    run = matches[0].get("run") or ""
+    return matches[0].get("run") or ""
+
+
+def shell_functions(workflow: Path, step_id: str, names: list[str]) -> str:
+    """Return these shell functions, as defined in the step's `run:`, one after another."""
+    run = step_run(workflow, step_id)
+    found = []
+    for name in names:
+        match = re.findall(rf"^{re.escape(name)}\(\) \{{\n.*?^\}}\n", run, re.M | re.S)
+        if len(match) != 1:
+            raise SystemExit(f"FATAL: step {step_id!r} defines {name}() {len(match)} times, not once.")
+        found.append(match[0])
+    return "".join(found)
+
+
+def extract(workflow: Path, step_id: str) -> str:
+    """Return the Python inside the `<<'PYEOF'` heredoc of the step with this id."""
+    run = step_run(workflow, step_id)
     if HEREDOC_OPEN not in run:
         raise SystemExit(f"FATAL: step {step_id!r} no longer opens a {HEREDOC_OPEN} heredoc.")
     lines = run.split(HEREDOC_OPEN, 1)[1].split("\n", 1)[1].split("\n")
@@ -245,6 +333,15 @@ class Runner:
             [sys.executable, str(script), *(args or [])],
             cwd=cwd, env={"PATH": "/usr/bin:/bin", **(env or {})}, capture_output=True, text=True,
         )
+
+    def shell(self, program: str, call: str, fixture: Path) -> subprocess.CompletedProcess:
+        """Call one of a shell program's functions on a fixture's text, stricter than the job runs it."""
+        d = self.case_dir(f"{program}-{fixture.stem}")
+        script = d / f"{program}.sh"
+        script.write_text(self.programs[program] + f'{call} "$(cat "$1")"\n', encoding="utf-8")
+        # The caller's PATH, for jq.
+        return subprocess.run(["bash", "-euo", "pipefail", str(script), str(fixture)],
+                              cwd=d, capture_output=True, text=True)
 
 
 def read_counts(d: Path) -> dict:
@@ -943,13 +1040,81 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
              "❌ out of sync — npm ci will fail:<br>• Missing: @nextcloud/vue@9.1.0 from lock file", {"LOCKFILE_BLOCKING": "true"})
 
     axe = "results/result-hydra-gates-axe/hydra-gates-axe.json"
+    axe_txt = "results/result-hydra-gates-axe/hydra-gates-axe.txt"
     row_case("rows-axe-serious",
-             {axe: {"report": True, "violations": 6, "serious": [["color-contrast", "serious", 12], ["label", "critical", 2]]}},
+             {axe_txt: "failure",
+              axe: {"report": True, "violations": 6, "serious": [["color-contrast", "serious", 12], ["label", "critical", 2]]}},
              "AXE_CELL", "❌ 2 serious or critical · 4 minor or moderate:<br>• color-contrast: serious, 12 elements"
              "<br>• label: critical, 2 elements")
-    row_case("rows-axe-minor", {axe: {"report": True, "violations": 4, "serious": []}},
+    row_case("rows-axe-minor", {axe_txt: "success", axe: {"report": True, "violations": 4, "serious": []}},
              "AXE_CELL", "✅ none serious or critical · 4 minor or moderate")
-    row_case("rows-axe-no-report", {axe: {"report": False}}, "AXE_CELL", "❌ no axe report — the Playwright run did not produce one")
+    # The judge step records why there is no report: none reached the job,
+    # the check step rejected it, or the helper could not read it.
+    row_case("rows-axe-no-report", {axe_txt: "failure", axe: {"report": False, "reason": "absent"}},
+             "AXE_CELL", "❌ no axe report — the Playwright run did not produce one")
+    row_case("rows-axe-rejected", {axe_txt: "failure", axe: {"report": False, "reason": "rejected"}},
+             "AXE_CELL", "❌ no axe report — the report was rejected, see the log")
+    row_case("rows-axe-unreadable", {axe_txt: "failure", axe: {"report": False, "reason": "unreadable"}},
+             "AXE_CELL", "❌ no axe report — the report is not a readable axe result")
+
+    # A cancelled job keeps icon()'s ⏹️ superseded / ❌ cancelled, whatever
+    # its detail file says: the Security record step writes a "stopped
+    # before the audit ran" note for every job that did not succeed.
+    row_case("rows-security-cancelled",
+             {f"{npm}.txt": "cancelled", f"{npm}-audit.json": {"audited": False, "reason": "the job stopped before the audit ran"}},
+             "SECURITY_NPM_CELL", "")
+    row_case("rows-check-code-cancelled",
+             {"results/result-app-check-code/app-check-code.txt": "cancelled",
+              "results/result-app-check-code/app-check-code.json": {"verdict": "compliant", "findings": 0, "files": []}},
+             "CHECK_CODE_CELL", "")
+    row_case("rows-axe-cancelled", {axe_txt: "cancelled", axe: {"report": True, "violations": 0, "serious": []}}, "AXE_CELL", "")
+
+    # Paths, licence ids and npm lines come from the pull request's own
+    # files: a `|` must not split the cell, HTML and emphasis must stay text.
+    row_case("rows-check-code-escaped",
+             {"results/result-app-check-code/app-check-code.txt": "failure",
+              "results/result-app-check-code/app-check-code.json": {
+                  "verdict": "findings", "findings": 2, "files": [["lib/a|b.php", 1], ["lib/<b>x</b>_y.php", 1]]}},
+             "CHECK_CODE_CELL", "❌ 2 findings in 2 files:<br>• lib/a\\|b.php: 1<br>• lib/&lt;b&gt;x&lt;/b&gt;\\_y.php: 1")
+
+    # The license job writes [] when its tool fails: nothing read is not a pass.
+    row_case("rows-license-empty", {"license-reports/npm-licenses.json": []}, "LICENSE_NPM_CELL", "⏭️ no dependencies read")
+
+    # ── The producers, on real tool output (scripts/fixtures/test-counts/rows/) ─
+    def producer(case: str, proc: subprocess.CompletedProcess, want: object) -> None:
+        try:
+            got = json.loads(proc.stdout)
+        except ValueError:
+            got = None
+        check(case, proc.returncode == 0 and got == want, f"want {want}, got exit {proc.returncode} {proc.stdout!r}\n{proc.stderr}")
+
+    rows = FIXTURES / "rows"
+    for case, log, want in (
+            ("producer-check-code-findings", "check-code-stable21-format.log",
+             {"verdict": "findings", "findings": 6,
+              "files": [["lib/Service/ExportService.php", 4], ["lib/Db/Item_Mapper.php", 2]]}),
+            ("producer-check-code-not-defined", "check-code-nc35-not-defined.log", {"verdict": "none", "findings": 0, "files": []})):
+        d = r.case_dir(case)
+        shutil.copy(rows / log, d / "check-code.log")
+        producer(case, r.run("check_code", d, ["myapp"]), want)
+    producer("producer-reuse", r.run("reuse_counts", r.case_dir("producer-reuse"), [str(rows / "reuse-5.1.1-lint.json")]),
+             {"files": 4, "complete": 1, "licensed": 2, "copyrighted": 2, "missing_licenses": ["EUPL-1.2"],
+              "bad_licenses": 0, "other": 1})
+    for case, call, fixture, want in (
+            ("producer-composer-advisories", "composer_counts", "composer-2.10-audit.txt",
+             {"audited": True, "advisories": 6, "abandoned": 1}),
+            # An advisory the app ignores on purpose is not a finding.
+            ("producer-composer-ignored", "composer_counts", "composer-audit-ignored.txt",
+             {"audited": True, "advisories": 0, "abandoned": 0}),
+            ("producer-npm-critical", "npm_counts", "npm-10.8-audit-critical.txt",
+             {"audited": True, "advisories": 2, "below_bar": 0}),
+            ("producer-npm-high", "npm_counts", "npm-11.21-audit-high.txt",
+             {"audited": True, "advisories": 0, "below_bar": 3}),
+            ("producer-npm-clean", "npm_counts", "npm-10.8-audit-clean.txt",
+             {"audited": True, "advisories": 0, "below_bar": 0}),
+            ("producer-lockfile", "desync_lines", "npm-10.8-ci-desync.txt",
+             {"lines": ["Missing: is-number@7.0.0 from lock file"]})):
+        producer(case, r.shell("lockfile" if call == "desync_lines" else "security", call, rows / fixture), want)
 
     # No files at all (an older run, or every job skipped): every row keeps its plain icon.
     code, cells, log = row_cells(r, "rows-no-files", {})
@@ -982,6 +1147,8 @@ def main() -> int:
     args = ap.parse_args()
 
     programs = {name: extract(Path(args.workflow), step_id) for name, step_id in STEPS.items()}
+    programs.update({name: shell_functions(Path(args.workflow), step_id, names)
+                     for name, (step_id, names) in SHELL_STEPS.items()})
 
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)

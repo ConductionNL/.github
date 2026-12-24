@@ -2140,6 +2140,7 @@ jobs:
       # image is built from for JSON and keeps the totals. Pinned by digest,
       # like the actions. A count for the report: it must never fail the job.
       - name: Count REUSE findings
+        id: reuse-counts
         if: ${{ always() && (steps.lint.outcome == 'success' || steps.lint.outcome == 'failure') }}
         continue-on-error: true
         run: |
@@ -2641,6 +2642,12 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: |
           set -uo pipefail
+          # npm's own "Missing: … from lock file" / "Invalid: …" lines in $1,
+          # as JSON for the Quality Report cell.
+          desync_lines() {
+            printf '%s\n' "$1" | grep -E '(Missing|Invalid): ' | sed -E 's/^npm (error|ERR!) //' \
+              | jq -R . | jq -s '{lines: .}'
+          }
           echo "node $(node -v), npm $(npm -v)"
           set +e
           OUT="$(npm ci --dry-run --ignore-scripts --no-audit --no-fund 2>&1)"
@@ -2661,11 +2668,8 @@ jobs:
           if printf '%s' "$OUT" | grep -q 'npm error code EUSAGE' \
             && printf '%s' "$OUT" | grep -q 'package.json and package-lock.json .* are in sync'; then
             echo "verdict=failure" >> "$GITHUB_OUTPUT"
-            # npm's own "Missing: … from lock file" / "Invalid: …" lines, for
-            # the Quality Report cell.
             mkdir -p quality-results
-            printf '%s\n' "$OUT" | grep -E '(Missing|Invalid): ' | sed -E 's/^npm (error|ERR!) //' \
-              | jq -R . | jq -s '{lines: .}' > quality-results/lockfile-sync.json || rm -f quality-results/lockfile-sync.json
+            desync_lines "$OUT" > quality-results/lockfile-sync.json || rm -f quality-results/lockfile-sync.json
             {
               echo "package.json and package-lock.json DISAGREE in '${{ inputs.frontend-path }}'."
               echo
@@ -2701,9 +2705,9 @@ jobs:
           echo "::warning::package.json and package-lock.json are out of sync. Every npm job in this workflow will fail on npm ci until the lockfile is regenerated. Not blocking yet: set lockfile-sync-blocking: true once this repo is measured clean."
 
       # The RAW verdict, the way REUSE records `steps.lint.outcome` rather than
-      # the job status. So the report cell goes red on a finding even while the
-      # job concludes success, which is the shape that makes a warn-first gate
-      # visible instead of invisible.
+      # the job status. The Quality Report reads it with `lockfile-sync-blocking`:
+      # ❌ when blocking, otherwise ✅ with the desync on a ⚠️ line, so a
+      # warn-first gate is never a bare green.
       - name: Record result
         if: always()
         run: |
@@ -3282,6 +3286,7 @@ jobs:
           cache-dependency-path: "${{ inputs.frontend-path }}/package-lock.json"
 
       - name: Run ${{ matrix.ecosystem }} audit
+        id: audit
         env:
           FRONTEND_PATH: ${{ inputs.frontend-path }}
         run: |
@@ -3302,6 +3307,24 @@ jobs:
             local n
             n="$(printf '%s\n' "$2" | grep -oE "$1" | grep -oE '[0-9]+' | head -1 || true)"
             echo "${n:-0}"
+          }
+          # The audit note for composer's plain output in $1. `--abandoned=report`
+          # prints abandoned packages and never fails on them; the report shows
+          # how many, as not blocking. An ignored advisory has its own line
+          # ("Found 1 ignored security vulnerability advisory") and is not counted.
+          composer_counts() {
+            echo "{\"audited\": true, \"advisories\": $(count_of 'Found [0-9]+ security vulnerability advisor' "$1"), \"abandoned\": $(count_of 'Found [0-9]+ abandoned package' "$1")}"
+          }
+          # The audit note for npm's output in $1. Its summary line reads
+          # "5 vulnerabilities (2 moderate, 3 high)" or "2 critical severity
+          # vulnerabilities". Only critical ones fail this audit; the rest are
+          # counted as below that bar.
+          npm_counts() {
+            local summary total critical
+            summary="$(printf '%s\n' "$1" | grep -E '^[0-9]+ .*vulnerabilit' | tail -1 || true)"
+            total="$(count_of '^[0-9]+ .*vulnerabilit' "$summary")"
+            critical="$(count_of '[0-9]+ critical' "$summary")"
+            echo "{\"audited\": true, \"advisories\": ${critical}, \"below_bar\": $((total - critical))}"
           }
           run_tool() {
             case "$1" in
@@ -3385,9 +3408,7 @@ jobs:
                 sleep $((attempt * 10))
               done
               echo "$out"
-              # `--abandoned=report` prints abandoned packages and never fails
-              # on them; the report shows how many, as not blocking.
-              audit_note composer "{\"audited\": true, \"advisories\": $(count_of 'Found [0-9]+ security vulnerability advisor' "$out"), \"abandoned\": $(count_of 'Found [0-9]+ abandoned package' "$out")}"
+              audit_note composer "$(composer_counts "$out")"
               if [ "$rc" -ne 0 ]; then
                 if printf '%s' "$out" | grep -qiE 'security-advisories.*(could not be downloaded|curl error|timed out)|(could not be downloaded|curl error [0-9]+ while downloading).*security-advisories'; then
                   echo "::warning::composer audit skipped — the Packagist advisory feed is unavailable (external outage), not a vulnerability. Dependencies were NOT audited on this run."
@@ -3407,7 +3428,7 @@ jobs:
               # Written first and replaced once the audit runs, so the guard
               # below stays the plain `|| return $?` that
               # scripts/test-consolidated-tool-legs.py removes in its control.
-              audit_note npm '{"audited": false, "reason": "npm ci failed"}'
+              audit_note npm '{"audited": false, "reason": "npm ci or npm audit did not finish"}'
               npm ci || return $?
               # Tolerate an unavailable npm advisory endpoint: npm is retiring
               # the audits/quick endpoint and it intermittently 400s ("audit
@@ -3417,12 +3438,7 @@ jobs:
               # still fail the gate.
               out="$(npm audit --audit-level=critical --omit=dev 2>&1)" && rc=0 || rc=$?
               echo "$out"
-              # npm's summary line: "5 vulnerabilities (2 moderate, 3 high)" or
-              # "1 critical severity vulnerability". Only critical ones fail
-              # this audit; the rest are counted as below that bar.
-              total="$(count_of '^[0-9]+ .*vulnerabilit' "$(printf '%s\n' "$out" | grep -E '^[0-9]+ .*vulnerabilit' | tail -1)")"
-              critical="$(count_of '[0-9]+ critical' "$(printf '%s\n' "$out" | grep -E '^[0-9]+ .*vulnerabilit' | tail -1)")"
-              audit_note npm "{\"audited\": true, \"advisories\": ${critical}, \"below_bar\": $((total - critical))}"
+              audit_note npm "$(npm_counts "$out")"
               if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qiE "audit endpoint returned an error|Invalid package tree|ECONNRESET|ETIMEDOUT|ENOTFOUND|being retired|Service Unavailable"; then
                 echo "::warning::npm audit skipped — npm advisory endpoint unavailable (external); not a vulnerability."
                 audit_note npm '{"audited": false, "reason": "the npm advisory endpoint was unavailable"}'
@@ -11582,7 +11598,7 @@ jobs:
             echo "[gate-33] axe-core: SKIPPED (structural) — enable-axe is set, so a tests/axe/report.json was EXPECTED, and none is usable here (${{ steps.axe-check.outputs.unmeasured || 'absent' }}). axe-core never ran against a rendered DOM: contrast / landmark / ARIA-validity / live-region accessibility is UNVERIFIED by this run."
             echo "::error::enable-axe is set and this run produced NO accessibility measurement (reason: ${{ steps.axe-check.outputs.unmeasured || 'absent' }}). The absence of the check is not the check passing. Failing this job so the run cannot be read as accessible."
             mkdir -p quality-results
-            echo '{"report": false}' > quality-results/hydra-gates-axe.json
+            echo '{"report": false, "reason": "${{ steps.axe-check.outputs.unmeasured || 'absent' }}"}' > quality-results/hydra-gates-axe.json
             exit 1
           fi
           python3 "${GITHUB_WORKSPACE}/gates/hydra-gates/scripts/lib/check_axe_report.py" "${REPORT}" "${LOG}" && RC=0 || RC=$?
@@ -11592,7 +11608,7 @@ jobs:
           python3 - "${REPORT}" "${RC}" > quality-results/hydra-gates-axe.json <<'PYEOF' || rm -f quality-results/hydra-gates-axe.json
           import json, sys
           if sys.argv[2] == "2":
-              json.dump({"report": False}, sys.stdout)
+              json.dump({"report": False, "reason": "unreadable"}, sys.stdout)
               raise SystemExit
           found = json.load(open(sys.argv[1], encoding="utf-8")).get("violations") or []
           serious = [[v.get("id", "?"), v.get("impact", "?"), len(v.get("nodes") or [])]
@@ -12176,8 +12192,11 @@ jobs:
       # prominence, not secrecy: in a public repository the log is public too.
       #
       # Exported as *_CELL for "Generate report"; an empty or absent one keeps
-      # the row's plain icon, so an older run or a missing file changes
-      # nothing. `continue-on-error`, as for the test counts.
+      # the row's plain icon. A cancelled or skipped job always does, so a
+      # superseded run reads ⏹️, not a finding. A missing detail file does
+      # too, except where the icon would contradict the job: REUSE and
+      # lockfile sync with their `*-blocking` input off are ✅ with a ⚠️ line,
+      # file or no file. `continue-on-error`, as for the test counts.
       - name: Compute row details
         id: row-details
         continue-on-error: true
@@ -12186,7 +12205,7 @@ jobs:
           LOCKFILE_BLOCKING: ${{ inputs.lockfile-sync-blocking }}
         run: |
           python3 - <<'PYEOF'
-          import json, os
+          import html, json, os, re
           from pathlib import Path
 
           def read(path):
@@ -12201,6 +12220,11 @@ jobs:
               except OSError:
                   return "skipped"
 
+          def esc(text):
+              """Text from the pull request's own files, made safe in a table cell:
+              no HTML, no emphasis, and no `|` that splits the cell."""
+              return re.sub(r"([\\`*_\[\]|])", r"\\\1", html.escape(str(text), quote=False))
+
           def plural(n, word, many=None):
               return f"{n} {word if n == 1 else (many or word + 's')}"
 
@@ -12213,9 +12237,10 @@ jobs:
           def security(eco):
               """Whether the audit ran, and how many advisories: never which packages."""
               audit = read(f"results/result-security-{eco}/{eco}-audit.json")
-              if not isinstance(audit, dict):
+              outcome = result(f"results/result-security-{eco}/{eco}.txt")
+              if not isinstance(audit, dict) or outcome not in ("success", "failure"):
                   return ""
-              ok = result(f"results/result-security-{eco}/{eco}.txt") == "success"
+              ok = outcome == "success"
               if not audit.get("audited"):
                   if audit.get("reason") == "disabled":
                       return "⏭️"
@@ -12244,7 +12269,11 @@ jobs:
               if not isinstance(rows, list):
                   return ""
               total = len(rows)
-              denied = sum(1 for r in rows if isinstance(r, dict) and r.get("status") == "DENIED")
+              if not total:
+                  # The license job writes [] when `composer licenses` or
+                  # license-checker fails: nothing was read, so nothing passed.
+                  return "⏭️ no dependencies read"
+              denied =sum(1 for r in rows if isinstance(r, dict) and r.get("status") == "DENIED")
               overridden = sum(1 for r in rows if isinstance(r, dict) and r.get("override"))
               if denied:
                   return f"❌ {total - denied}/{total} · {denied} denied"
@@ -12252,7 +12281,8 @@ jobs:
 
           def check_code():
               found = read("results/result-app-check-code/app-check-code.json")
-              if not isinstance(found, dict):
+              outcome = result("results/result-app-check-code/app-check-code.txt")
+              if not isinstance(found, dict) or outcome not in ("success", "failure"):
                   return ""
               if found.get("verdict") == "compliant":
                   return "✅"
@@ -12260,8 +12290,8 @@ jobs:
                   return "❌ no verdict — check-code inspected nothing"
               files = found.get("files") or []
               what = f"{plural(int(found.get('findings') or 0), 'finding')} in {plural(len(files), 'file')}:" if files else "findings, see the log"
-              items = bullets([f"{name}: {n}" for name, n in files], "files")
-              if result("results/result-app-check-code/app-check-code.txt") == "success":
+              items = bullets([f"{esc(name)}: {n}" for name, n in files], "files")
+              if outcome == "success":
                   return "<br>".join(["✅ not blocking (`check-code-blocking: false`)", f"⚠️ {what}"] + items)
               return "<br>".join([f"❌ {what}"] + items)
 
@@ -12286,7 +12316,7 @@ jobs:
                   problems.append(f"{counts['files'] - counts['copyrighted']} files without copyright information")
               missing = counts.get("missing_licenses") or []
               if missing:
-                  problems.append(f"{plural(len(missing), 'licence text')} missing: {', '.join(missing)}")
+                  problems.append(f"{plural(len(missing), 'licence text')} missing: {', '.join(esc(m) for m in missing)}")
               if counts.get("bad_licenses"):
                   problems.append(f"{plural(counts['bad_licenses'], 'licence')} not on the SPDX list")
               if counts.get("other"):
@@ -12302,7 +12332,7 @@ jobs:
               if result("results/result-lockfile-sync/lockfile-sync.txt") != "failure":
                   return ""
               found = read("results/result-lockfile-sync/lockfile-sync.json")
-              items = bullets([str(l) for l in found.get("lines") or []], "lines") if isinstance(found, dict) else []
+              items = bullets([esc(l) for l in found.get("lines") or []], "lines") if isinstance(found, dict) else []
               what = "out of sync — npm ci will fail" + (":" if items else "")
               if os.environ.get("LOCKFILE_BLOCKING") == "true":
                   return "<br>".join([f"❌ {what}"] + items)
@@ -12310,10 +12340,14 @@ jobs:
 
           def axe():
               found = read("results/result-hydra-gates-axe/hydra-gates-axe.json")
-              if not isinstance(found, dict):
+              outcome = result("results/result-hydra-gates-axe/hydra-gates-axe.txt")
+              if not isinstance(found, dict) or outcome not in ("success", "failure"):
                   return ""
               if not found.get("report"):
-                  return "❌ no axe report — the Playwright run did not produce one"
+                  why = {"absent": "the Playwright run did not produce one",
+                         "rejected": "the report was rejected, see the log",
+                         "unreadable": "the report is not a readable axe result"}
+                  return f"❌ no axe report — {why.get(found.get('reason'), 'see the log')}"
               serious = found.get("serious") or []
               minor = int(found.get("violations") or 0) - len(serious)
               rest = f" · {minor} minor or moderate" if minor else ""

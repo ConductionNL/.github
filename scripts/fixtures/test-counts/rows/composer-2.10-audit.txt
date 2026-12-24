@@ -1,0 +1,56 @@
+Found 6 security vulnerability advisories affecting 1 package:
+Package: guzzlehttp/psr7
+Severity: medium
+Advisory ID: PKSA-hrz5-55gq-w5ft
+CVE: NO CVE
+Title: Host confusion via incomplete bracketed host validation
+URL: https://github.com/guzzle/psr7/security/advisories/GHSA-jwvc-hj95-82hh
+Affected versions: <2.13.4
+Reported at: 2026-11-17T16:15:51+00:00
+--------
+Package: guzzlehttp/psr7
+Severity: medium
+Advisory ID: PKSA-vznr-tgp9-fd7d
+CVE: CVE-2026-59882
+Title: Host confusion via weak URI host validation
+URL: https://github.com/guzzle/psr7/security/advisories/GHSA-c2w2-prh8-qm98
+Affected versions: <2.12.3
+Reported at: 2026-06-23T15:21:08+00:00
+--------
+Package: guzzlehttp/psr7
+Severity: medium
+Advisory ID: PKSA-7qs6-zvnz-h66r
+CVE: CVE-2026-55766
+Title: CRLF injection in HTTP start-line serialization
+URL: https://github.com/guzzle/psr7/security/advisories/GHSA-vm85-hxw5-5432
+Affected versions: <2.12.1
+Reported at: 2026-06-18T09:49:37+00:00
+--------
+Package: guzzlehttp/psr7
+Severity: medium
+Advisory ID: PKSA-gm5x-j3mz-71n9
+CVE: CVE-2026-49214
+Title: CRLF injection via URI host component
+URL: https://github.com/guzzle/psr7/security/advisories/GHSA-hq7v-mx3g-29hw
+Affected versions: <2.10.2
+Reported at: 2026-05-25T22:58:15+00:00
+--------
+Package: guzzlehttp/psr7
+Severity: medium
+Advisory ID: PKSA-jj5t-2zs1-dcfm
+CVE: CVE-2026-48998
+Title: Host confusion via authority reinterpretation
+URL: https://github.com/guzzle/psr7/security/advisories/GHSA-34xg-wgjx-8xph
+Affected versions: <2.10.2
+Reported at: 2026-05-25T22:58:15+00:00
+--------
+Package: guzzlehttp/psr7
+Severity: medium
+Advisory ID: PKSA-hn62-zkx4-1y5q
+CVE: CVE-2023-29197
+Title: Improper header validation
+URL: https://github.com/guzzle/psr7/security/advisories/GHSA-wxmh-65f7-jcvw
+Affected versions: >=2,<2.4.5|<1.9.1
+Reported at: 2023-04-17T16:00:37+00:00
+Found 1 abandoned package:
+swiftmailer/swiftmailer is abandoned. Use symfony/mailer instead.
