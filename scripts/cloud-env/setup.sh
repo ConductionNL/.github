@@ -103,6 +103,9 @@ rules += [f"Bash({d}bin/{x}:*)" for x in ("pool-merge.sh", "cloud/stream-merge.s
 for rule in rules:
     if rule not in allow:
         allow.append(rule)
+# No "Generated with Claude Code" footer or co-author line in commits, PRs and comments (Ruben, 25 Dec 2026).
+s["attribution"] = {"commit": "", "pr": ""}
+s["includeCoAuthoredBy"] = False
 json.dump(s, open(p, "w"), indent=2)
 PY
 
