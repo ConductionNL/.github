@@ -110,16 +110,21 @@ json.dump(s, open(p, "w"), indent=2)
 PY
 
 # 8. The account's own GitHub token (Ruben, 25 Dec 2026): each worker account's environment holds a fine-grained
-#    personal access token in the variable PAT. Every shell the session starts uses it for gh (GH_TOKEN) instead of
-#    the Claude GitHub App token, so the account acts as its own GitHub user, can use GraphQL, and has its own API
-#    limit. The profile only references $PAT; the token itself is never printed or written to a file.
-if [ -n "${PAT:-}" ]; then
-	for rc in "$HOME/.bashrc" "$HOME/.profile"; do
-		grep -q 'GH_TOKEN="\$PAT"' "$rc" 2>/dev/null || printf '\n[ -n "${PAT:-}" ] && export GH_TOKEN="$PAT" GITHUB_TOKEN="$PAT"\n' >> "$rc"
-	done
-	echo "setup: PAT present, gh will use it"
+#    personal access token in the variable PAT. A small gh wrapper in /usr/local/bin makes every gh call use it
+#    (GH_TOKEN), whatever kind of shell runs it: the agent's Bash calls are non-interactive and never read .bashrc.
+#    The wrapper only references $PAT; the token is never printed or written to a file. Without PAT, gh is unchanged.
+real_gh=$(type -a -P gh 2>/dev/null | grep -v '^/usr/local/bin/gh$' | head -1)
+if [ -n "$real_gh" ]; then
+	cat > /usr/local/bin/gh <<WRAP
+#!/bin/sh
+# gh wrapper (ConductionNL/.github scripts/cloud-env/setup.sh): use the account's own token when PAT is set.
+[ -n "\${PAT:-}" ] && export GH_TOKEN="\$PAT" GITHUB_TOKEN="\$PAT"
+exec $real_gh "\$@"
+WRAP
+	chmod 755 /usr/local/bin/gh
+	echo "setup: gh wrapper uses PAT when present ($([ -n "${PAT:-}" ] && echo present || echo absent))"
 else
-	echo "setup: no PAT in this environment, gh keeps the default token"
+	echo "setup: gh not found, no wrapper"
 fi
 
 echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing), knowledge $(git -C "$K" log -1 --format=%h 2>/dev/null || echo missing)"
