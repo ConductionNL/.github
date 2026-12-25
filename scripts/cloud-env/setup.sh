@@ -84,9 +84,9 @@ if [ -d "$K/memory" ]; then
 	ln -sfn "$K/openspec/architecture" "$HOME/adr"
 fi
 
-# 7. Permission for the two review commands (Ruben, 25 Dec 2026): auto mode refused many workers' review posts and
-#    merges, so posting a review and merging through the review gate are allowed explicitly, and nothing else.
-#    bin/review-queue.py itself refuses what the review gate or GitHub would not take.
+# 7. Permissions (Ruben, 25 Dec 2026): auto mode refused many workers' review posts and merges, and the coordinator
+#    round's merge, so exactly these commands are allowed explicitly: posting a review and merging through the review
+#    gate, and the coordinator's three merge scripts. Each applies the review gate itself.
 python3 - <<'PY' || echo "setup: permission rules failed"
 import json, os
 p = os.path.expanduser("~/.claude/settings.json")
@@ -96,10 +96,13 @@ try:
 except (OSError, ValueError):
     s = {}
 allow = s.setdefault("permissions", {}).setdefault("allow", [])
-for cmd in ("post", "merge"):
-    for rule in (f"Bash(python3 bin/review-queue.py {cmd}:*)", f"Bash(python3 ~/st/bin/review-queue.py {cmd}:*)"):
-        if rule not in allow:
-            allow.append(rule)
+rules = [f"Bash(python3 {d}bin/review-queue.py {cmd}:*)" for cmd in ("post", "merge") for d in ("", "~/st/")]
+# The coordinator round's merge scripts (Ruben, 25 Dec 2026): only Ruben's admin account can merge past the ruleset;
+# a worker's own GitHub user cannot, whatever it runs.
+rules += [f"Bash({d}bin/{x}:*)" for x in ("pool-merge.sh", "cloud/stream-merge.sh", "cloud/feature-promote.sh") for d in ("", "~/st/")]
+for rule in rules:
+    if rule not in allow:
+        allow.append(rule)
 json.dump(s, open(p, "w"), indent=2)
 PY
 
