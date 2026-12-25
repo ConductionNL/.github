@@ -1850,6 +1850,15 @@ jobs:
               fi
               require_script phpstan "the enable-phpstan input" || return 1
               if [ "$DIFF" = true ]; then
+                # PHPStan counts a trait's reads of a private property or
+                # constant only when the trait file is analysed, so the diff
+                # run adds every trait under lib/. A trait alone yields no
+                # findings: it is checked only in the context of a class.
+                if [ "${#LIB[@]}" -gt 0 ]; then
+                  local -a CHANGED_LIB=("${LIB[@]}")
+                  local -a LIB
+                  mapfile -t LIB < <( { printf '%s\n' "${CHANGED_LIB[@]}"; grep -rlE --include='*.php' '^[[:space:]]*trait[[:space:]]+[A-Za-z_]' lib 2>/dev/null; } | sort -u)
+                fi
                 on_lib phpstan || return $?
                 return 0
               fi
