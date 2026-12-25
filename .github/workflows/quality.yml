@@ -1822,7 +1822,9 @@ jobs:
               if [ "$DIFF" = true ]; then
                 # findUnusedBaselineEntry would call every baseline entry of an
                 # unanalysed file unused, so the subset run gets the baseline
-                # entries of its own files only.
+                # entries of its own files only. Psalm also turns dead-code
+                # detection off when given files, so the entries of those issue
+                # types would read as unused too and are dropped from the subset.
                 local base extra=()
                 base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
                 if [ -n "$base" ] && [ -f "$base" ] && [ "${#LIB[@]}" -gt 0 ]; then
@@ -1832,9 +1834,16 @@ jobs:
           tree = ET.parse(sys.argv[1])
           keep = set(sys.argv[3:])
           root = tree.getroot()
+          dead = {"UnusedClass", "UnusedMethod", "UnusedProperty", "UnusedReturnValue",
+                  "PossiblyUnusedMethod", "PossiblyUnusedProperty", "PossiblyUnusedParam",
+                  "PossiblyUnusedReturnValue"}
           for f in list(root.findall("file")):
               if f.get("src") not in keep:
                   root.remove(f)
+                  continue
+              for entry in list(f):
+                  if entry.tag in dead:
+                      f.remove(entry)
           tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
           PYEOF
                 fi
