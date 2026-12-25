@@ -2107,9 +2107,16 @@ def cmd_ratchet(args, lizard, jscpd_exe):
 
 # --------------------------------------------------------------------------
 
+def ratchet_limits_text():
+    """The limits the ratchet applies, worded for the failure message (read from the same bounds the checker uses)."""
+    _, labels = ratchet_bounds(None)
+    return f"{labels['nloc']}, {labels['ccn']}, {labels['params']}, or a new {DUP_MIN_LINES}+ line clone"
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
+    sub.add_parser("limits", help="print the ratchet limits in words, for the gate's failure message")
     r = sub.add_parser("ratchet")
     r.add_argument("app")
     r.add_argument("--base-ref", required=True)
@@ -2136,6 +2143,9 @@ def main(argv):
                         "counting of maintainability floors recorded before 17 Nov 2026 (floor_check.py "
                         "passes it for such floors)")
     args = ap.parse_args(argv)
+    if args.mode == "limits":
+        print(ratchet_limits_text())
+        return 0
     global COMPONENTS_FROM_SCOPE, SINGLE_COMPONENT
     COMPONENTS_FROM_SCOPE = getattr(args, "components_from_scope", False)
     SINGLE_COMPONENT = getattr(args, "single_component", "unrated")

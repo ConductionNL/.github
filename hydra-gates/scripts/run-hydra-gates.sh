@@ -14092,7 +14092,7 @@ fi
 #
 # Two modes, chosen by whether a delta base exists:
 #   * delta base -> RATCHET. A unit the change adds or edits fails when it has
-#     NLOC > 60, McCabe > 10 or 5+ parameters, and so does a duplicated
+#     NLOC > 15, McCabe > 5 or 3+ parameters, and so does a duplicated
 #     fragment of 6+ lines the change introduces. A unit that was already over
 #     the bound and did not get worse is inherited, and so is everything the
 #     change did not touch.
@@ -14153,7 +14153,8 @@ else
                 && _helper_finished "${_sig_log}" '^\[gate-122\] sig-maintainability: FAIL: [0-9]+ finding'; then
                 grep -E '^  [^ ]' "${_sig_log}" 2>/dev/null
                 _sig_n=$(sed -n 's/^\[gate-122\] sig-maintainability: FAIL: \([0-9]*\) finding.*/\1/p' "${_sig_log}" | tail -1)
-                _sig_msg="${_sig_n:-1} unit(s) or duplicated fragment(s) this change adds or makes worse exceed the SIG ratchet (NLOC > 60, McCabe > 10, 5+ parameters, or a new 6+ line clone). Split the unit, pass a value object, or reuse the existing code. See ${_sig_log}"
+                _sig_limits=$(python3 "${_sig_helper}" limits 2>/dev/null)
+                _sig_msg="${_sig_n:-1} unit(s) or duplicated fragment(s) this change adds or makes worse exceed the maintainability ratchet (${_sig_limits:-NLOC > 15, McCabe > 5, 3 or more parameters, or a new 6+ line clone}). Split the unit, pass a value object, or reuse the existing code. See ${_sig_log}"
                 if [ "${HYDRA_GATE_SIG_MAINTAINABILITY_BLOCKING:-0}" = "1" ]; then
                     _fail 122 "sig-maintainability" "${_sig_msg}"
                 else
