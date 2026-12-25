@@ -84,4 +84,23 @@ if [ -d "$K/memory" ]; then
 	ln -sfn "$K/openspec/architecture" "$HOME/adr"
 fi
 
+# 7. Permission for the two review commands (Ruben, 25 Dec 2026): auto mode refused many workers' review posts and
+#    merges, so posting a review and merging through the review gate are allowed explicitly, and nothing else.
+#    bin/review-queue.py itself refuses what the review gate or GitHub would not take.
+python3 - <<'PY' || echo "setup: permission rules failed"
+import json, os
+p = os.path.expanduser("~/.claude/settings.json")
+os.makedirs(os.path.dirname(p), exist_ok=True)
+try:
+    s = json.load(open(p))
+except (OSError, ValueError):
+    s = {}
+allow = s.setdefault("permissions", {}).setdefault("allow", [])
+for cmd in ("post", "merge"):
+    for rule in (f"Bash(python3 bin/review-queue.py {cmd}:*)", f"Bash(python3 ~/st/bin/review-queue.py {cmd}:*)"):
+        if rule not in allow:
+            allow.append(rule)
+json.dump(s, open(p, "w"), indent=2)
+PY
+
 echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing), knowledge $(git -C "$K" log -1 --format=%h 2>/dev/null || echo missing)"
