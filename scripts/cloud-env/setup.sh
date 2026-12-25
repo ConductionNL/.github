@@ -127,4 +127,15 @@ else
 	echo "setup: gh not found, no wrapper"
 fi
 
+# 9. A running Nextcloud with OpenRegister (ConductionNL/.github#1215): installs /opt/nextcloud-35 on SQLite, enables
+#    OpenRegister (the session's built checkout, else the latest release) and writes /opt/stack/enable-app.sh,
+#    serve.sh and occ.sh. Capped at 3 minutes; a failure only logs a warning. Measured 25 Dec 2026: about 35 seconds.
+S=$(mktemp)
+if curl -fsSL https://raw.githubusercontent.com/ConductionNL/.github/main/scripts/cloud-env/stack.sh -o "$S"; then
+	timeout 180 bash "$S" || echo "setup: stack step stopped or failed (see above)"
+else
+	echo "setup: stack script download failed"
+fi
+rm -f "$S"
+
 echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing), knowledge $(git -C "$K" log -1 --format=%h 2>/dev/null || echo missing)"
