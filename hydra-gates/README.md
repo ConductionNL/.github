@@ -212,7 +212,9 @@ can typehint it under PHPUnit without the OpenRegister app installed:
 | `ReplyThreadResolutionInterface.php` | interface | resolves which object a mail reply belongs to, under a granted run identity |
 | `ObjectTaskReaderInterface.php` | interface | reads the tasks on one object |
 | `ObjectTaskRecord.php` | class | one task on an object, as `ObjectTaskReaderInterface` returns it |
+| `ObjectTaskFields.php` | class | the values an `ObjectTaskRecord` is built from |
 | `ToolInvocationRecorderInterface.php` | interface | records an invocation of an app's own MCP tool beside OpenRegister's own |
+| `ActingAgentContextInterface.php` | interface | names the agent an MCP tool call is made for, so its audit rows carry it |
 | `SearchOptions.php` | class | the object selection and views of a search, as `searchObjects()` takes them |
 | `ObjectSelection.php` | class | the id set and the objects one object uses that a search is restricted to |
 | `RegisterSchemaSlugs.php` | class | the register slug and schema slug a slug search names |
@@ -288,7 +290,7 @@ A consumer that needs these contracts requires them from its own test
 bootstrap, behind a guard:
 
 ```php
-foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'FileTextReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict', 'IdentifierMatchInterface', 'ReplyThreadResolutionInterface', 'ObjectTaskReaderInterface', 'ObjectTaskRecord', 'ToolInvocationRecorderInterface', 'SearchOptions', 'ObjectSelection', 'RegisterSchemaSlugs'] as $contract) {
+foreach (['ObjectEntityInterface', 'ObjectServiceInterface', 'RegisterSlugResolution', 'RegisterSlugResolverInterface', 'EmailLinkReaderInterface', 'ObjectFileReaderInterface', 'FileTextReaderInterface', 'ObjectFindTarget', 'SaveActor', 'SavePolicy', 'BulkBatchDefaults', 'LockRunStep', 'ObjectSaveOptions', 'BulkSaveOptions', 'LockRequest', 'UnlockRequest', 'ObjectFindOptions', 'ObjectDeletion', 'ObjectPatch', 'ObjectValidationVerdict', 'IdentifierMatchInterface', 'ReplyThreadResolutionInterface', 'ObjectTaskReaderInterface', 'ObjectTaskRecord', 'ObjectTaskFields', 'ToolInvocationRecorderInterface', 'ActingAgentContextInterface', 'SearchOptions', 'ObjectSelection', 'RegisterSchemaSlugs'] as $contract) {
 	$fqcn = '\\OCA\\OpenRegister\\Contract\\' . $contract;
 	if (interface_exists($fqcn) === false && class_exists($fqcn) === false) {
 		$shipped = __DIR__ . '/../vendor/conduction/hydra-gates/hydra-gates/contracts/' . $contract . '.php';
@@ -358,7 +360,9 @@ the autoloader is precisely the defect this change removed.
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ReplyThreadResolutionInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectTaskReaderInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectTaskRecord.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectTaskFields.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ToolInvocationRecorderInterface.php" />
+    <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ActingAgentContextInterface.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/SearchOptions.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/ObjectSelection.php" />
     <file name="vendor/conduction/hydra-gates/hydra-gates/contracts/RegisterSchemaSlugs.php" />
