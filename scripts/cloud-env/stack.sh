@@ -98,7 +98,9 @@ if ! php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:'; th
 			warn "no built openregister checkout and the release download failed"
 		fi
 	fi
-	[ -n "$OR_SRC" ] && "$ST/enable-app.sh" openregister "$OR_SRC" >/dev/null 2>&1 || warn "openregister not enabled"
+	if [ -z "$OR_SRC" ] || ! "$ST/enable-app.sh" openregister "$OR_SRC" >/dev/null 2>&1; then
+		warn "openregister not enabled"
+	fi
 fi
 
 warn "$(php "$NC/occ" status --output=json 2>/dev/null | jq -c '{installed,version:.versionstring}' 2>/dev/null), openregister $(php "$NC/occ" app:list --enabled 2>/dev/null | grep -o ' openregister: [0-9.a-z-]*' || echo 'not enabled'); admin password in $ST/admin-pass; start it with $ST/serve.sh"
