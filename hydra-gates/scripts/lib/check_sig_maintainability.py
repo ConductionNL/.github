@@ -2109,8 +2109,9 @@ def cmd_ratchet(args, lizard, jscpd_exe):
 
 def ratchet_limits_text():
     """The limits the ratchet applies, worded for the failure message (read from the same bounds the checker uses)."""
-    _, labels = ratchet_bounds(None)
-    return f"{labels['nloc']}, {labels['ccn']}, {labels['params']}, or a new {DUP_MIN_LINES}+ line clone"
+    bounds, _ = ratchet_bounds(None)
+    return "NLOC > %d, McCabe > %d, %d or more parameters, or a new %d+ line clone" % (
+        int(bounds["nloc"]), int(bounds["ccn"]), int(bounds["params"]) + 1, DUP_MIN_LINES)
 
 
 def main(argv):
