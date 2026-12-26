@@ -9454,6 +9454,16 @@ for fp in files:
     # Comments and string CONTENTS blanked, offsets and line count preserved.
     masked_src = php_mask(src, blank_strings=True)
     methods = _method_bodies(src, masked_src)
+    # Methods of this class that catch a tracked exception or a superset of
+    # them: a closure handed to one of these runs inside its try.
+    # Each caught type is compared by its bare class name, so `JsonException`
+    # or `InvalidArgumentException` does not count as catching `Exception`.
+    shield_types = set(TRACKED) | {'Throwable', 'Exception'}
+    catching = {
+        cm['name'] for cm in methods
+        if any(t.strip().split('\\')[-1] in shield_types
+               for c in re.findall(r'catch\s*\(([^)$]*)', cm['body']) for t in c.split('|') if t.strip())
+    }
     for m in methods:
         body = m['body']
         # Find calls of shape $this->prop->method(...) which is a proxy for "calls a service"
@@ -9519,9 +9529,33 @@ for fp in files:
         # DecisionAdviceServiceInterface::find() declares, and was reported
         # only because the call is named `find`. No declaration, or a type
         # left uncaught, keeps the finding.
+        # A CLOSURE HANDED TO A CATCHING HELPER IS NOT AN UNHANDLED CALL.
+        # `$this->loaded(load: fn () => $this->objectService->find(...))` runs
+        # the find inside loaded()'s try/catch (Throwable): the method this
+        # gate reads holds the call's text but not its execution. Only a
+        # closure passed straight to a method of THIS class that catches a
+        # tracked exception or a superset counts; a closure handed to any
+        # other callable, or returned, keeps its finding.
+        shielded = []
+        for hm in re.finditer(r'\$this->(\w+)\s*\(', body):
+            if hm.group(1) not in catching:
+                continue
+            depth, q = 0, hm.end() - 1
+            while q < len(body):
+                if body[q] == '(':
+                    depth += 1
+                elif body[q] == ')':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                q += 1
+            args = body[hm.end():q]
+            if re.search(r'\b(fn|function)\s*\(', args):
+                shielded.append((hm.end(), q))
         risky_calls = [
-            (prop, name) for prop, name in re.findall(r'\$this->(\w+)->(\w+)\s*\(', body)
-            if RISKY.match(name)
+            (rm.group(1), rm.group(2)) for rm in re.finditer(r'\$this->(\w+)->(\w+)\s*\(', body)
+            if RISKY.match(rm.group(2))
+            and not any(lo <= rm.start() < hi for lo, hi in shielded)
         ]
         risky = any(not _declared_throws_caught(src, prop, name, body) for prop, name in risky_calls)
         if risky:
