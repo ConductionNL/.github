@@ -10534,10 +10534,59 @@ jobs:
         with:
           path: app
           persist-credentials: false
-          # fetch-depth: 0 is REQUIRED, not an optimisation. The gates are
-          # diff-scoped; a shallow clone has no base branch to diff against, so
-          # the base would not resolve and the run would (correctly) exit 99.
-          fetch-depth: 0
+          # One commit only. `fetch-depth: 0` fetched every branch of the repo
+          # (10,465 new branches on ConductionNL/openregister, 16 minutes of a
+          # 20-minute limit, ConductionNL/.github#1225), so both attempts of
+          # the job were cancelled with no verdict. The branches the gates
+          # diff against are fetched by name in the next step instead.
+          fetch-depth: 1
+
+      # The gates are diff-scoped; a clone with no base branch has nothing to
+      # diff against, the base would not resolve and the run would (correctly)
+      # exit 99. So the base is fetched here, with full history for the merge
+      # base, and only the branches a gate can name: the PR's target, the
+      # mainline chain the package falls back on, and the release line a
+      # promotion is judged against. A branch the repo does not have is
+      # skipped; one the gates need and cannot find still fails the run in
+      # the gates, as before. The token is passed for this one command and
+      # never written to disk (the job keeps `persist-credentials: false`).
+      - name: Fetch the branches the gates diff against
+        env:
+          GIT_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -u
+          AUTH="$(printf 'x-access-token:%s' "${GIT_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${AUTH}"
+          git_fetch() {
+            git -C app -c "http.extraheader=AUTHORIZATION: basic ${AUTH}" fetch --no-tags --quiet "$@"
+          }
+          # The first branch fetched also completes the history of the
+          # checked-out commit (`--unshallow` with an explicit refspec fetches
+          # only that refspec), so the merge base of head and base can be found.
+          DEEPEN=""
+          if [ "$(git -C app rev-parse --is-shallow-repository)" = "true" ]; then DEEPEN="--unshallow"; fi
+          for b in "${BASE_REF:-}" development main master beta; do
+            [ -n "${b}" ] || continue
+            case "${b}" in
+              *[!A-Za-z0-9._/-]*) echo "::warning::skipping branch name with unexpected characters"; continue ;;
+            esac
+            if git_fetch ${DEEPEN} origin "+refs/heads/${b}:refs/remotes/origin/${b}"; then
+              DEEPEN=""
+            else
+              echo "origin has no branch ${b}, or it could not be fetched; continuing"
+            fi
+          done
+          if [ -n "${DEEPEN}" ]; then
+            git_fetch --unshallow origin "$(git -C app rev-parse HEAD)" || echo "::warning::could not complete the history"
+          fi
+          # A push is judged from the previous tip; it may no longer be on a branch.
+          if [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            git_fetch origin "${EVENT_BEFORE}" || echo "previous tip ${EVENT_BEFORE} could not be fetched; continuing"
+          fi
+          echo "Branches present for the gates:"
+          git -C app for-each-ref --format='  %(refname:short)' refs/remotes/origin
 
       - name: Checkout conduction/hydra-gates
         uses: actions/checkout@v4
