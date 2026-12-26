@@ -1596,6 +1596,49 @@ jobs:
         if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
+      # Inputs the diff-scoped psalm and phpstan runs need beyond the changed
+      # files, written to RUNNER_TEMP. A step of their own keeps the run step
+      # below under the size tripwire (scripts/assert-run-steps-resolvable.py).
+      - name: Prepare diff-scope inputs
+        if: ${{ needs.changes.outputs.php_run != 'false' && needs.changes.outputs.scope == 'diff' && needs.changes.outputs.php_files != '*' }}
+        env:
+          PHP_FILES: ${{ needs.changes.outputs.php_files }}
+        run: |
+          mapfile -t LIB < <(printf '%s\n' "${PHP_FILES:-}" | grep '^lib/' || true)
+          [ "${#LIB[@]}" -gt 0 ] || exit 0
+          # PHPStan counts a trait's reads of a private property or constant
+          # only when the trait file is analysed, so its diff run adds every
+          # trait. A trait alone yields no findings: it is checked only in the
+          # context of a class.
+          grep -rlE --include='*.php' '^[[:space:]]*trait[[:space:]]+[A-Za-z_]' lib > "$RUNNER_TEMP/php-traits.txt" || true
+          # findUnusedBaselineEntry would call every baseline entry of an
+          # unanalysed file unused, so psalm's subset run gets the entries of
+          # its own files only. Psalm also turns dead-code detection off when
+          # it is given files, so those entries would read as unused: drop them.
+          base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
+          if [ -n "$base" ] && [ -f "$base" ]; then
+            python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' || rm -f "$RUNNER_TEMP/psalm-diff-baseline.xml"
+          import sys
+          import xml.etree.ElementTree as ET
+          tree = ET.parse(sys.argv[1])
+          keep = set(sys.argv[3:])
+          dead = {"UnusedClass", "UnusedMethod", "PossiblyUnusedMethod", "UnusedProperty",
+                  "PossiblyUnusedProperty", "UnusedReturnValue", "PossiblyUnusedReturnValue",
+                  "PossiblyUnusedParam"}
+          root = tree.getroot()
+          for f in list(root.findall("file")):
+              if f.get("src") not in keep:
+                  root.remove(f)
+                  continue
+              for issue in list(f):
+                  if issue.tag in dead:
+                      f.remove(issue)
+              if len(f) == 0:
+                  root.remove(f)
+          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
+          PYEOF
+          fi
+
       - name: Run ${{ matrix.tool }}
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
@@ -1820,23 +1863,10 @@ jobs:
               fi
               require_script psalm "the enable-psalm input" || return 1
               if [ "$DIFF" = true ]; then
-                # findUnusedBaselineEntry would call every baseline entry of an
-                # unanalysed file unused, so the subset run gets the baseline
-                # entries of its own files only.
-                local base extra=()
-                base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
-                if [ -n "$base" ] && [ -f "$base" ] && [ "${#LIB[@]}" -gt 0 ]; then
-                  python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' && extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
-          import sys
-          import xml.etree.ElementTree as ET
-          tree = ET.parse(sys.argv[1])
-          keep = set(sys.argv[3:])
-          root = tree.getroot()
-          for f in list(root.findall("file")):
-              if f.get("src") not in keep:
-                  root.remove(f)
-          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
-          PYEOF
+                # The subset baseline comes from "Prepare diff-scope inputs".
+                local extra=()
+                if [ -f "$RUNNER_TEMP/psalm-diff-baseline.xml" ]; then
+                  extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
                 fi
                 on_lib psalm "${extra[@]}" || return $?
                 return 0
@@ -1850,6 +1880,12 @@ jobs:
               fi
               require_script phpstan "the enable-phpstan input" || return 1
               if [ "$DIFF" = true ]; then
+                # The traits under lib/ come from "Prepare diff-scope inputs".
+                if [ "${#LIB[@]}" -gt 0 ] && [ -f "$RUNNER_TEMP/php-traits.txt" ]; then
+                  local -a CHANGED_LIB=("${LIB[@]}")
+                  local -a LIB
+                  mapfile -t LIB < <(sort -u <(printf '%s\n' "${CHANGED_LIB[@]}") "$RUNNER_TEMP/php-traits.txt")
+                fi
                 on_lib phpstan || return $?
                 return 0
               fi
