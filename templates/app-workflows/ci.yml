@@ -16,6 +16,10 @@ on:
   # (quality.yml `scope: auto`).
   release:
     types: [published]
+  # Issue triage lives here behind its own event types (ADR-141 Decision 1):
+  # an `issues` event runs the triage job and nothing else.
+  issues:
+    types: [opened, labeled]
   workflow_dispatch:
     inputs:
       scope:
@@ -23,12 +27,18 @@ on:
         type: choice
         options: [full, diff]
         default: full
+      backlog-existing:
+        description: "Also triage every existing untriaged open issue."
+        type: boolean
+        default: false
   schedule:
     - cron: '@@CRON@@'
     - cron: '@@NIGHTLY_CRON@@'
 
+# An `issues` run is a group of its own, as in the standalone issue-triage.yml
+# it replaces: no triage run ever cancels another.
 concurrency:
-  group: ci-${{ github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}
+  group: ci-${{ github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}${{ github.event_name == 'issues' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
@@ -40,6 +50,7 @@ jobs:
   # run=false, so every leg and the Quality Report report skipped instead of
   # pending (ADR-144).
   quality:
+    if: github.event_name != 'issues'
     permissions:
       contents: write
       actions: write
@@ -73,7 +84,7 @@ jobs:
 
   checks:
     # A draft pull request runs no CI (ADR-144).
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name != 'issues' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     permissions:
       contents: read
       security-events: write
@@ -81,3 +92,17 @@ jobs:
     uses: ConductionNL/.github/.github/workflows/ci.yml@@@PIN@@
     with:
 @@CHECKS_WITH@@
+
+  # Issue triage: a new or relabelled issue, or a manual run that asks for the
+  # backlog. Assigns nobody: the pool refines triage issues into stories.
+  triage:
+    if: github.event_name == 'issues' || (github.event_name == 'workflow_dispatch' && inputs.backlog-existing)
+    permissions:
+      issues: write
+      contents: read
+    uses: ConductionNL/.github/.github/workflows/issue-triage.yml@@@PIN@@
+    with:
+@@TRIAGE_WITH@@
+      backlog-existing: ${{ github.event_name == 'workflow_dispatch' && inputs.backlog-existing || false }}
+    secrets:
+      PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}

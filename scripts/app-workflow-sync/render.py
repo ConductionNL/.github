@@ -14,6 +14,9 @@ The config (the app's .github/workflow-sync.yml) holds facts only:
     quality:   {...}   # the `with:` of quality.yml, verbatim; app-name required
     checks:    {...}   # the `with:` of the orchestrator ci.yml (optional keys)
     release:   {...}   # extra `with:` for release.yml (e.g. previous-app-id)
+    triage:    {...}   # the `with:` of issue-triage.yml (optional; app-name
+                       # defaults to quality.app-name, e.g. versioniq's frozen
+                       # `app-versions`)
     keep:      [...]   # workflow file names the sync leaves alone
 """
 import argparse
@@ -28,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
 CALLERS = ('ci.yml', 'release.yml', 'mirror.yml', 'resolve-review-threads.yml')
 CHECKS_KEYS = {'php-version', 'codeql-languages', 'l10n'}
+TRIAGE_KEYS = {'app-name', 'project-number', 'project-owner'}
 
 
 def with_block(mapping, indent):
@@ -67,11 +71,20 @@ def render(config, pin):
     checks.update(extra)
     release = {'branch-model': 'main', 'app-name': app}
     release.update(config.get('release') or {})
+    # No `triage-assignee` and no `backlog-existing`: triage assigns nobody,
+    # and the template sets the backlog flag from the manual run's input.
+    triage = {'app-name': app}
+    extra = dict(config.get('triage') or {})
+    unknown = set(extra) - TRIAGE_KEYS
+    if unknown:
+        raise ValueError(f'unknown triage keys: {sorted(unknown)}')
+    triage.update(extra)
 
     values = {
         '@@QUALITY_WITH@@': with_block(quality, 6),
         '@@CHECKS_WITH@@': with_block(checks, 6),
         '@@RELEASE_WITH@@': with_block(release, 6),
+        '@@TRIAGE_WITH@@': with_block(triage, 6),
         '@@CRON@@': weekly_cron(app),
         '@@NIGHTLY_CRON@@': nightly_cron(app),
         '@@PIN@@': pin,

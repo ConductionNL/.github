@@ -93,6 +93,62 @@ class RenderTest(unittest.TestCase):
                 open(os.path.join(d, n), 'w').close()
             self.assertEqual(render.deletions(d, ['packages.yml']), ['code-quality.yml', 'l10n.yml'])
 
+    def test_triage_job_calls_issue_triage_at_the_pin(self):
+        on = self.ci[True]
+        self.assertEqual(on['issues'], {'types': ['opened', 'labeled']})
+        job = self.ci['jobs']['triage']
+        self.assertEqual(job['uses'], 'ConductionNL/.github/.github/workflows/issue-triage.yml@' + PIN)
+        self.assertEqual(job['with']['app-name'], 'dossiq')
+        self.assertEqual(job['secrets'], {'PROJECT_TOKEN': '${{ secrets.PROJECT_TOKEN }}'})
+        self.assertEqual(job['permissions'], {'issues': 'write', 'contents': 'read'})
+
+    def test_triage_assigns_nobody(self):
+        # The b450b528 behaviour: no triage-assignee, so a new story is assigned to nobody.
+        self.assertNotIn('triage-assignee', self.ci['jobs']['triage']['with'])
+        cfg = load('dossiq.workflow-sync.yml')
+        cfg['triage'] = {'triage-assignee': 'someone'}
+        with self.assertRaises(ValueError):
+            render.render(cfg, PIN)
+
+    def test_an_issues_event_runs_only_the_triage_job(self):
+        jobs = self.ci['jobs']
+        self.assertEqual(jobs['triage']['if'],
+                         "github.event_name == 'issues' || "
+                         "(github.event_name == 'workflow_dispatch' && inputs.backlog-existing)")
+        for name, job in jobs.items():
+            if name == 'triage':
+                continue
+            cond = job.get('if', '')
+            self.assertTrue("github.event_name != 'issues'" in cond
+                            or cond == "github.event_name == 'pull_request'", (name, cond))
+
+    def test_a_manual_run_can_triage_the_backlog(self):
+        inputs = self.ci[True]['workflow_dispatch']['inputs']
+        self.assertEqual(inputs['backlog-existing'], {'description': 'Also triage every existing untriaged open issue.',
+                                                     'type': 'boolean', 'default': False})
+        self.assertIn("inputs.backlog-existing", self.ci['jobs']['triage']['with']['backlog-existing'])
+        # The orchestrator legs still run on a manual run.
+        self.assertNotIn('workflow_dispatch', self.ci['jobs']['checks']['if'])
+        self.assertNotIn('workflow_dispatch', self.ci['jobs']['quality']['if'])
+
+    def test_issue_runs_do_not_cancel_each_other(self):
+        self.assertIn("github.event_name == 'issues' && format('-{0}', github.run_id)", self.ci['concurrency']['group'])
+
+    def test_a_renamed_app_keeps_its_frozen_triage_name(self):
+        cfg = load('dossiq.workflow-sync.yml')
+        cfg['quality']['app-name'] = 'versioniq'
+        cfg['triage'] = {'app-name': 'app-versions'}
+        ci = yaml.safe_load(render.render(cfg, PIN)['ci.yml'])
+        self.assertEqual(ci['jobs']['triage']['with']['app-name'], 'app-versions')
+        self.assertEqual(ci['jobs']['quality']['with']['app-name'], 'versioniq')
+
+    def test_the_old_issue_triage_file_is_deleted_unless_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ('ci.yml', 'issue-triage.yml', 'packages.yml'):
+                open(os.path.join(d, n), 'w').close()
+            self.assertEqual(render.deletions(d, load('dossiq.workflow-sync.yml')['keep']), ['issue-triage.yml'])
+            self.assertEqual(render.deletions(d, ['packages.yml', 'issue-triage.yml']), [])
+
     def test_nightly_cron_is_stable_daily_and_apart_from_the_weekly_slot(self):
         nightly = render.nightly_cron('dossiq').split()
         self.assertEqual(render.nightly_cron('dossiq'), render.nightly_cron('dossiq'))
