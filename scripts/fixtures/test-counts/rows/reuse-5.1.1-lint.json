@@ -1,0 +1,88 @@
+{
+  "lint_version": "1.0",
+  "reuse_spec_version": "3.3",
+  "reuse_tool_version": "5.1.1",
+  "files": [
+    {
+      "path": "lib/complete.py",
+      "copyrights": [
+        {
+          "value": "SPDX-FileCopyrightText: 2026 Conduction B.V.",
+          "source": "lib/complete.py",
+          "source_type": "file-header"
+        }
+      ],
+      "spdx_expressions": [
+        {
+          "value": "MIT",
+          "source": "lib/complete.py",
+          "source_type": "file-header"
+        }
+      ]
+    },
+    {
+      "path": "lib/no-licence.py",
+      "copyrights": [
+        {
+          "value": "SPDX-FileCopyrightText: 2026 Conduction B.V.",
+          "source": "lib/no-licence.py",
+          "source_type": "file-header"
+        }
+      ],
+      "spdx_expressions": []
+    },
+    {
+      "path": "lib/bare.py",
+      "copyrights": [],
+      "spdx_expressions": []
+    },
+    {
+      "path": "lib/no-copyright.py",
+      "copyrights": [],
+      "spdx_expressions": [
+        {
+          "value": "EUPL-1.2",
+          "source": "lib/no-copyright.py",
+          "source_type": "file-header"
+        }
+      ]
+    }
+  ],
+  "non_compliant": {
+    "missing_licenses": {
+      "EUPL-1.2": [
+        "/data/lib/no-copyright.py"
+      ]
+    },
+    "unused_licenses": [
+      "Apache-2.0"
+    ],
+    "deprecated_licenses": [],
+    "bad_licenses": {},
+    "licenses_without_extension": {},
+    "missing_copyright_info": [
+      "/data/lib/no-copyright.py",
+      "/data/lib/bare.py"
+    ],
+    "missing_licensing_info": [
+      "/data/lib/no-licence.py",
+      "/data/lib/bare.py"
+    ],
+    "read_errors": []
+  },
+  "summary": {
+    "used_licenses": [
+      "EUPL-1.2",
+      "MIT"
+    ],
+    "files_total": 4,
+    "files_with_copyright_info": 2,
+    "files_with_licensing_info": 2,
+    "compliant": false
+  },
+  "recommendations": [
+    "Fix missing licenses: For at least one of the license identifiers provided by the 'SPDX-License-Identifier' tags, there is no corresponding license text file in the 'LICENSES' directory. For SPDX license identifiers, you can simply run 'reuse download --all' to get any missing ones. For custom licenses (starting with 'LicenseRef-'), you need to add these files yourself.",
+    "Fix unused licenses: At least one of the license text files in 'LICENSES' is not referenced by any file, e.g. by an 'SPDX-License-Identifier' tag. Please make sure that you either tag the accordingly licensed files properly, or delete the unused license text if you are sure that no file or code snippet is licensed as such.",
+    "Fix missing copyright/licensing information: For one or more files, the tool cannot find copyright and/or licensing information. You typically do this by adding 'SPDX-FileCopyrightText' and 'SPDX-License-Identifier' tags to each file. The tutorial explains additional ways to do this: <https://reuse.software/tutorial/>"
+  ]
+}

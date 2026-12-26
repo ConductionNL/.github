@@ -1,0 +1,11 @@
+Analysing /home/runner/work/myapp/myapp/nextcloud/apps/myapp/lib/Service/ExportService.php
+ 4 errors
+    line   45: OC_Util - Static method of private class must not be called
+    line   52: OC_Util - Static method of private class must not be called
+    line   88: OC_App - Static method of private class must not be called
+    line  120: OC_Helper - Static method of private class must not be called
+Analysing /home/runner/work/myapp/myapp/nextcloud/apps/myapp/lib/Db/Item_Mapper.php
+ 2 errors
+    line   17: OC_DB - Import of private class
+    line   61: OC_DB - Static method of private class must not be called
+App is not compliant

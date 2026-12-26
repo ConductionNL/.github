@@ -329,6 +329,13 @@ interface ObjectServiceInterface {
 	/**
 	 * Persist many objects in one bulk operation.
 	 *
+	 * Update semantics: a row whose uuid names a stored object updates it with
+	 * the properties the row carries (an explicit null clears one) and keeps
+	 * every property the row omits, whatever else is in the batch (the result
+	 * says `updateMode: "merge"`). saveObject() replaces instead and
+	 * patchObject() merges. Properties the schema does not declare are not
+	 * stored; the result lists them per uuid under `droppedProperties`.
+	 *
 	 * @param array           $objects       The objects to store.
 	 * @param BulkSaveOptions $options       The register and schema for rows that name none (id, UUID
 	 *                                       or slug), whether to validate against the schema, whether
@@ -598,6 +605,13 @@ interface ObjectServiceInterface {
 
 	/**
 	 * Find an object without emitting audit or read events.
+	 *
+	 * Only for a read the audit trail already covers or that serves no one:
+	 * a re-read inside a write that is itself audited, a system job, or a
+	 * lookup that hands nothing on. A read whose object is served to a
+	 * caller uses find(). Every caller in lib/ is listed, with its reason, in
+	 * tests/Unit/Architecture/UnauditedReadCallersTest.php, which fails on a
+	 * new one.
 	 *
 	 * @param string                 $id            Object id, UUID or slug.
 	 * @param ObjectFindOptions|null $options       Register, schema, extend and files; render and audit are ignored.

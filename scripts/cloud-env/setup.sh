@@ -84,4 +84,58 @@ if [ -d "$K/memory" ]; then
 	ln -sfn "$K/openspec/architecture" "$HOME/adr"
 fi
 
+# 7. Permissions (Ruben, 25 Dec 2026): auto mode refused many workers' review posts and merges, and the coordinator
+#    round's merge, so exactly these commands are allowed explicitly: posting a review and merging through the review
+#    gate, and the coordinator's three merge scripts. Each applies the review gate itself.
+python3 - <<'PY' || echo "setup: permission rules failed"
+import json, os
+p = os.path.expanduser("~/.claude/settings.json")
+os.makedirs(os.path.dirname(p), exist_ok=True)
+try:
+    s = json.load(open(p))
+except (OSError, ValueError):
+    s = {}
+allow = s.setdefault("permissions", {}).setdefault("allow", [])
+rules = [f"Bash(python3 {d}bin/review-queue.py {cmd}:*)" for cmd in ("post", "merge") for d in ("", "~/st/")]
+# The coordinator round's merge scripts (Ruben, 25 Dec 2026): only Ruben's admin account can merge past the ruleset;
+# a worker's own GitHub user cannot, whatever it runs.
+rules += [f"Bash({d}bin/{x}:*)" for x in ("pool-merge.sh", "cloud/stream-merge.sh", "cloud/feature-promote.sh") for d in ("", "~/st/")]
+for rule in rules:
+    if rule not in allow:
+        allow.append(rule)
+# No "Generated with Claude Code" footer or co-author line in commits, PRs and comments (Ruben, 25 Dec 2026).
+s["attribution"] = {"commit": "", "pr": ""}
+s["includeCoAuthoredBy"] = False
+json.dump(s, open(p, "w"), indent=2)
+PY
+
+# 8. The account's own GitHub token (Ruben, 25 Dec 2026): each worker account's environment holds a fine-grained
+#    personal access token in the variable PAT. A small gh wrapper in /usr/local/bin makes every gh call use it
+#    (GH_TOKEN), whatever kind of shell runs it: the agent's Bash calls are non-interactive and never read .bashrc.
+#    The wrapper only references $PAT; the token is never printed or written to a file. Without PAT, gh is unchanged.
+real_gh=$(type -a -P gh 2>/dev/null | grep -v '^/usr/local/bin/gh$' | head -1)
+if [ -n "$real_gh" ]; then
+	cat > /usr/local/bin/gh <<WRAP
+#!/bin/sh
+# gh wrapper (ConductionNL/.github scripts/cloud-env/setup.sh): use the account's own token when PAT is set.
+[ -n "\${PAT:-}" ] && export GH_TOKEN="\$PAT" GITHUB_TOKEN="\$PAT"
+exec $real_gh "\$@"
+WRAP
+	chmod 755 /usr/local/bin/gh
+	echo "setup: gh wrapper uses PAT when present ($([ -n "${PAT:-}" ] && echo present || echo absent))"
+else
+	echo "setup: gh not found, no wrapper"
+fi
+
+# 9. A running Nextcloud with OpenRegister (ConductionNL/.github#1215): installs /opt/nextcloud-35 on SQLite, enables
+#    OpenRegister (the session's built checkout, else the latest release) and writes /opt/stack/enable-app.sh,
+#    serve.sh and occ.sh. Capped at 3 minutes; a failure only logs a warning. Measured 25 Dec 2026: about 35 seconds.
+S=$(mktemp)
+if curl -fsSL https://raw.githubusercontent.com/ConductionNL/.github/main/scripts/cloud-env/stack.sh -o "$S"; then
+	timeout 180 bash "$S" || echo "setup: stack step stopped or failed (see above)"
+else
+	echo "setup: stack script download failed"
+fi
+rm -f "$S"
+
 echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing), knowledge $(git -C "$K" log -1 --format=%h 2>/dev/null || echo missing)"

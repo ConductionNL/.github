@@ -71,7 +71,8 @@ PLAN_ENV = {"DURATIONS_FILE": "", "DURATIONS_SHA256": "", "CONFIG": "", "OUT": "
 # Keep the first part only: the merge a dropped part would produce.
 DROP = ("$merged->merge($part);", "// dropped")
 # The part of the `phpunit` job's COVERAGE_CACHE_KEY that is `shards` when sharded.
-CACHE_KEY_FLAVOUR = "${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}"
+CACHE_KEY_FLAVOUR = ("${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1"
+                     " && 'shards') || matrix.database }}")
 
 
 def cache_key_failure(workflow: Path) -> str | None:

@@ -28,7 +28,9 @@ The cost is not the file count. It is that a fleet rule lives in 20 places, each
 | `ci.yml` | `pull_request` to `main`/`stable*`, `push` to `main`/`stable*`, `workflow_dispatch`, one weekly `schedule` | the orchestrator (Decision 2) |
 | `release.yml` | `push` to `main`, `release` | `release.yml` here |
 | `mirror.yml` | `push` to `main`/`stable*`, tags | `mirror-to-codeberg.yml` here |
+| `resolve-review-threads.yml` | `pull_request_review_comment` (created), `pull_request_review` (submitted) | `resolve-review-threads.yml` here |
 
+- `resolve-review-threads.yml` was added on 26 Dec 2026 as a fourth caller. Its review events cannot live in `ci.yml`: that file's concurrency group cancels the pull request's CI run on every new event, so each review comment would cancel CI. It resolves review threads for the reviewer who opened them (a `/resolve` reply or an approval), because cloud agent sessions cannot call GraphQL.
 - No other branch triggers CI. A `feature/*` branch is tested through its pull request, never by its own push.
 - `issue-triage` and `backport` move to this repository as organisation-level automation, or into `ci.yml` behind their own event types; they are not a reason for a fourth file.
 - An app-specific check (openregister's `object-write-budget`, `richdocuments-contract`, integriq's `connector-extension-kit`) becomes an orchestrator leg switched on by an input, not an extra caller. An app that cannot express its check that way records why in its own repository, and the sync (Decision 4) leaves that file alone only if it is listed in the app's `.github/workflow-sync.yml` `keep:` list.

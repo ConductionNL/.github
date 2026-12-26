@@ -8,7 +8,10 @@ The Quality Report shows `passed/run` behind each test row. Four inline
 programs in quality.yml produce it: one "Record test counts" step each in the
 phpunit, newman and playwright jobs, which parse the tool's own output, and
 "Compute test counts" in the report job, which turns the recorded files into
-the cell. Each one reads a format another project owns, and a misreading is
+the cell. The same step builds the Hydra gates cell from the gate runner's
+gates.json, and "Compute row details" builds the Security, License,
+app:check-code, REUSE, lockfile sync and axe cells from the small JSON file
+each of those jobs writes. Each one reads a format another project owns, and a misreading is
 silent: Newman's `stats.assertions.pending` looks like a skip count and is 0 at
 the end of every run, so a skipped assertion read as a passed one.
 
@@ -37,6 +40,35 @@ FIXTURES (scripts/fixtures/test-counts/), all real tool output:
                                `globalTimeout: 4000` one test interrupted by the
                                timeout and one never started.
 
+  rows/                        The producers behind the row cells, run on what
+                               each tool prints:
+    composer-2.10-audit.txt      `composer audit --format=plain
+                                 --abandoned=report`, composer 2.10.2: six
+                                 advisories, one abandoned package.
+    composer-audit-ignored.txt   The same, from an integriq CI run: one
+                                 advisory the app ignores on purpose.
+    npm-10.8-audit-critical.txt  `npm audit --audit-level=critical --omit=dev`,
+                                 npm 10.8.2: "2 critical severity
+                                 vulnerabilities".
+    npm-11.21-audit-high.txt     The same from an opencatalogi CI run, npm
+                                 11.21.3: high and moderate only.
+    npm-10.8-audit-clean.txt     "found 0 vulnerabilities".
+    npm-10.8-ci-desync.txt       `npm ci --dry-run` on a package.json ahead of
+                                 its lockfile. Only npm's debug-log path line
+                                 was removed.
+    reuse-5.1.1-lint.json        `reuse lint --json` from the pinned
+                                 fsfe/reuse:5.1.1 image, on a tree with one file
+                                 of each kind: complete, no copyright, no
+                                 licence, neither, plus an unused licence text.
+    check-code-nc35-not-defined.log
+                                 occ on Nextcloud 35, where app:check-code no
+                                 longer exists.
+    check-code-stable21-format.log
+                                 NOT captured: app:check-code last reported
+                                 findings in Nextcloud 21, so this is written
+                                 from that release's CheckCode.php format
+                                 strings ("Analysing <file>", " <n> errors").
+
 --positive-control applies a battery of mutations to the extracted programs,
 each one re-introducing a known defect, and requires the case named for it to
 go red. A suite whose clean pass survives a mutation is not reading the
@@ -47,7 +79,7 @@ parser. The case `playwright-agrees-with-gate` runs the gate's own collect()
 on the same report and requires the two to agree.
 
 Usage:  test-quality-test-counts.py [--positive-control] [workflow.yml]
-Needs:  python3 with PyYAML.
+Needs:  python3 with PyYAML; bash and jq for the shell producers.
 Exit:   0 all assertions hold, 1 at least one failed.
 """
 
@@ -78,10 +110,23 @@ STEPS = {
     "newman": "test-counts-newman",
     "playwright": "test-counts-playwright",
     "compute": "test-counts",
+    # The report job's cells for Security, License, app:check-code, REUSE,
+    # lockfile sync and the axe gate, from each job's small JSON file.
+    "rows": "row-details",
     # The nextcloud-matrix job's resolver for database-install-matrix. Its
     # output is the phpunit job's `include:` list and the EXTRA_LEGS the
     # phpunit program subtracts, so it decides every leg's `total`.
     "legs": "database-legs",
+    # The producers behind the row cells: they read the tool's own output
+    # and write the JSON file "Compute row details" reads. `job/id` where
+    # the step id is not unique in the workflow.
+    "check_code": "app-check-code/check",
+    "reuse_counts": "reuse-counts",
+}
+# The producers written in shell: (step, the functions it defines, in order).
+SHELL_STEPS = {
+    "security": ("audit", ["count_of", "composer_counts", "npm_counts"]),
+    "lockfile": ("lockfile-sync/check", ["desync_lines"]),
 }
 BLOB = re.compile(r"(data:application/zip;base64,)([A-Za-z0-9+/=]+)")
 
@@ -98,9 +143,13 @@ MUTATIONS = [
     ("phpunit", 'shard["groups"] = ', "_ = ",
      "phpunit-sharded-groups", "a shard recorded without the matrix's legs"),
     ("compute", "crashed.append(dict(", "missing.append(str(",
-     "playwright-crashed-shard", "a crashed shard left out of the lines"),
-    ("compute", "bullets = shard_lines(legs, crashed, 1)", "pass",
+     "cell-sharded-all-crashed", "a crashed shard left out of the lines"),
+    ("compute", "lines = shard_lines(legs, crashed, 1, mark=mark, tail=tail)", "lines = []",
      "playwright-sharded-failing", "Playwright's failing shards not named"),
+    ("compute", 'lines = [line[len(mark) + 1:] if line.startswith(mark + " ") else line for line in lines]', "pass",
+     "cell-end-to-end", "the row's own ❌ repeated on every line below it"),
+    ("compute", "head, lines = lines[0], lines[1:]", "pass",
+     "cell-sharded-all-crashed", "a cell without counts that starts with an empty line"),
     ("compute", 'failed = [r for r in rows if r.get("shard") and (r["failed"] or r.get("job_failed"))]', "failed = []",
      "cell-sharded-failing-shard", "a failing shard not named in the cell"),
     ("compute", '(r["failed"] or r.get("job_failed"))', 'r["failed"]',
@@ -115,8 +164,8 @@ MUTATIONS = [
      "cell-sharded-green", "a sharded leg's shards read as separate legs"),
     ("phpunit", 'if os.environ.get("SHARDS"):', "if False:",
      "phpunit-sharded", "a shard's count recorded without its shard"),
-    ("compute", " and len(legs) >= expected and ", " and ",
-     "cell-missing-leg", "a leg with no file still reads as a complete matrix"),
+    ("compute", 'if result == "failure" and not lines:', 'if result == "failure":',
+     "cell-missing-leg", "a leg with no file read as every test passing"),
     ("playwright", 'tally["skipped" if deliberate(test) else "not_run"] += 1', 'tally["skipped"] += 1',
      "playwright-real", "every `skipped` outcome counted as a deliberate skip"),
     ("playwright", 'if result.get("status") == "interrupted":', "if False:",
@@ -139,6 +188,60 @@ MUTATIONS = [
      "cell-playwright-green", "a shard without a suite_failed mark read as failed"),
     ("compute", 'if os.environ.get("PLAYWRIGHT_RESULT") == "success":', "if True:",
      "cell-playwright-nonblocking-red-job", "a red job's row says its failed suite does not block"),
+    ("compute", 'if isinstance(g.get("findings"), int) else ": see its log"', 'if False else ": see its log"',
+     "hydra-failing", "a failed gate's finding count not named"),
+    ("compute", 'finish(result, f"{len(passed)}/{total}", lines)', 'finish(result, f"{len(passed) + len(warned)}/{total}", lines)',
+     "hydra-advisory", "a non-blocking gate counted as passed"),
+    ("compute", '("⏭️", "did not run", not_run, name)', '("⏭️", "did not run", [], name)',
+     "hydra-coverage", "the gates that did not run not named"),
+    ("compute", 'if result == "failure" and not failed and not not_run:', "if False:",
+     "hydra-other-reason", "a red gates job with every gate green shown as a plain count"),
+    ("compute", 'lines.append(f"• … and {len(items) - 8} more gates")', "pass",
+     "hydra-many", "gates past the eighth dropped without a count"),
+    ("rows", 'if not audit.get("audited"):', "if False:",
+     "rows-security-not-audited", "an audit that never ran shown as a pass"),
+    ("rows", 'if audit.get("reason") == "disabled":', "if False:",
+     "rows-security-disabled", "a disabled toolchain shown as not audited"),
+    ("rows", "if not blocking:", "if False:",
+     "rows-reuse-nonblocking", "a non-blocking REUSE finding shown as ❌"),
+    ("rows", 'if counts.get("other"):', "if False:",
+     "rows-reuse-other", "lint findings outside the counted kinds hidden behind a full count"),
+    ("rows", 'word = "critical advisory" if eco == "npm" else "advisory"', 'word = "advisory"',
+     "rows-security-npm-critical", "npm's critical-only count read as every advisory"),
+    ("rows", 'if os.environ.get("LOCKFILE_BLOCKING") == "true":', "if True:",
+     "rows-lockfile-nonblocking", "a non-blocking lockfile desync shown as ❌"),
+    ("rows", 'if outcome == "success":\n        return "<br>".join(["✅ not blocking (`check-code',
+     'if False:\n        return "<br>".join(["✅ not blocking (`check-code',
+     "rows-check-code-nonblocking", "non-blocking check-code findings shown as ❌"),
+    ("rows", 'return f"✅ none serious or critical{rest}" if minor else "✅"', 'return "✅"',
+     "rows-axe-minor", "minor axe violations dropped from a green cell"),
+    ("rows", 'if not isinstance(audit, dict) or outcome not in ("success", "failure"):', "if not isinstance(audit, dict):",
+     "rows-security-cancelled", "a superseded Security job shown as a failed audit"),
+    ("rows", 'if not isinstance(found, dict) or outcome not in ("success", "failure"):\n        return ""\n'
+             '    if found.get("verdict") == "compliant":',
+     'if not isinstance(found, dict):\n        return ""\n    if found.get("verdict") == "compliant":',
+     "rows-check-code-cancelled", "a cancelled check-code job shown as compliant"),
+    ("rows", 'if not isinstance(found, dict) or outcome not in ("success", "failure"):\n        return ""\n'
+             '    if not found.get("report"):',
+     'if not isinstance(found, dict):\n        return ""\n    if not found.get("report"):',
+     "rows-axe-cancelled", "a cancelled axe job shown with its counts"),
+    ("rows", 'return re.sub(r"([\\\\`*_\\[\\]|])", r"\\\\\\1", html.escape(str(text), quote=False))', "return str(text)",
+     "rows-check-code-escaped", "a `|` from a file name splitting the table cell"),
+    ("rows", "why.get(found.get('reason'), 'see the log')", 'why["absent"]',
+     "rows-axe-rejected", "a rejected axe report blamed on the Playwright run"),
+    ("rows", "if not total:", "if False:",
+     "rows-license-empty", "a licence report that read nothing shown as all allowed"),
+    ("check_code", r'found = re.match(r"\s*(\d+) errors?\s*$", line)', r'found = re.match(r"(\d+) errors?$", line)',
+     "producer-check-code-findings", "occ's indented error count not read"),
+    ("reuse_counts", 'int(summary["files_total"]) - len(incomplete)', 'int(summary["files_with_licensing_info"])',
+     "producer-reuse", "files with a licence but no copyright counted as complete"),
+    ("security", "'Found [0-9]+ security vulnerability advisor'", "'Found [0-9]+ .*security vulnerability advisor'",
+     "producer-composer-ignored", "an advisory the app ignores counted as a finding"),
+    ("security", """total="$(count_of '^[0-9]+ .*vulnerabilit' "$summary")\"""",
+     """total="$(count_of '^[0-9]+ vulnerabilit' "$summary")\"""",
+     "producer-npm-critical", "npm's \"2 critical severity vulnerabilities\" summary read as no total"),
+    ("lockfile", "| sed -E 's/^npm (error|ERR!) //' ", "",
+     "producer-lockfile", "npm's `npm error` prefix kept in the cell's lines"),
     ("phpunit", 'total -= len(json.loads(os.environ.get("EXTRA_LEGS") or "[]"))', "pass",
      "phpunit-extra-database-legs", "install-only database legs counted as legs that owe a count"),
     ("legs", 'os.environ.get("INSTALL_MATRIX", "")', 'os.environ.get("TEST_MATRIX", "")',
@@ -166,19 +269,40 @@ MUTATIONS = [
 ]
 
 
-def extract(workflow: Path, step_id: str) -> str:
-    """Return the Python inside the `<<'PYEOF'` heredoc of the step with this id."""
+def step_run(workflow: Path, step_id: str) -> str:
+    """Return the `run:` of the step with this id, or `job/id` to look in one job only."""
     data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    job_key, _, step_id = step_id.rpartition("/")
+    jobs = data.get("jobs") or {}
+    if job_key:
+        jobs = {job_key: jobs.get(job_key) or {}}
     matches = [
         step
         # A YAML-aliased steps list (phpunit-canary) is the same object; count it once.
-        for job in {id(j.get("steps")): j for j in (data.get("jobs") or {}).values()}.values()
+        for job in {id(j.get("steps")): j for j in jobs.values()}.values()
         for step in (job.get("steps") or [])
         if step.get("id") == step_id
     ]
     if len(matches) != 1:
         raise SystemExit(f"FATAL: expected exactly one step with id {step_id!r} in {workflow}, found {len(matches)}.")
-    run = matches[0].get("run") or ""
+    return matches[0].get("run") or ""
+
+
+def shell_functions(workflow: Path, step_id: str, names: list[str]) -> str:
+    """Return these shell functions, as defined in the step's `run:`, one after another."""
+    run = step_run(workflow, step_id)
+    found = []
+    for name in names:
+        match = re.findall(rf"^{re.escape(name)}\(\) \{{\n.*?^\}}\n", run, re.M | re.S)
+        if len(match) != 1:
+            raise SystemExit(f"FATAL: step {step_id!r} defines {name}() {len(match)} times, not once.")
+        found.append(match[0])
+    return "".join(found)
+
+
+def extract(workflow: Path, step_id: str) -> str:
+    """Return the Python inside the `<<'PYEOF'` heredoc of the step with this id."""
+    run = step_run(workflow, step_id)
     if HEREDOC_OPEN not in run:
         raise SystemExit(f"FATAL: step {step_id!r} no longer opens a {HEREDOC_OPEN} heredoc.")
     lines = run.split(HEREDOC_OPEN, 1)[1].split("\n", 1)[1].split("\n")
@@ -210,6 +334,15 @@ class Runner:
             cwd=cwd, env={"PATH": "/usr/bin:/bin", **(env or {})}, capture_output=True, text=True,
         )
 
+    def shell(self, program: str, call: str, fixture: Path) -> subprocess.CompletedProcess:
+        """Call one of a shell program's functions on a fixture's text, stricter than the job runs it."""
+        d = self.case_dir(f"{program}-{fixture.stem}")
+        script = d / f"{program}.sh"
+        script.write_text(self.programs[program] + f'{call} "$(cat "$1")"\n', encoding="utf-8")
+        # The caller's PATH, for jq.
+        return subprocess.run(["bash", "-euo", "pipefail", str(script), str(fixture)],
+                              cwd=d, capture_output=True, text=True)
+
 
 def read_counts(d: Path) -> dict:
     files = sorted((d / "test-counts").glob("*.json"))
@@ -225,6 +358,22 @@ def compute(r: Runner, name: str, files: dict[str, dict], results: dict[str, str
     env = {"GITHUB_ENV": str(d / "github-env")}
     env.update({f"{k.upper()}_RESULT": v for k, v in results.items()})
     proc = r.run("compute", d, env=env)
+    cells: dict[str, str] = {}
+    if (d / "github-env").is_file():
+        for line in (d / "github-env").read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            cells[key] = value
+    return proc.returncode, cells, proc.stdout + proc.stderr
+
+
+def row_cells(r: Runner, name: str, files: dict[str, object], env: dict[str, str] | None = None) -> tuple[int, dict[str, str], str]:
+    """Run "Compute row details" over result files laid out as the report job downloads them."""
+    d = r.case_dir(name)
+    for rel, payload in files.items():
+        path = d / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+    proc = r.run("rows", d, env={"GITHUB_ENV": str(d / "github-env"), **(env or {})})
     cells: dict[str, str] = {}
     if (d / "github-env").is_file():
         for line in (d / "github-env").read_text(encoding="utf-8").splitlines():
@@ -477,38 +626,40 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                {"phpunit-a.json": phpunit_real, "newman.json": newman_real,
                                 "playwright-shard-1.json": playwright_real},
                                {"phpunit": "failure", "newman": "failure", "playwright": "failure"})
-    want = {"PHPUNIT_COUNTS": "2/3 · 1 skipped (counts from 1 of 4 legs)",
-            "NEWMAN_COUNTS": "1/2 · 1 skipped",
-            "PLAYWRIGHT_COUNTS": "1/2 · 2 skipped · 2 did not run"}
+    # Line 1 is passed of everything meant to run, skipped and did-not-run
+    # included; the row's own ❌ is never repeated on a line below it.
+    want = {"PHPUNIT_COUNTS": "2/4 · 1 skipped<br>1 failed test<br>no test report from 3 of 4 legs",
+            "NEWMAN_COUNTS": "1/3 · 1 skipped<br>1 failed assertion",
+            "PLAYWRIGHT_COUNTS": "1/6 · 2 skipped<br>1 failed test<br>⏭️ 2 did not run",
+            "HYDRA_COUNTS": ""}
     check("cell-end-to-end", code == 0 and cells == want, f"want {want}, got exit {code} {cells}\n{log}")
 
     # A green Playwright job whose suite failed under `e2e-blocking: false`
-    # reads as failed and not blocking, with or without counts, and sets the
-    # flag the report row and the census read. A green suite sets nothing.
+    # keeps the job's ✅ and puts the failures on a ⚠️ line, with or without
+    # counts, and sets the flag the census reads. A green suite sets nothing.
     code, cells, log = compute(r, "cell-playwright-nonblocking",
                                {"playwright-shard-1.json": playwright_nonblocking}, {"playwright": "success"})
-    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    want = "1/6 · 2 skipped<br>⚠️ 1 failed test, not blocking<br>⏭️ 2 did not run"
     check("cell-playwright-nonblocking",
-          cells.get("PLAYWRIGHT_NONBLOCKING") == "true"
-          and cell.startswith("suite failed, not blocking (`e2e-blocking: false`); 1/2"),
-          f"want the flag and 'suite failed, not blocking …; 1/2 …', got exit {code} {cells}\n{log}")
+          cells.get("PLAYWRIGHT_NONBLOCKING") == "true" and cells.get("PLAYWRIGHT_COUNTS") == want,
+          f"want the flag and {want!r}, got exit {code} {cells}\n{log}")
 
     code, cells, log = compute(r, "cell-playwright-nonblocking-no-counts",
                                {"playwright-shard-1.json": {"leg": "shard 1", "run": None, "total": 1, "suite_failed": True}},
                                {"playwright": "success"})
-    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    want = "not blocking (`e2e-blocking: false`)<br>⚠️ suite failed — no test report"
     check("cell-playwright-nonblocking-no-counts",
-          cells.get("PLAYWRIGHT_NONBLOCKING") == "true" and cell.startswith("suite failed, not blocking"),
-          f"want the flag and 'suite failed, not blocking' without counts, got exit {code} {cells}\n{log}")
+          cells.get("PLAYWRIGHT_NONBLOCKING") == "true" and cells.get("PLAYWRIGHT_COUNTS") == want,
+          f"want the flag and {want!r}, got exit {code} {cells}\n{log}")
 
     # A job red for another reason (the coverage threshold, skip discipline)
-    # blocks: the cell says the suite failed, but not that it does not block.
+    # blocks: the failures read as failures, nothing says "not blocking".
     code, cells, log = compute(r, "cell-playwright-nonblocking-red-job",
                                {"playwright-shard-1.json": playwright_nonblocking}, {"playwright": "failure"})
-    cell = cells.get("PLAYWRIGHT_COUNTS", "")
+    want = "1/6 · 2 skipped<br>1 failed test<br>⏭️ 2 did not run"
     check("cell-playwright-nonblocking-red-job",
-          "PLAYWRIGHT_NONBLOCKING" not in cells and cell.startswith("suite failed; 1/2") and "not blocking" not in cell,
-          f"want 'suite failed; 1/2 …' and no flag, got exit {code} {cells}\n{log}")
+          "PLAYWRIGHT_NONBLOCKING" not in cells and cells.get("PLAYWRIGHT_COUNTS") == want,
+          f"want {want!r} and no flag, got exit {code} {cells}\n{log}")
 
     code, cells, log = compute(r, "cell-playwright-green",
                                {"playwright-shard-1.json": leg("shard 1", 10, 10, total=1)}, {"playwright": "success"})
@@ -520,54 +671,59 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     check("cell-missing-leg", "1 of 2 legs" in cell and "no test failed" not in cell,
           f"want '1 of 2 legs' and no 'no test failed' note, got {cell!r}\n{log}")
 
+    # Neither leg records the matrix size, so only the leg recorded without
+    # counts can tell the cell that a leg is missing.
     code, cells, log = compute(r, "cell-null-leg",
-                               {"phpunit-a.json": leg("PHP 8.3", 412, 412),
-                                "phpunit-b.json": {"leg": "PHP 8.4", "run": None, "total": 2}},
+                               {"phpunit-a.json": leg("PHP 8.3", 412, 412, total=0),
+                                "phpunit-b.json": {"leg": "PHP 8.4", "run": None}},
                                {"phpunit": "failure"})
     cell = cells.get("PHPUNIT_COUNTS", "")
-    check("cell-null-leg", "no counts from `PHP 8.4`" in cell and "no test failed" not in cell,
-          f"want 'no counts from `PHP 8.4`' and no 'no test failed' note, got {cell!r}\n{log}")
+    check("cell-null-leg", cell == "412/412<br>no test report from 1 of 2 legs",
+          f"want the leg without counts counted and no 'no test failed' line, got {cell!r}\n{log}")
 
     code, cells, log = compute(r, "cell-differing-legs",
                                {"phpunit-a.json": leg("PHP 8.3", 400, 400), "phpunit-b.json": leg("PHP 8.4", 412, 412)},
                                {"phpunit": "success"})
-    check("cell-differing-legs", cells.get("PHPUNIT_COUNTS") == "412/412 (2 legs, 400–412 tests per leg)",
+    check("cell-differing-legs", cells.get("PHPUNIT_COUNTS") == "412/412 · 2 legs",
           f"got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-worst-leg",
                                {"phpunit-a.json": leg("PHP 8.3", 412, 412), "phpunit-b.json": leg("PHP 8.4", 412, 409, failed=3)},
                                {"phpunit": "failure"})
-    check("cell-worst-leg", cells.get("PHPUNIT_COUNTS") == "409/412 (worst of 2 legs: PHP 8.4)",
+    check("cell-worst-leg",
+          cells.get("PHPUNIT_COUNTS") == "409/412 · worst of 2 legs<br>1 leg failed (3 tests):<br>• PHP 8.4: 3 failed tests",
           f"got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-failed-job-green-tests",
                                {"phpunit-a.json": leg("PHP 8.3", 412, 412, total=1)}, {"phpunit": "failure"})
     check("cell-failed-job-green-tests",
-          cells.get("PHPUNIT_COUNTS") == "412/412 (no test failed, the job failed for another reason — see its log)",
+          cells.get("PHPUNIT_COUNTS") == "412/412<br>no test failed — another step failed, see the log",
           f"got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-cancelled", {"phpunit-a.json": leg("PHP 8.3", 412, 412, total=1)}, {"phpunit": "cancelled"})
     check("cell-cancelled", code == 0 and cells.get("PHPUNIT_COUNTS", "x") == "", f"want an empty cell, got {cells}\n{log}")
 
-    code, cells, log = compute(r, "cell-no-files", {}, {"phpunit": "failure", "newman": "success", "playwright": "failure"})
-    check("cell-no-files", code == 0 and set(cells.values()) == {""} and len(cells) == 3, f"want three empty cells, got {cells}\n{log}")
+    code, cells, log = compute(r, "cell-no-files", {}, {"phpunit": "failure", "newman": "success", "playwright": "failure",
+                                                         "hydra": "failure"})
+    check("cell-no-files", code == 0 and set(cells.values()) == {""} and len(cells) == 4, f"want four empty cells, got {cells}\n{log}")
 
     code, cells, log = compute(r, "cell-missing-shard",
                                {"playwright-shard-1.json": leg("shard 1", 10, 10, total=3)}, {"playwright": "success"})
+    # Under a green row a problem line keeps its ❌: it differs from the row's icon.
     check("cell-missing-shard", cells.get("PLAYWRIGHT_COUNTS")
-          == "10/10 (counts from 1 of 3 shards)<br>3 shards in total:<br>• Shard 2: no test report<br>• Shard 3: no test report",
+          == "10/10<br>❌ 2 of 3 shards failed:<br>• Shard 2: no test report<br>• Shard 3: no test report",
           f"got {cells.get('PLAYWRIGHT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-not-run",
                                {"playwright-shard-1.json": leg("shard 1", 10, 10, total=1, not_run=4)}, {"playwright": "failure"})
-    check("cell-not-run", cells.get("PLAYWRIGHT_COUNTS") == "10/10 · 4 did not run",
+    check("cell-not-run", cells.get("PLAYWRIGHT_COUNTS") == "10/14<br>⏭️ 4 did not run",
           f"got {cells.get('PLAYWRIGHT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-newman-missing-export",
                                {"newman.json": {"leg": "newman", "run": 5, "passed": 5, "failed": 0, "skipped": 0,
                                                 "errors": 0, "reported": 1, "expected": 2}},
                                {"newman": "failure"})
-    check("cell-newman-missing-export", cells.get("NEWMAN_COUNTS") == "5/5 (counts from 1 of 2 collections)",
+    check("cell-newman-missing-export", cells.get("NEWMAN_COUNTS") == "5/5<br>no test report from 1 of 2 collections",
           f"got {cells.get('NEWMAN_COUNTS')!r}\n{log}")
 
     # ── phpunit-shards: one row per shard, the leg is their sum ───────────
@@ -631,7 +787,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                {"phpunit-1.json": risky, "phpunit-2.json": shard(2, 150, 150),
                                 "phpunit-3.json": shard(3, 162, 162)},
                                {"phpunit": "failure"})
-    want = "412/412<br>3 shards in total:<br>• Shard 1: no test failed, the shard failed for another reason — see its log"
+    want = "412/412<br>1 of 3 shards failed:<br>• Shard 1: no test failed, the shard failed for another reason — see its log"
     check("cell-sharded-job-failed", cells.get("PHPUNIT_COUNTS") == want,
           f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
@@ -639,7 +795,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": shard(2, 150, 147, failed=3),
                                 "phpunit-3.json": shard(3, 162, 162)},
                                {"phpunit": "failure"})
-    check("cell-sharded-failing-shard", cells.get("PHPUNIT_COUNTS") == "409/412<br>3 shards in total:<br>• Shard 2: 3 failed tests",
+    check("cell-sharded-failing-shard", cells.get("PHPUNIT_COUNTS") == "409/412<br>1 of 3 shards failed (3 tests):<br>• Shard 2: 3 failed tests",
           f"got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     other = "PHP 8.4, NC stable35, pgsql"
@@ -648,7 +804,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                 "phpunit-b1.json": shard(1, 200, 200, of=2, group=other),
                                 "phpunit-b2.json": shard(2, 212, 211, failed=1, of=2, group=other)},
                                {"phpunit": "failure"})
-    want = f"411/412 (worst of 2 legs: {other})<br>2 shards per leg:<br>• {other}, shard 2: 1 failed test"
+    want = f"411/412 · worst of 2 legs<br>1 of 4 shards failed (1 test):<br>• {other}, shard 2: 1 failed test"
     check("cell-sharded-two-legs", cells.get("PHPUNIT_COUNTS") == want,
           f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
@@ -656,7 +812,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                {"phpunit-1.json": shard(1, 100, 99, failed=1), "phpunit-2.json": shard(2, 150, 150),
                                 "phpunit-3.json": shard(3, 162, 160, failed=2)},
                                {"phpunit": "failure"})
-    check("cell-sharded-several-shards", cells.get("PHPUNIT_COUNTS") == "409/412<br>3 shards in total:<br>• Shard 1: 1 failed test<br>• Shard 3: 2 failed tests",
+    check("cell-sharded-several-shards", cells.get("PHPUNIT_COUNTS") == "409/412<br>2 of 3 shards failed (3 tests):<br>• Shard 1: 1 failed test<br>• Shard 3: 2 failed tests",
           f"got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     many = {}
@@ -666,7 +822,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
             many[f"phpunit-{v}-{n}.json"]["total"] = 10
     code, cells, log = compute(r, "cell-sharded-many-legs", many, {"phpunit": "failure"})
     cell = cells.get("PHPUNIT_COUNTS", "")
-    check("cell-sharded-many-legs", cell.count("<br>• ") == 9 and "<br>2 shards per leg:<br>" in cell and cell.endswith("<br>• … and 2 more shards"),
+    check("cell-sharded-many-legs", cell.count("<br>• ") == 9 and "<br>10 of 10 shards failed (10 tests):<br>" in cell and cell.endswith("<br>• … and 2 more shards"),
           f"want eight shards named and the other two counted, got {cell!r}\n{log}")
 
     # One line per failed shard in the cell, failures and errors apart, the
@@ -677,7 +833,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     failing.update(failures=1, errored=0)
     code, cells, log = compute(r, "list-one-leg", {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": errored,
                                                    "phpunit-3.json": failing}, {"phpunit": "failure"})
-    want = "404/412<br>3 shards in total:<br>• Shard 2: 7 errors<br>• Shard 3: 1 failure"
+    want = "404/412<br>2 of 3 shards failed (8 tests):<br>• Shard 2: 7 errors<br>• Shard 3: 1 failure"
     check("list-one-leg", cells.get("PHPUNIT_COUNTS") == want, f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     mixed = shard(1, 206, 203, failed=3, of=2, group=other)
@@ -686,14 +842,14 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                {"phpunit-a1.json": shard(1, 206, 206, of=2), "phpunit-a2.json": shard(2, 206, 206, of=2),
                                 "phpunit-b1.json": mixed, "phpunit-b2.json": shard(2, 206, 206, of=2, group=other)},
                                {"phpunit": "failure"})
-    want = f"409/412 (worst of 2 legs: {other})<br>2 shards per leg:<br>• {other}, shard 1: 2 failures, 1 error"
+    want = f"409/412 · worst of 2 legs<br>1 of 4 shards failed (3 tests):<br>• {other}, shard 1: 2 failures, 1 error"
     check("list-two-legs", cells.get("PHPUNIT_COUNTS") == want, f"want {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     code, cells, log = compute(r, "cell-sharded-missing-shard",
                                {"phpunit-1.json": shard(1, 100, 100), "phpunit-2.json": shard(2, 150, 150)},
                                {"phpunit": "failure"})
     cell = cells.get("PHPUNIT_COUNTS", "")
-    want = "250/250 (counts from 2 of 3 shards)<br>3 shards in total:<br>• Shard 3: no test report"
+    want = "250/250<br>1 of 3 shards failed:<br>• Shard 3: no test report"
     check("cell-sharded-missing-shard", cell == want, f"want {want!r}, got {cell!r}\n{log}")
 
     code, cells, log = compute(r, "cell-sharded-null-shard",
@@ -702,7 +858,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                                    "group": "PHP 8.3, NC stable35, pgsql", "shard": 3, "shards": 3}},
                                {"phpunit": "failure"})
     cell = cells.get("PHPUNIT_COUNTS", "")
-    want = "250/250 (counts from 2 of 3 shards)<br>3 shards in total:<br>• Shard 3: no test report"
+    want = "250/250<br>1 of 3 shards failed:<br>• Shard 3: no test report"
     check("cell-sharded-null-shard", cell == want, f"want the shard without counts as a line, {want!r}, got {cell!r}\n{log}")
 
     # A whole leg whose every shard died before uploading: only the matrix's
@@ -710,7 +866,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     both = ["PHP 8.3, NC stable35, pgsql", other]
     alone = {f"phpunit-a{n}.json": dict(shard(n, 206, 206, of=2), total=4, groups=both) for n in (1, 2)}
     code, cells, log = compute(r, "cell-sharded-missing-leg", alone, {"phpunit": "failure"})
-    want = f"412/412 (counts from 2 of 4 shards)<br>2 shards per leg:<br>• {other}: no test report from any shard"
+    want = f"412/412<br>2 of 4 shards failed:<br>• {other}: no test report from any shard"
     check("cell-sharded-missing-leg", cells.get("PHPUNIT_COUNTS") == want,
           f"want the leg that left no file named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
@@ -720,14 +876,15 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
         "leg": f"{group}, shard {n} of {of}", "run": None, "total": total, "group": group, "shard": n, "shards": of}
     code, cells, log = compute(r, "cell-sharded-all-crashed",
                                {f"phpunit-{n}.json": null(n) for n in (1, 2, 3)}, {"phpunit": "failure"})
-    want = "3 shards in total:<br>• Shard 1: no test report<br>• Shard 2: no test report<br>• Shard 3: no test report"
+    # No counts for line 1: the header moves up beside the row's icon.
+    want = "3 of 3 shards failed:<br>• Shard 1: no test report<br>• Shard 2: no test report<br>• Shard 3: no test report"
     check("cell-sharded-all-crashed", cells.get("PHPUNIT_COUNTS") == want,
           f"want every crashed shard named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
 
     both_crashed = {f"phpunit-{g}{n}.json": dict(null(n, of=2, group=group, total=4), groups=both)
                     for g, group in (("a", both[0]), ("b", other)) for n in (1, 2)}
     code, cells, log = compute(r, "cell-sharded-all-crashed", both_crashed, {"phpunit": "failure"})
-    want = (f"2 shards per leg:<br>• {both[0]}, shard 1: no test report<br>• {both[0]}, shard 2: no test report"
+    want = (f"4 of 4 shards failed:<br>• {both[0]}, shard 1: no test report<br>• {both[0]}, shard 2: no test report"
             f"<br>• {other}, shard 1: no test report<br>• {other}, shard 2: no test report")
     check("cell-sharded-all-crashed", cells.get("PHPUNIT_COUNTS") == want,
           f"want every crashed shard of both legs named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
@@ -736,7 +893,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     beside = {f"phpunit-a{n}.json": dict(shard(n, 206, 206, of=2), total=4, groups=both) for n in (1, 2)}
     beside.update({f"phpunit-b{n}.json": dict(null(n, of=2, group=other, total=4), groups=both) for n in (1, 2)})
     code, cells, log = compute(r, "cell-sharded-crashed-leg", beside, {"phpunit": "failure"})
-    want = (f"412/412 (counts from 2 of 4 shards)<br>2 shards per leg:<br>• {other}, shard 1: no test report"
+    want = (f"412/412<br>2 of 4 shards failed:<br>• {other}, shard 1: no test report"
             f"<br>• {other}, shard 2: no test report")
     check("cell-sharded-crashed-leg", cells.get("PHPUNIT_COUNTS") == want,
           f"want the crashed leg's shards named, {want!r}, got {cells.get('PHPUNIT_COUNTS')!r}\n{log}")
@@ -746,7 +903,7 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
     code, cells, log = compute(r, "playwright-sharded-failing",
                                {f"playwright-shard-{n}.json": pw(n, 70, 70 - {2: 2, 5: 1}.get(n, 0)) for n in range(1, 7)},
                                {"playwright": "failure"})
-    want = "417/420<br>6 shards in total:<br>• Shard 2: 2 failed tests<br>• Shard 5: 1 failed test"
+    want = "417/420<br>2 of 6 shards failed (3 tests):<br>• Shard 2: 2 failed tests<br>• Shard 5: 1 failed test"
     check("playwright-sharded-failing", cells.get("PLAYWRIGHT_COUNTS") == want,
           f"want {want!r}, got {cells.get('PLAYWRIGHT_COUNTS')!r}\n{log}")
 
@@ -754,9 +911,218 @@ def assertions(programs: dict[str, str], tmp: Path) -> dict[str, str]:
                                {"playwright-shard-1.json": leg("shard 1", 70, 70, total=2),
                                 "playwright-shard-2.json": {"leg": "shard 2", "run": None, "total": 2}},
                                {"playwright": "failure"})
-    want = "70/70 (counts from 1 of 2 shards)<br>2 shards in total:<br>• Shard 2: no test report"
+    want = "70/70<br>1 of 2 shards failed:<br>• Shard 2: no test report"
     check("playwright-crashed-shard", cells.get("PLAYWRIGHT_COUNTS") == want,
           f"want {want!r}, got {cells.get('PLAYWRIGHT_COUNTS')!r}\n{log}")
+
+    # The Hydra gates row reads the runner's gates.json, in the shape
+    # hydra-gates/scripts/lib/write_gates_json.py writes it.
+    def gates(*records: tuple[int, str, str, object]) -> dict[str, dict]:
+        return {"hydra-gates.json": {"schema": 1, "gates": [
+            {"gate": g, "name": name, "verdict": verdict, "findings": findings} for g, name, verdict, findings in records]}}
+
+    def gates_case(case: str, records: dict[str, dict], result: str, want: str) -> None:
+        code, cells, log = compute(r, case, records, {"hydra": result})
+        check(case, cells.get("HYDRA_COUNTS") == want, f"want {want!r}, got {cells.get('HYDRA_COUNTS')!r}\n{log}")
+
+    # Passed of the gates that ran or should have; not-applicable gates stay
+    # out of the cell. A header per kind, an icon only where it differs from
+    # the row's.
+    gates_case("hydra-green", gates((1, "license", "pass", 0), (2, "spdx", "pass", 0), (16, "spec-coverage", "pass", 0),
+                                    (4, "composer-audit", "not-applicable", None), (33, "axe", "not-applicable", None)),
+               "success", "3/3")
+    gates_case("hydra-failing", gates((1, "license", "pass", 0), (16, "spec-coverage", "fail", 3),
+                                      (46, "spec-anchor-existence", "fail", None), (2, "spdx", "pass", 0),
+                                      (33, "axe", "not-applicable", None), (24, "deptrac", "not-run", None)),
+               "failure", "2/5<br>2 gates failed:<br>• Gate 16 (spec-coverage): 3 findings"
+               "<br>• Gate 46 (spec-anchor-existence): see its log<br>⏭️ 1 gate did not run:<br>• Gate 24 (deptrac)")
+    gates_case("hydra-advisory", gates((1, "license", "pass", 0), (122, "sig-maintainability", "warning", 4)),
+               "success", "1/2<br>⚠️ 1 gate not blocking:<br>• Gate 122 (sig-maintainability): 4 findings")
+    gates_case("hydra-failed-and-advisory", gates((1, "license", "pass", 0), (16, "spec-coverage", "fail", 3),
+                                                  (122, "sig-maintainability", "warning", 4)),
+               "failure", "1/3<br>1 gate failed:<br>• Gate 16 (spec-coverage): 3 findings"
+               "<br>⚠️ 1 gate not blocking:<br>• Gate 122 (sig-maintainability): 4 findings")
+    gates_case("hydra-coverage", gates((1, "license", "pass", 0), (4, "composer-audit", "skipped", None),
+                                       (24, "deptrac", "not-run", None)),
+               "failure", "1/3<br>⏭️ 2 gates did not run:<br>• Gate 4 (composer-audit)<br>• Gate 24 (deptrac)")
+    gates_case("hydra-green-not-run", gates((1, "license", "pass", 0), (24, "deptrac", "not-run", None)),
+               "success", "1/2<br>⏭️ 1 gate did not run:<br>• Gate 24 (deptrac)")
+    gates_case("hydra-other-reason", gates((1, "license", "pass", 0)),
+               "failure", "1/1<br>no gate failed — another step failed, see the log")
+    gates_case("hydra-many", gates(*((g, f"gate-{g}", "fail", 1) for g in range(1, 11))),
+               "failure", "0/10<br>10 gates failed:" + "".join(f"<br>• Gate {g} (gate-{g}): 1 finding" for g in range(1, 9))
+               + "<br>• … and 2 more gates")
+    # A forced full run where every gate found no subject fails on purpose.
+    gates_case("hydra-nothing-applied", gates((4, "composer-audit", "not-applicable", None), (33, "axe", "not-applicable", None)),
+               "failure", "no gate applied (2 not applicable)")
+
+    # ── Compute row details: the cells outside the Tests column ───────────
+    def row_case(case: str, files: dict[str, object], key: str, want: str, env: dict[str, str] | None = None) -> None:
+        code, cells, log = row_cells(r, case, files, env)
+        check(case, code == 0 and cells.get(key) == want, f"want {key}={want!r}, got exit {code} {cells}\n{log}")
+
+    sec = "results/result-security-composer/composer"
+    npm = "results/result-security-npm/npm"
+    # Whether the audit ran says more than its exit code: a feed that did not
+    # answer is not a pass, and a disabled toolchain is a skip.
+    row_case("rows-security-not-audited",
+             {f"{sec}.txt": "success", f"{sec}-audit.json": {"audited": False, "reason": "the Packagist advisory feed was unavailable"}},
+             "SECURITY_COMPOSER_CELL", "⏭️ not audited — the Packagist advisory feed was unavailable")
+    row_case("rows-security-disabled", {f"{sec}.txt": "success", f"{sec}-audit.json": {"audited": False, "reason": "disabled"}},
+             "SECURITY_COMPOSER_CELL", "⏭️")
+    row_case("rows-security-install-failed",
+             {f"{sec}.txt": "failure", f"{sec}-audit.json": {"audited": False, "reason": "composer install failed"}},
+             "SECURITY_COMPOSER_CELL", "❌ not audited — composer install failed")
+    # Counts only: the cell never names a package.
+    row_case("rows-security-advisories", {f"{sec}.txt": "failure", f"{sec}-audit.json": {"audited": True, "advisories": 2, "abandoned": 0}},
+             "SECURITY_COMPOSER_CELL", "❌ 2 advisories")
+    row_case("rows-security-abandoned", {f"{sec}.txt": "success", f"{sec}-audit.json": {"audited": True, "advisories": 0, "abandoned": 1}},
+             "SECURITY_COMPOSER_CELL", "✅ no advisories<br>⚠️ 1 abandoned package, not blocking")
+    # npm audits at the critical bar, so its cell names that bar; with no count
+    # before it, the count below the bar needs no leading separator.
+    row_case("rows-security-below-bar", {f"{npm}.txt": "success", f"{npm}-audit.json": {"audited": True, "advisories": 0, "below_bar": 4}},
+             "SECURITY_NPM_CELL", "✅ 4 below critical")
+    row_case("rows-security-npm-critical", {f"{npm}.txt": "failure", f"{npm}-audit.json": {"audited": True, "advisories": 1, "below_bar": 4}},
+             "SECURITY_NPM_CELL", "❌ 1 critical advisory · 4 below critical")
+    row_case("rows-security-clean", {f"{npm}.txt": "success", f"{npm}-audit.json": {"audited": True, "advisories": 0, "below_bar": 0}},
+             "SECURITY_NPM_CELL", "✅")
+
+    licence = lambda n, status="ALLOWED", override="": {  # noqa: E731
+        "package": f"vendor/package-{n}", "version": "1.0.0", "license": "GPL-3.0-only" if status == "DENIED" else "MIT",
+        "status": status, "override": override, "ecosystem": "composer"}
+    denied = [licence(n, "DENIED" if n < 2 else "ALLOWED") for n in range(143)]
+    code, cells, log = row_cells(r, "rows-license-denied", {"license-reports/composer-licenses.json": denied})
+    cell = cells.get("LICENSE_COMPOSER_CELL", "")
+    check("rows-license-denied", cell == "❌ 141/143 · 2 denied" and "vendor/" not in cell,
+          f"want '❌ 141/143 · 2 denied' and no package name, got {cell!r}\n{log}")
+    row_case("rows-license-override",
+             {"license-reports/composer-licenses.json": [licence(n, override="accepted: dual licence" if n < 2 else "") for n in range(143)]},
+             "LICENSE_COMPOSER_CELL", "✅ 143/143 · 2 by override")
+
+    code_files = {"verdict": "findings", "findings": 6, "files": [["lib/Service/ExportService.php", 4], ["lib/Db/ItemMapper.php", 2]]}
+    found = "6 findings in 2 files:<br>• lib/Service/ExportService.php: 4<br>• lib/Db/ItemMapper.php: 2"
+    row_case("rows-check-code-nonblocking",
+             {"results/result-app-check-code/app-check-code.txt": "success", "results/result-app-check-code/app-check-code.json": code_files},
+             "CHECK_CODE_CELL", f"✅ not blocking (`check-code-blocking: false`)<br>⚠️ {found}")
+    row_case("rows-check-code-blocking",
+             {"results/result-app-check-code/app-check-code.txt": "failure", "results/result-app-check-code/app-check-code.json": code_files},
+             "CHECK_CODE_CELL", f"❌ {found}")
+
+    counts = lambda files, complete, licensed, copyrighted, missing=(), other=0: {  # noqa: E731
+        "files": files, "complete": complete, "licensed": licensed, "copyrighted": copyrighted,
+        "missing_licenses": list(missing), "bad_licenses": 0, "other": other}
+    # Line 1 counts files with both copyright and licence information. A
+    # non-blocking finding keeps the job's ✅; the findings are on ⚠️ lines.
+    row_case("rows-reuse-nonblocking",
+             {"results/result-reuse/reuse.txt": "failure",
+              "results/result-reuse/reuse.json": counts(4941, 1696, 1697, 1696, ["AGPL-3.0-or-later", "EUPL-1.2"])},
+             "REUSE_CELL", "✅ 1696/4941 files<br>⚠️ not blocking:<br>• 3244 files without licence information"
+             "<br>• 3245 files without copyright information<br>• 2 licence texts missing: AGPL-3.0-or-later, EUPL-1.2",
+             {"REUSE_BLOCKING": "false"})
+    row_case("rows-reuse-blocking",
+             {"results/result-reuse/reuse.txt": "failure", "results/result-reuse/reuse.json": counts(130, 118, 118, 130)},
+             "REUSE_CELL", "❌ 118/130 files<br>12 files without licence information", {"REUSE_BLOCKING": "true"})
+    # Every file complete, the lint still red (an unused or deprecated licence,
+    # a read error): the cell says why instead of a bare full count.
+    row_case("rows-reuse-other",
+             {"results/result-reuse/reuse.txt": "failure", "results/result-reuse/reuse.json": counts(130, 130, 130, 130, other=2)},
+             "REUSE_CELL", "❌ 130/130 files<br>2 other findings, see the log", {"REUSE_BLOCKING": "true"})
+    row_case("rows-reuse-clean",
+             {"results/result-reuse/reuse.txt": "success", "results/result-reuse/reuse.json": counts(130, 130, 130, 130)},
+             "REUSE_CELL", "✅ 130/130 files")
+
+    lock = {"results/result-lockfile-sync/lockfile-sync.txt": "failure",
+            "results/result-lockfile-sync/lockfile-sync.json": {"lines": ["Missing: @nextcloud/vue@9.1.0 from lock file"]}}
+    row_case("rows-lockfile-nonblocking", lock, "LOCKFILE_CELL",
+             "✅ not blocking (`lockfile-sync-blocking: false`)<br>⚠️ out of sync — npm ci will fail:"
+             "<br>• Missing: @nextcloud/vue@9.1.0 from lock file", {"LOCKFILE_BLOCKING": "false"})
+    row_case("rows-lockfile-blocking", lock, "LOCKFILE_CELL",
+             "❌ out of sync — npm ci will fail:<br>• Missing: @nextcloud/vue@9.1.0 from lock file", {"LOCKFILE_BLOCKING": "true"})
+
+    axe = "results/result-hydra-gates-axe/hydra-gates-axe.json"
+    axe_txt = "results/result-hydra-gates-axe/hydra-gates-axe.txt"
+    row_case("rows-axe-serious",
+             {axe_txt: "failure",
+              axe: {"report": True, "violations": 6, "serious": [["color-contrast", "serious", 12], ["label", "critical", 2]]}},
+             "AXE_CELL", "❌ 2 serious or critical · 4 minor or moderate:<br>• color-contrast: serious, 12 elements"
+             "<br>• label: critical, 2 elements")
+    row_case("rows-axe-minor", {axe_txt: "success", axe: {"report": True, "violations": 4, "serious": []}},
+             "AXE_CELL", "✅ none serious or critical · 4 minor or moderate")
+    # The judge step records why there is no report: none reached the job,
+    # the check step rejected it, or the helper could not read it.
+    row_case("rows-axe-no-report", {axe_txt: "failure", axe: {"report": False, "reason": "absent"}},
+             "AXE_CELL", "❌ no axe report — the Playwright run did not produce one")
+    row_case("rows-axe-rejected", {axe_txt: "failure", axe: {"report": False, "reason": "rejected"}},
+             "AXE_CELL", "❌ no axe report — the report was rejected, see the log")
+    row_case("rows-axe-unreadable", {axe_txt: "failure", axe: {"report": False, "reason": "unreadable"}},
+             "AXE_CELL", "❌ no axe report — the report is not a readable axe result")
+
+    # A cancelled job keeps icon()'s ⏹️ superseded / ❌ cancelled, whatever
+    # its detail file says: the Security record step writes a "stopped
+    # before the audit ran" note for every job that did not succeed.
+    row_case("rows-security-cancelled",
+             {f"{npm}.txt": "cancelled", f"{npm}-audit.json": {"audited": False, "reason": "the job stopped before the audit ran"}},
+             "SECURITY_NPM_CELL", "")
+    row_case("rows-check-code-cancelled",
+             {"results/result-app-check-code/app-check-code.txt": "cancelled",
+              "results/result-app-check-code/app-check-code.json": {"verdict": "compliant", "findings": 0, "files": []}},
+             "CHECK_CODE_CELL", "")
+    row_case("rows-axe-cancelled", {axe_txt: "cancelled", axe: {"report": True, "violations": 0, "serious": []}}, "AXE_CELL", "")
+
+    # Paths, licence ids and npm lines come from the pull request's own
+    # files: a `|` must not split the cell, HTML and emphasis must stay text.
+    row_case("rows-check-code-escaped",
+             {"results/result-app-check-code/app-check-code.txt": "failure",
+              "results/result-app-check-code/app-check-code.json": {
+                  "verdict": "findings", "findings": 2, "files": [["lib/a|b.php", 1], ["lib/<b>x</b>_y.php", 1]]}},
+             "CHECK_CODE_CELL", "❌ 2 findings in 2 files:<br>• lib/a\\|b.php: 1<br>• lib/&lt;b&gt;x&lt;/b&gt;\\_y.php: 1")
+
+    # The license job writes [] when its tool fails: nothing read is not a pass.
+    row_case("rows-license-empty", {"license-reports/npm-licenses.json": []}, "LICENSE_NPM_CELL", "⏭️ no dependencies read")
+
+    # ── The producers, on real tool output (scripts/fixtures/test-counts/rows/) ─
+    def producer(case: str, proc: subprocess.CompletedProcess, want: object) -> None:
+        try:
+            got = json.loads(proc.stdout)
+        except ValueError:
+            got = None
+        check(case, proc.returncode == 0 and got == want, f"want {want}, got exit {proc.returncode} {proc.stdout!r}\n{proc.stderr}")
+
+    rows = FIXTURES / "rows"
+    for case, log, want in (
+            ("producer-check-code-findings", "check-code-stable21-format.log",
+             {"verdict": "findings", "findings": 6,
+              "files": [["lib/Service/ExportService.php", 4], ["lib/Db/Item_Mapper.php", 2]]}),
+            ("producer-check-code-not-defined", "check-code-nc35-not-defined.log", {"verdict": "none", "findings": 0, "files": []})):
+        d = r.case_dir(case)
+        shutil.copy(rows / log, d / "check-code.log")
+        producer(case, r.run("check_code", d, ["myapp"]), want)
+    producer("producer-reuse", r.run("reuse_counts", r.case_dir("producer-reuse"), [str(rows / "reuse-5.1.1-lint.json")]),
+             {"files": 4, "complete": 1, "licensed": 2, "copyrighted": 2, "missing_licenses": ["EUPL-1.2"],
+              "bad_licenses": 0, "other": 1})
+    for case, call, fixture, want in (
+            ("producer-composer-advisories", "composer_counts", "composer-2.10-audit.txt",
+             {"audited": True, "advisories": 6, "abandoned": 1}),
+            # An advisory the app ignores on purpose is not a finding.
+            ("producer-composer-ignored", "composer_counts", "composer-audit-ignored.txt",
+             {"audited": True, "advisories": 0, "abandoned": 0}),
+            ("producer-npm-critical", "npm_counts", "npm-10.8-audit-critical.txt",
+             {"audited": True, "advisories": 2, "below_bar": 0}),
+            ("producer-npm-high", "npm_counts", "npm-11.21-audit-high.txt",
+             {"audited": True, "advisories": 0, "below_bar": 3}),
+            ("producer-npm-clean", "npm_counts", "npm-10.8-audit-clean.txt",
+             {"audited": True, "advisories": 0, "below_bar": 0}),
+            ("producer-lockfile", "desync_lines", "npm-10.8-ci-desync.txt",
+             {"lines": ["Missing: is-number@7.0.0 from lock file"]})):
+        producer(case, r.shell("lockfile" if call == "desync_lines" else "security", call, rows / fixture), want)
+
+    # No files at all (an older run, or every job skipped): every row keeps its plain icon.
+    code, cells, log = row_cells(r, "rows-no-files", {})
+    check("rows-no-files", code == 0 and len(cells) == 8 and set(cells.values()) == {""},
+          f"want eight empty cells, got exit {code} {cells}\n{log}")
+    # A pin older than gates.json writes nothing: the row keeps its bare icon.
+    gates_case("hydra-no-file", {}, "failure", "")
+    gates_case("hydra-cancelled", gates((16, "spec-coverage", "fail", 3)), "cancelled", "")
 
     return failures
 
@@ -781,6 +1147,8 @@ def main() -> int:
     args = ap.parse_args()
 
     programs = {name: extract(Path(args.workflow), step_id) for name, step_id in STEPS.items()}
+    programs.update({name: shell_functions(Path(args.workflow), step_id, names)
+                     for name, (step_id, names) in SHELL_STEPS.items()})
 
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
@@ -815,7 +1183,7 @@ def main() -> int:
         print(f"::error::{case}: {failure}")
     if failures:
         return 1
-    print("OK: the four test-count steps read real PHPUnit, Newman and Playwright output and render every cell as asserted, and the install-only leg resolver leaves every total as asserted.")
+    print("OK: the four test-count steps read real PHPUnit, Newman and Playwright output and render every cell as asserted, the row-details step renders the other rows as asserted, and the install-only leg resolver leaves every total as asserted.")
     return 0
 
 
