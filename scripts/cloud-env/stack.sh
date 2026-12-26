@@ -3,7 +3,8 @@
 # Run by setup.sh at session start, and safe to run again by hand: every step is idempotent.
 #   - installs /opt/nextcloud-35 on SQLite, admin password random and kept in /opt/stack/admin-pass (mode 600)
 #   - enables OpenRegister: the session's own checkout when it is built (vendor/ and js/), else the latest release tarball
-#   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080)
+#   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080 without
+#     the debugger; STACK_DEBUG=1 for Xdebug and pcov)
 #     and /opt/stack/occ.sh (occ as the web user's owner)
 #   - writes /opt/stack/signed-in.sh and /opt/stack/shot.sh: signed-in browser sessions and screenshots (.github#1231)
 # Never stops the session: every failure is a warning on stdout.
@@ -27,9 +28,33 @@ OCC
 cat > "$ST/serve.sh" <<SERVE
 #!/bin/sh
 # Starts the instance on http://127.0.0.1:$PORT unless it already answers; prints status.php.
+# By default the server is the one to measure speed on (.github#1265): Xdebug off, pcov off, opcache and APCu on,
+# and PHP_CLI_SERVER_WORKERS workers (default 10), so ten requests at once are served side by side.
+# STACK_DEBUG=1 /opt/stack/serve.sh starts the debug server instead: Xdebug and pcov as php.ini sets them, one worker.
+# A server already running in the other mode is stopped and started again in the mode asked for.
+# Measured on 26 Dec 2026 (Nextcloud 35 on SQLite, OpenRegister enabled), core capabilities as admin:
+#   debug server:   360 ms warm, ten at once all 200 but the slowest after about 4 s (one worker queues them)
+#   default server: 240 ms warm, ten at once all 200 with the slowest under 1 s; thirty registers reads at once all 200
+# SQLite runs in WAL mode (Nextcloud 35's default). Ten writes to the same file at once get 423 from Nextcloud's
+# file lock, not 503; a load test of concurrent writes on one record belongs on the reference stack (MariaDB).
+MODE=fast
+[ "\${STACK_DEBUG:-0}" = 1 ] && MODE=debug
+if curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 && [ "\$(cat "$ST/serve.mode" 2>/dev/null || echo debug)" != "\$MODE" ]; then
+	kill "\$(cat "$ST/serve.pid")" 2>/dev/null
+	for i in 1 2 3 4 5; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 || break; sleep 1; done
+	curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 &&
+		echo "serve: a server not started by serve.sh holds port $PORT; stop it by its PID to switch to \$MODE" >&2
+fi
 if ! curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1; then
-	nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
+	if [ "\$MODE" = debug ]; then
+		nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
+	else
+		PHP_CLI_SERVER_WORKERS=\${PHP_CLI_SERVER_WORKERS:-10} nohup php -d memory_limit=1G -d xdebug.mode=off -d pcov.enabled=0 \\
+			-d opcache.enable=1 -d opcache.enable_cli=1 -d apc.enabled=1 -d apc.enable_cli=1 \\
+			-S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
+	fi
 	echo \$! >"$ST/serve.pid"
+	echo "\$MODE" >"$ST/serve.mode"
 	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 && break; sleep 1; done
 fi
 curl -s "http://127.0.0.1:$PORT/status.php"; echo
