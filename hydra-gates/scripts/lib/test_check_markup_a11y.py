@@ -184,6 +184,38 @@ class TestSemanticControls(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("missing[tabindex=]", found[0])
 
+    # openregister's mail-sidebar ConnectResults: the search field keeps focus
+    # and names the highlighted option through aria-activedescendant.
+    ACTIVE_DESCENDANT = """<template>
+  <div role="listbox">
+    <div v-for="(e, i) in items"
+         :id="optionId(i)"
+         :key="e.id"
+         role="option"
+         :aria-selected="i === active ? 'true' : 'false'"
+         @mousedown.prevent
+         @click="$emit('pick', e)">
+      {{ e.name }}
+    </div>
+  </div>
+</template>
+"""
+
+    def test_active_descendant_option_is_exempt(self):
+        self.assertEqual(scan("semantic-controls", self.ACTIVE_DESCENDANT), [])
+
+    def test_active_descendant_option_without_mousedown_prevent_fires(self):
+        src = self.ACTIVE_DESCENDANT.replace("         @mousedown.prevent\n", "")
+        self.assertEqual(len(scan("semantic-controls", src)), 1)
+
+    def test_active_descendant_option_without_id_fires(self):
+        src = self.ACTIVE_DESCENDANT.replace('         :id="optionId(i)"\n', "")
+        self.assertEqual(len(scan("semantic-controls", src)), 1)
+
+    def test_mousedown_prevent_without_option_role_fires(self):
+        src = self.ACTIVE_DESCENDANT.replace('role="option"', 'role="button"')
+        self.assertEqual(len(scan("semantic-controls", src)), 1)
+
     def test_anchor_with_href_is_exempt(self):
         src = '<template><a href="/x" @click="go">x</a></template>'
         self.assertEqual(scan("semantic-controls", src), [])

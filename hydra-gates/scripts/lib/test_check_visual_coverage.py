@@ -323,6 +323,31 @@ with _repo_mixed(extra={"src/router.js": _ROUTER, "src/Shell.vue": _IMPORTER}) a
     )
 
 # ---------------------------------------------------------------------------
+# arm 5 — a page-dir component the manifest ALSO declares is reached through
+# its manifest id. An e2e test that opens `/apps/<app>/<id>` drives it, so the
+# id must be a needle (openregister's SearchIndex, page id `tables`, opened by a
+# dozen CI specs, was reported as uncovered). A test naming another id is not.
+_E2E_BY_ID = ("import { test } from '@playwright/test'\n"
+              "test('opens the flow', async ({ page }) => {\n"
+              "  await page.goto('/index.php/apps/x/FlowDetail/1')\n"
+              "})\n")
+with _repo_mixed(manifest=_MANIFEST_V2,
+                 extra={"tests/e2e/flow.spec.ts": _E2E_BY_ID}) as t:
+    rc, out = _run(Path(t), None)
+    check(
+        "arm 5: an e2e test opening the manifest id covers the page-dir page",
+        "FlowDetailPage.vue" not in out,
+        f"rc={rc} out={out.strip()[-200:]}",
+    )
+with _repo_mixed(manifest=_MANIFEST_V2,
+                 extra={"tests/e2e/flow.spec.ts": _E2E_BY_ID.replace("FlowDetail", "OtherPage")}) as t:
+    rc, out = _run(Path(t), None)
+    check(
+        "arm 5: an e2e test opening another id does not cover it",
+        rc == EXIT_FAIL and "FlowDetailPage.vue" in out,
+        f"rc={rc} out={out.strip()[-200:]}",
+    )
+
 # .github#309 (second defect, found while fixing the first) — the manifest half
 # of this gate was DEAD on every manifest-V2 app. `type:"page"` never occurs in
 # a v2 manifest; screens are declared in a top-level `pages[]` array whose
