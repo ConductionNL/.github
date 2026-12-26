@@ -9419,21 +9419,45 @@ def _resolve_lib_file(src, short):
     return os.path.join('lib', *parts[2:]) + '.php'
 
 
+def _declaration_docblock(target, name, seen):
+    """Docblock match of *name* in *target*, or in what *target* extends.
+
+    An interface that only composes others (`interface ObjectOperationsInterface
+    extends ObjectReadOperationsInterface, ...`) declares none of its methods
+    itself; the declaration, and its docblock, sit in a parent. Reading only
+    the first file reported openregister's `$this->objectService->getRegister()`
+    as undeclared although ContextReaderInterface documents it. Parents are
+    followed through `extends` only, at most 40 files, under lib/.
+    """
+    if not target or target in seen or len(seen) > 40 or not os.path.isfile(target):
+        return None
+    seen.add(target)
+    try:
+        with open(target, encoding='utf-8', errors='replace') as tf:
+            tsrc = tf.read()
+    except OSError:
+        return None
+    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
+                   + re.escape(name) + r'\s*\(', tsrc)
+    if dm:
+        return dm
+    if re.search(r'function\s+' + re.escape(name) + r'\s*\(', tsrc):
+        return None
+    ext = re.search(r'^\s*(?:abstract\s+|final\s+)*(?:interface|class)\s+\w+\s+extends\s+([\\\w\s,]+?)\s*(?:implements\b|\{)',
+                    tsrc, re.M)
+    for parent in (ext.group(1).split(',') if ext else []):
+        found = _declaration_docblock(_resolve_lib_file(tsrc, parent.strip()), name, seen)
+        if found:
+            return found
+    return None
+
+
 def _declared_throws_caught(src, prop, name, body):
     """True when *prop*'s type declares what *name* throws and *body* catches all of it."""
     typ = re.search(r'([?\\\w]+)\s+\$' + re.escape(prop) + r'\b\s*[,)=;]', src)
     if not typ:
         return False
-    target = _resolve_lib_file(src, typ.group(1))
-    if not target or not os.path.isfile(target):
-        return False
-    try:
-        with open(target, encoding='utf-8', errors='replace') as tf:
-            tsrc = tf.read()
-    except OSError:
-        return False
-    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
-                   + re.escape(name) + r'\s*\(', tsrc)
+    dm = _declaration_docblock(_resolve_lib_file(src, typ.group(1)), name, set())
     if not dm:
         return False
     thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
@@ -9531,9 +9555,35 @@ for fp in files:
         # declares that the call throws nothing, and clears it too. No
         # docblock, an inherited one, or a type left uncaught keeps the
         # finding.
+        # A call written inside a closure that is handed to a helper of the
+        # same class runs inside that helper: when the helper's body catches a
+        # tracked exception or a catch-all, the call is translated there.
+        # openregister's ObjectShareLinkController::show() passes
+        # `fn () => $this->objectService->find(...)` to loaded(), whose body is
+        # `try { return $load(); } catch (Throwable $e) { return null; }`, and
+        # was reported as if the find() ran bare. Only `$this->helper(` of this
+        # file counts; a closure handed to anything else keeps the finding.
+        _helper_catches = {
+            h['name'] for h in methods
+            if re.search(r'catch\s*\(\s*[\\\w]*(' + '|'.join(TRACKED + _CATCH_ALL) + r')\b', h['body'])
+        }
+
+        def _in_catching_helper(pos):
+            for hm in re.finditer(r'\$this->(\w+)\s*\(', body[:pos]):
+                if hm.group(1) not in _helper_catches:
+                    continue
+                depth = 1
+                q = hm.end()
+                while q < len(body) and depth:
+                    depth += {'(': 1, ')': -1}.get(body[q], 0)
+                    q += 1
+                if q > pos and re.search(r'\b(fn|function)\s*\(', body[hm.end():pos]):
+                    return True
+            return False
+
         risky_calls = [
-            (prop, name) for prop, name in re.findall(r'\$this->(\w+)->(\w+)\s*\(', body)
-            if RISKY.match(name)
+            (cm.group(1), cm.group(2)) for cm in re.finditer(r'\$this->(\w+)->(\w+)\s*\(', body)
+            if RISKY.match(cm.group(2)) and not _in_catching_helper(cm.start())
         ]
         risky = any(not _declared_throws_caught(src, prop, name, body) for prop, name in risky_calls)
         if risky:

@@ -1031,6 +1031,80 @@ _outG7="${_tmp}/g7.txt"
 _run "${_appG}" "${_outG7}"
 _expect "${_outG7}" 49 "FAIL" "an inherited docblock declares nothing, so the finding stays"
 
+# G8/G9 — the declaration sits in a parent. An interface that only composes
+# others declares none of its methods itself; the gate follows `extends` to
+# the docblock (G8, PASS). The same chain ending in a method with no docblock
+# still keeps the finding (G9, FAIL).
+_write_parent() {
+    cat > "${_appG}/lib/Service/ThingReaderInterface.php" <<PHP
+<?php
+namespace OCA\\Fx\\Service;
+interface ThingReaderInterface
+{
+$1
+    public function getObject(): ?array;
+}
+PHP
+    cat > "${_appG}/lib/Service/ThingsInterface.php" <<PHP
+<?php
+namespace OCA\\Fx\\Service;
+interface ThingsInterface extends ThingReaderInterface
+{
+}
+PHP
+}
+_write_parent '    /**
+     * @return array|null The current thing, or null when none is set.
+     */'
+_write_controller '    public function __construct(private \OCA\Fx\Service\ThingsInterface $things)
+    {
+    }
+
+    public function show()
+    {
+        return $this->things->getObject() ?? 404;
+    }'
+_commit "${_appG}" "a getter documented on the parent interface"
+_outG8="${_tmp}/g8.txt"
+_run "${_appG}" "${_outG8}"
+_expect "${_outG8}" 49 "PASS" "a declaration documented on a parent interface is read through extends"
+
+_write_parent ''
+_commit "${_appG}" "the same getter with no docblock on the parent"
+_outG9="${_tmp}/g9.txt"
+_run "${_appG}" "${_outG9}"
+_expect "${_outG9}" 49 "FAIL" "a parent declaration without a docblock keeps the finding"
+
+# G10/G11 — a closure handed to a helper of the same class runs inside that
+# helper. When the helper catches a catch-all, the call is translated there
+# (G10, PASS); when it does not, the finding stays (G11, FAIL).
+_write_closure_controller() {
+    _write_controller '    public function show(string $id)
+    {
+        return $this->loaded(fn () => $this->objectService->deleteObject($id));
+    }
+
+    private function loaded(\Closure $load)
+    {
+'"$1"'
+    }'
+}
+_write_closure_controller '        try {
+            return $load();
+        } catch (\Throwable $e) {
+            return null;
+        }'
+_commit "${_appG}" "a closure handed to a helper that catches"
+_outG10="${_tmp}/g10.txt"
+_run "${_appG}" "${_outG10}"
+_expect "${_outG10}" 49 "PASS" "a closure handed to a catching helper of the same class is translated there"
+
+_write_closure_controller '        return $load();'
+_commit "${_appG}" "the same closure handed to a helper that does not catch"
+_outG11="${_tmp}/g11.txt"
+_run "${_appG}" "${_outG11}"
+_expect "${_outG11}" 49 "FAIL" "a closure handed to a helper that does not catch keeps the finding"
+
 # ===========================================================================
 # FAMILY H — gate-48: a comment is not a CSRF token (#415).
 #
