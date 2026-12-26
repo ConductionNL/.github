@@ -1028,6 +1028,28 @@ _outG9="${_tmp}/g9.txt"
 _run "${_appG}" "${_outG9}"
 _expect "${_outG9}" 49 "FAIL" "a closure handed to a non-catching helper is still a finding"
 
+# G10 — A HELPER THAT CATCHES AN UNRELATED EXCEPTION DOES NOT SHIELD. The
+# caught type is compared by its bare name: `JsonException` ends in
+# "Exception" but catches neither `\Exception` nor a tracked type, so the
+# find() it would run is still unhandled.
+_write_controller '    public function show(string $id)
+    {
+        return $this->loaded(load: fn () => $this->objectService->find($id));
+    }
+
+    private function loaded(\Closure $load)
+    {
+        try {
+            return $load();
+        } catch (\JsonException $e) {
+            return null;
+        }
+    }'
+_commit "${_appG}" "the same closure handed to a helper that catches an unrelated exception"
+_outG10="${_tmp}/g10.txt"
+_run "${_appG}" "${_outG10}"
+_expect "${_outG10}" 49 "FAIL" "a helper catching an unrelated exception does not shield the closure"
+
 # ===========================================================================
 # FAMILY H — gate-48: a comment is not a CSRF token (#415).
 #

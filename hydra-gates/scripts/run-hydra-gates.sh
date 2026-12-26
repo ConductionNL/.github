@@ -9456,9 +9456,13 @@ for fp in files:
     methods = _method_bodies(src, masked_src)
     # Methods of this class that catch a tracked exception or a superset of
     # them: a closure handed to one of these runs inside its try.
+    # Each caught type is compared by its bare class name, so `JsonException`
+    # or `InvalidArgumentException` does not count as catching `Exception`.
+    shield_types = set(TRACKED) | {'Throwable', 'Exception'}
     catching = {
         cm['name'] for cm in methods
-        if re.search(r'catch\s*\(\s*[\\\w]*(' + '|'.join(TRACKED + ['Throwable', 'Exception']) + r')\b', cm['body'])
+        if any(t.strip().split('\\')[-1] in shield_types
+               for c in re.findall(r'catch\s*\(([^)$]*)', cm['body']) for t in c.split('|') if t.strip())
     }
     for m in methods:
         body = m['body']
