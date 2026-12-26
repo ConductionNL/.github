@@ -13,15 +13,16 @@
 # left alone.
 #
 # Callers listen for pull_request_review_comment (created) and
-# pull_request_review (submitted) and grant pull-requests: write, contents:
-# read. A pull request from a fork gets a read-only token and is not served.
+# pull_request_review (submitted) and grant pull-requests: write and
+# contents: write; resolveReviewThread is refused to GITHUB_TOKEN without the
+# latter. A pull request from a fork gets a read-only token and is not served.
 name: Resolve review threads
 
 on:
   workflow_call:
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 
 jobs:
@@ -36,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     steps:
       - name: Resolve the reviewer's threads
