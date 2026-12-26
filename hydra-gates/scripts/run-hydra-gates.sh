@@ -9437,8 +9437,17 @@ def _declared_throws_caught(src, prop, name, body):
     if not dm:
         return False
     thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
+    # A RESOLVED, DOCUMENTED CALLEE THAT DECLARES NO THROW THROWS NOTHING
+    # TRACKED (.github#1258). The risky NAME was only ever a guess; here the
+    # dependency's own docblock answers it. Measured on openregister main
+    # ab738f7b4: finders that return null (`?IdentifierSchemeRun`,
+    # `DestructionListRepositoryInterface::find`) and accessors that return
+    # the resolved id (`ObjectService::getRegister(): int`) were reported,
+    # and the only way to clear them was a `@throws` the method never raises.
+    # An UNRESOLVED callee (vendor type, no type, no docblock) still falls
+    # through to the name heuristic: the returns above are unchanged.
     if not thrown:
-        return False
+        return True
     caught = set()
     for c in re.findall(r'catch\s*\(([^)$]*)', body):
         caught.update(x.strip().split('\\')[-1] for x in c.split('|') if x.strip())
