@@ -128,7 +128,7 @@ def mutants(wf: dict):
         lambda w: w["jobs"]["journeydoc-capture"].__setitem__("env", {"GH_TOKEN": "${{ github.token }}"})
     )
     yield "the detector recognises no jobs", m(
-        lambda w: w.__setitem__("jobs", {k: v for k, v in w["jobs"].items() if k not in ("phpunit", "phpunit-canary", "newman", "playwright")})
+        lambda w: w.__setitem__("jobs", {k: v for k, v in w["jobs"].items() if k not in ("phpunit", "phpunit-canary", "newman", "playwright", "openregister-compat")})
     )
 
 
