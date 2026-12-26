@@ -79,7 +79,7 @@ jobs:
             dels="$(python3 scripts/app-workflow-sync/render.py --config "$cfg" --pin "$PIN" --out "$out" \
                       --existing "${dir}/.github/workflows" | sed 's/^delete //' | paste -sd' ' -)"
             if [ "$state" = current ]; then
-              for f in ci.yml release.yml mirror.yml; do
+              for f in ci.yml release.yml mirror.yml resolve-review-threads.yml; do
                 cmp -s "${out}/${f}" "${dir}/.github/workflows/${f}" || state=differs
               done
               [ -n "$dels" ] && state=differs
@@ -129,14 +129,14 @@ jobs:
             out="rendered-push/${app}"
             dels="$(python3 scripts/app-workflow-sync/render.py --config "${dir}/.github/workflow-sync.yml" --pin "$PIN" \
                       --out "$out" --existing "${dir}/.github/workflows" | sed 's/^delete //' | paste -sd' ' -)"
-            cp "${out}/ci.yml" "${out}/release.yml" "${out}/mirror.yml" "${dir}/.github/workflows/"
+            cp "${out}/ci.yml" "${out}/release.yml" "${out}/mirror.yml" "${out}/resolve-review-threads.yml" "${dir}/.github/workflows/"
             for f in $dels; do git -C "$dir" rm -q --ignore-unmatch ".github/workflows/${f}"; done
             git -C "$dir" add .github/workflows
             if git -C "$dir" diff --cached --quiet; then
               row "$app" "branch already current"
             else
               git -C "$dir" commit -q -m "ci: sync the app workflows from ConductionNL/.github@${PIN:0:12}" \
-                -m "Rendered by .github/workflows/app-workflow-sync.yml (ADR-141). Writes ci.yml, release.yml and mirror.yml; deletes: ${dels:-nothing}."
+                -m "Rendered by .github/workflows/app-workflow-sync.yml (ADR-141). Writes ci.yml, release.yml, mirror.yml and resolve-review-threads.yml; deletes: ${dels:-nothing}."
               if ! git -C "$dir" push -q origin "HEAD:refs/heads/${BRANCH}"; then
                 row "$app" "push failed"; failed=1; continue
               fi
@@ -147,7 +147,7 @@ jobs:
             else
               body="Synced app workflows from ConductionNL/.github@${PIN} (ADR-141 Decision 4).
 
-          - writes: ci.yml, release.yml, mirror.yml
+          - writes: ci.yml, release.yml, mirror.yml, resolve-review-threads.yml
           - deletes: ${dels:-nothing}
 
           A test that reads .github/workflows/code-quality.yml must be pointed at ci.yml in this PR (dossiq#10012 did this for NextcloudFloorMatrixTest). Required check names are listed in ADR-141 Decision 3.

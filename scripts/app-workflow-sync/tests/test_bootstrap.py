@@ -69,7 +69,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertNotIn('release', config)
         self.assertNotIn('keep', config)
         files = render.render(config, 'b' * 40)
-        self.assertEqual(sorted(files), ['ci.yml', 'mirror.yml', 'release.yml'])
+        self.assertEqual(sorted(files), sorted(render.CALLERS))
 
     def test_refuses_without_a_quality_call(self):
         root = self.app({'code-quality.yml': 'jobs:\n  lint:\n    runs-on: ubuntu-latest\n'})

@@ -1619,6 +1619,13 @@ jobs:
               echo "Diff scope: no changed file under lib/, so $1 has nothing to examine."
               return 0
             fi
+            # Composer appends files after a script's `fi`: run the guarded command directly.
+            local sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
+            sc="$(jq -r --arg s "$1" '.scripts[$s]|strings' composer.json)"
+            if [[ "$sc" =~ $re ]]; then
+              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} \"\$@\"" _ "${@:2}" "${LIB[@]}"
+              return $?
+            fi
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
           }
           # phpmd takes its paths in the middle of the command, so the `lib`
@@ -2041,6 +2048,33 @@ jobs:
           set -e
           cat check-code.log
 
+          # Findings per file, for the Quality Report. occ prints "Analysing
+          # <file>" before every file with errors, then " <n> errors". Paths
+          # are made relative to the app. `none` is a run with no recognisable
+          # verdict, the case the positive control below fails on.
+          mkdir -p quality-results
+          python3 - "${{ inputs.app-name }}" > quality-results/app-check-code.json <<'PYEOF' || rm -f quality-results/app-check-code.json
+          import json, re, sys
+          text = open("check-code.log", encoding="utf-8", errors="replace").read()
+          files, current = {}, None
+          for line in text.splitlines():
+              found = re.match(r"\s*Analysing (.+?)\s*$", line)
+              if found:
+                  current = re.sub(r".*/apps/" + re.escape(sys.argv[1]) + r"/", "", found.group(1))
+                  continue
+              found = re.match(r"\s*(\d+) errors?\s*$", line)
+              if found and current and int(found.group(1)):
+                  files[current] = files.get(current, 0) + int(found.group(1))
+          if "App is compliant" in text:
+              verdict = "compliant"
+          elif files or re.search(r"[0-9]+ error|deprecated|private", text, re.I):
+              verdict = "findings"
+          else:
+              verdict = "none"
+          json.dump({"verdict": verdict, "findings": sum(files.values()),
+                     "files": sorted(files.items(), key=lambda f: (-f[1], f[0]))}, sys.stdout)
+          PYEOF
+
           # POSITIVE CONTROL. occ exits 0 on paths that inspect nothing — an app
           # directory it cannot see, a command that bailed on the environment
           # check. A silent exit 0 must not read as "no private API usage".
@@ -2105,6 +2139,35 @@ jobs:
         if: steps.lint.outcome == 'failure' && !inputs.reuse-blocking
         run: |
           echo "::warning::REUSE reported findings. Not blocking yet — set reuse-blocking: true once this app ships a REUSE.toml and a LICENSES/ directory."
+
+      # The numbers behind the Quality Report's REUSE cell: files with both
+      # copyright and licence information of all files, the licence texts
+      # LICENSES/ lacks, and how many other findings the lint has. The action
+      # prints its result only to the log, so this asks the reuse release its
+      # image is built from for JSON and keeps the totals. Pinned by digest,
+      # like the actions. A count for the report: it must never fail the job.
+      - name: Count REUSE findings
+        id: reuse-counts
+        if: ${{ always() && (steps.lint.outcome == 'success' || steps.lint.outcome == 'failure') }}
+        continue-on-error: true
+        run: |
+          mkdir -p quality-results
+          docker run --rm --volume "${GITHUB_WORKSPACE}:/data" \
+            fsfe/reuse:5.1.1@sha256:11eb8a423ea82776bc2890bb255b61736bec277ef6e2141f8c91d6d88864f9da \
+            lint --json > "${RUNNER_TEMP}/reuse-lint.json" || true
+          python3 - "${RUNNER_TEMP}/reuse-lint.json" > quality-results/reuse.json <<'PYEOF' || rm -f quality-results/reuse.json
+          import json, sys
+          lint = json.load(open(sys.argv[1], encoding="utf-8"))
+          summary, bad = lint["summary"], lint.get("non_compliant") or {}
+          counted = ("missing_licenses", "bad_licenses", "missing_copyright_info", "missing_licensing_info")
+          incomplete = set(bad.get("missing_copyright_info") or []) | set(bad.get("missing_licensing_info") or [])
+          json.dump({"files": int(summary["files_total"]), "complete": int(summary["files_total"]) - len(incomplete),
+                     "licensed": int(summary["files_with_licensing_info"]),
+                     "copyrighted": int(summary["files_with_copyright_info"]),
+                     "missing_licenses": sorted(bad.get("missing_licenses") or {}),
+                     "bad_licenses": len(bad.get("bad_licenses") or {}),
+                     "other": sum(len(v or []) for k, v in bad.items() if k not in counted)}, sys.stdout)
+          PYEOF
 
       - name: Record result
         if: always()
@@ -2586,6 +2649,12 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: |
           set -uo pipefail
+          # npm's own "Missing: … from lock file" / "Invalid: …" lines in $1,
+          # as JSON for the Quality Report cell.
+          desync_lines() {
+            printf '%s\n' "$1" | grep -E '(Missing|Invalid): ' | sed -E 's/^npm (error|ERR!) //' \
+              | jq -R . | jq -s '{lines: .}'
+          }
           echo "node $(node -v), npm $(npm -v)"
           set +e
           OUT="$(npm ci --dry-run --ignore-scripts --no-audit --no-fund 2>&1)"
@@ -2606,6 +2675,8 @@ jobs:
           if printf '%s' "$OUT" | grep -q 'npm error code EUSAGE' \
             && printf '%s' "$OUT" | grep -q 'package.json and package-lock.json .* are in sync'; then
             echo "verdict=failure" >> "$GITHUB_OUTPUT"
+            mkdir -p quality-results
+            desync_lines "$OUT" > quality-results/lockfile-sync.json || rm -f quality-results/lockfile-sync.json
             {
               echo "package.json and package-lock.json DISAGREE in '${{ inputs.frontend-path }}'."
               echo
@@ -2641,9 +2712,9 @@ jobs:
           echo "::warning::package.json and package-lock.json are out of sync. Every npm job in this workflow will fail on npm ci until the lockfile is regenerated. Not blocking yet: set lockfile-sync-blocking: true once this repo is measured clean."
 
       # The RAW verdict, the way REUSE records `steps.lint.outcome` rather than
-      # the job status. So the report cell goes red on a finding even while the
-      # job concludes success, which is the shape that makes a warn-first gate
-      # visible instead of invisible.
+      # the job status. The Quality Report reads it with `lockfile-sync-blocking`:
+      # ❌ when blocking, otherwise ✅ with the desync on a ⚠️ line, so a
+      # warn-first gate is never a bare green.
       - name: Record result
         if: always()
         run: |
@@ -2654,7 +2725,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: result-lockfile-sync
-          path: ${{ inputs.frontend-path }}/quality-results/lockfile-sync.txt
+          path: |
+            ${{ inputs.frontend-path }}/quality-results/lockfile-sync.txt
+            ${{ inputs.frontend-path }}/quality-results/lockfile-sync.json
           if-no-files-found: ignore
 
   # ── Group 2b: Custom frontend checks ───────────
@@ -3220,14 +3293,52 @@ jobs:
           cache-dependency-path: "${{ inputs.frontend-path }}/package-lock.json"
 
       - name: Run ${{ matrix.ecosystem }} audit
+        id: audit
         env:
           FRONTEND_PATH: ${{ inputs.frontend-path }}
         run: |
+          # What the Quality Report's Security cell says beyond the exit code:
+          # whether the audit ran at all, and how many advisories it found.
+          # Counts only, never package names: the report comment is pushed to
+          # every watcher and stays on the pull request, and a list of
+          # vulnerable packages there is broadcast before it is fixed. The
+          # names are in this log, which has to be looked up and expires with
+          # the run. Not secrecy: in a public repository the log is public too.
+          # Absolute path, because the npm leg `cd`s.
+          audit_note() {
+            mkdir -p "${GITHUB_WORKSPACE}/quality-results"
+            printf '%s\n' "$2" > "${GITHUB_WORKSPACE}/quality-results/$1-audit.json"
+          }
+          # The number in the first line of $2 that matches $1, or 0.
+          count_of() {
+            local n
+            n="$(printf '%s\n' "$2" | grep -oE "$1" | grep -oE '[0-9]+' | head -1 || true)"
+            echo "${n:-0}"
+          }
+          # The audit note for composer's plain output in $1. `--abandoned=report`
+          # prints abandoned packages and never fails on them; the report shows
+          # how many, as not blocking. An ignored advisory has its own line
+          # ("Found 1 ignored security vulnerability advisory") and is not counted.
+          composer_counts() {
+            echo "{\"audited\": true, \"advisories\": $(count_of 'Found [0-9]+ security vulnerability advisor' "$1"), \"abandoned\": $(count_of 'Found [0-9]+ abandoned package' "$1")}"
+          }
+          # The audit note for npm's output in $1. Its summary line reads
+          # "5 vulnerabilities (2 moderate, 3 high)" or "2 critical severity
+          # vulnerabilities". Only critical ones fail this audit; the rest are
+          # counted as below that bar.
+          npm_counts() {
+            local summary total critical
+            summary="$(printf '%s\n' "$1" | grep -E '^[0-9]+ .*vulnerabilit' | tail -1 || true)"
+            total="$(count_of '^[0-9]+ .*vulnerabilit' "$summary")"
+            critical="$(count_of '[0-9]+ critical' "$summary")"
+            echo "{\"audited\": true, \"advisories\": ${critical}, \"below_bar\": $((total - critical))}"
+          }
           run_tool() {
             case "$1" in
             composer)
               if [ "${{ inputs.enable-php }}" != "true" ]; then
                 echo "PHP toolchain is disabled — skipping composer audit."
+                audit_note composer '{"audited": false, "reason": "disabled"}'
                 return 0
               fi
               # RETRIED, because this step reaches the network for the advisory
@@ -3268,6 +3379,7 @@ jobs:
               shows a curl/timeout error against packagist.org, this is an advisory-feed outage \
               rather than a vulnerability in this app — but it is still reported as a failure, \
               because the audit below would otherwise pass having consulted nothing."
+                audit_note composer '{"audited": false, "reason": "composer install failed"}'
                 exit 1
               fi
 
@@ -3303,9 +3415,11 @@ jobs:
                 sleep $((attempt * 10))
               done
               echo "$out"
+              audit_note composer "$(composer_counts "$out")"
               if [ "$rc" -ne 0 ]; then
                 if printf '%s' "$out" | grep -qiE 'security-advisories.*(could not be downloaded|curl error|timed out)|(could not be downloaded|curl error [0-9]+ while downloading).*security-advisories'; then
                   echo "::warning::composer audit skipped — the Packagist advisory feed is unavailable (external outage), not a vulnerability. Dependencies were NOT audited on this run."
+                  audit_note composer '{"audited": false, "reason": "the Packagist advisory feed was unavailable"}'
                 else
                   exit "$rc"
                 fi
@@ -3314,9 +3428,14 @@ jobs:
             npm)
               if [ "${{ inputs.enable-npm }}" != "true" ]; then
                 echo "npm ecosystem is disabled — skipping npm audit."
+                audit_note npm '{"audited": false, "reason": "disabled"}'
                 return 0
               fi
               cd "$FRONTEND_PATH" || return $?
+              # Written first and replaced once the audit runs, so the guard
+              # below stays the plain `|| return $?` that
+              # scripts/test-consolidated-tool-legs.py removes in its control.
+              audit_note npm '{"audited": false, "reason": "npm ci or npm audit did not finish"}'
               npm ci || return $?
               # Tolerate an unavailable npm advisory endpoint: npm is retiring
               # the audits/quick endpoint and it intermittently 400s ("audit
@@ -3326,8 +3445,10 @@ jobs:
               # still fail the gate.
               out="$(npm audit --audit-level=critical --omit=dev 2>&1)" && rc=0 || rc=$?
               echo "$out"
+              audit_note npm "$(npm_counts "$out")"
               if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qiE "audit endpoint returned an error|Invalid package tree|ECONNRESET|ETIMEDOUT|ENOTFOUND|being retired|Service Unavailable"; then
                 echo "::warning::npm audit skipped — npm advisory endpoint unavailable (external); not a vulnerability."
+                audit_note npm '{"audited": false, "reason": "the npm advisory endpoint was unavailable"}'
               elif [ "$rc" -ne 0 ]; then
                 return "$rc"
               fi
@@ -3389,6 +3510,10 @@ jobs:
           [ "$TOOLS" = "all" ] && TOOLS="composer npm"
           for T in $TOOLS; do
             [ -s "quality-results/$T.txt" ] || echo "${{ job.status }}" > "quality-results/$T.txt"
+            # The job stopped before this tool's audit said anything.
+            if [ ! -s "quality-results/$T-audit.json" ] && [ "${{ job.status }}" != "success" ]; then
+              echo '{"audited": false, "reason": "the job stopped before the audit ran"}' > "quality-results/$T-audit.json"
+            fi
           done
       # One artifact PER TOOL even when the legs are consolidated, because the
       # Quality Report reads `results/result-security-composer/composer.txt` and its
@@ -3403,14 +3528,18 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: result-security-composer
-          path: quality-results/composer.txt
+          path: |
+            quality-results/composer.txt
+            quality-results/composer-audit.json
           if-no-files-found: ignore
       - name: "Upload result (npm)"
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: result-security-npm
-          path: quality-results/npm.txt
+          path: |
+            quality-results/npm.txt
+            quality-results/npm-audit.json
           if-no-files-found: ignore
 
   # ── Group 4: License Compliance ─────────────────
@@ -10904,9 +11033,15 @@ jobs:
           # JSON arrays). Passed even when both are `[]`, so "installs nothing"
           # and "was not told" stay different answers.
           HYDRA_GATE_ADDITIONAL_APPS: "[${{ inputs.additional-apps }},${{ inputs.e2e-additional-apps }}]"
+          # The runner's per-gate record, uploaded as a test-counts file so the
+          # Quality Report can count the gates and name the ones that failed.
+          # A pin older than gates.json writes nothing, and the row keeps its
+          # bare icon.
+          HYDRA_GATE_GATES_JSON: ${{ github.workspace }}/test-counts/hydra-gates.json
           RUN_SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
           set -u
+          mkdir -p "${GITHUB_WORKSPACE}/test-counts"
           ARGS="--app-dir ${GITHUB_WORKSPACE}/app"
           # Full-repo scope for a run that has no diff to take (see the scope
           # step above). Passed unconditionally at any pin: every published tag
@@ -11101,6 +11236,16 @@ jobs:
         with:
           name: result-hydra-gates
           path: quality-results/
+      - name: Upload test counts
+        if: ${{ !cancelled() }}
+        # An annotation for the report: it must never fail the job it counts.
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-counts-hydra-gates
+          path: test-counts/
+          retention-days: 14
+          if-no-files-found: ignore
 
   # ── gate-123's floor, raised after a push to development ────────────────
   #
@@ -11459,9 +11604,24 @@ jobs:
             # verdict it deferred so the reason and the failure sit together.
             echo "[gate-33] axe-core: SKIPPED (structural) — enable-axe is set, so a tests/axe/report.json was EXPECTED, and none is usable here (${{ steps.axe-check.outputs.unmeasured || 'absent' }}). axe-core never ran against a rendered DOM: contrast / landmark / ARIA-validity / live-region accessibility is UNVERIFIED by this run."
             echo "::error::enable-axe is set and this run produced NO accessibility measurement (reason: ${{ steps.axe-check.outputs.unmeasured || 'absent' }}). The absence of the check is not the check passing. Failing this job so the run cannot be read as accessible."
+            mkdir -p quality-results
+            echo '{"report": false, "reason": "${{ steps.axe-check.outputs.unmeasured || 'absent' }}"}' > quality-results/hydra-gates-axe.json
             exit 1
           fi
           python3 "${GITHUB_WORKSPACE}/gates/hydra-gates/scripts/lib/check_axe_report.py" "${REPORT}" "${LOG}" && RC=0 || RC=$?
+          # The counts behind the Quality Report's axe cell: every violation,
+          # and the serious or critical ones (the ones that fail) by rule.
+          mkdir -p quality-results
+          python3 - "${REPORT}" "${RC}" > quality-results/hydra-gates-axe.json <<'PYEOF' || rm -f quality-results/hydra-gates-axe.json
+          import json, sys
+          if sys.argv[2] == "2":
+              json.dump({"report": False, "reason": "unreadable"}, sys.stdout)
+              raise SystemExit
+          found = json.load(open(sys.argv[1], encoding="utf-8")).get("violations") or []
+          serious = [[v.get("id", "?"), v.get("impact", "?"), len(v.get("nodes") or [])]
+                     for v in found if isinstance(v, dict) and v.get("impact") in ("serious", "critical")]
+          json.dump({"report": True, "violations": len(found), "serious": serious}, sys.stdout)
+          PYEOF
           case "${RC}" in
             0)
               echo "[gate-33] axe-core: PASS"
@@ -11613,8 +11773,9 @@ jobs:
         continue-on-error: true
 
       # One small JSON file per PHPUnit leg, per Playwright shard and for
-      # Newman, written by each job's "Record test counts" step. Every file
-      # name carries its leg, so merging the downloads cannot overwrite one.
+      # Newman, written by each job's "Record test counts" step, and the Hydra
+      # gates' gates.json. Every file name carries its leg, so merging the
+      # downloads cannot overwrite one.
       - name: Download test counts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -11711,13 +11872,19 @@ jobs:
           fi
 
       # Test counts behind a test row's verdict, from the files the phpunit,
-      # newman and playwright jobs write in their "Record test counts" step:
-      # `✅ 412/412`, `❌ 94/103`. Skipped tests are left out of both numbers
-      # and named after them, so a suite with skips does not read as a failure.
-      # A Playwright test that was meant to run and did not is not a skip: it
-      # is shown as `· N did not run`, and that cell never reads as complete.
+      # newman and playwright jobs write in their "Record test counts" step.
+      # Line 1 is passed of everything that was meant to run, with the counts
+      # that need no action inline: `✅ 3098/3100 · 2 skipped`. Skipped tests
+      # and tests that did not run count in the total, so a gap is visible.
+      # Below it, one line per thing that may need a look, under a header
+      # that counts it: `2 of 6 shards failed (8 tests):`, `• Shard 2: 7
+      # errors`. A line carries an icon only where it changes the meaning
+      # (⚠️ not blocking, ⏭️ did not run), never the row's own icon again.
       # Exported as PHPUNIT_COUNTS / NEWMAN_COUNTS / PLAYWRIGHT_COUNTS for
-      # "Generate report", which appends them to the row.
+      # "Generate report", which appends them to the row. HYDRA_COUNTS does
+      # the same for the Hydra gates, from the runner's gates.json: gates
+      # passed of gates that ran, then the gates that failed, did not block
+      # or did not run, each with its finding count.
       #
       # Its own step, not inline in "Generate report": that block is already
       # near the 16 KiB `run:` limit (scripts/assert-run-steps-resolvable.py).
@@ -11726,24 +11893,25 @@ jobs:
       #
       # Only a run that produced a verdict gets a count. A cancelled, skipped
       # or missing job, or one where no leg left a readable count, keeps
-      # exactly the cell it had — a count is never invented. A leg recorded
-      # with `"run": null` is named in the cell. A Newman collection with no
-      # export, or a PHPUnit leg or shard with no file (every leg's file
-      # carries the matrix size), is counted there (`counts from n of N`)
+      # exactly the cell it had — a count is never invented. A shard recorded
+      # with `"run": null` or with no file at all is named in the cell
+      # (`• Shard 4: no test report`). A Newman collection with no export, or
+      # an unsharded PHPUnit leg with no file (every leg's file carries the
+      # matrix size), is counted there (`no test report from 1 of 2 legs`)
       # instead of hidden in the tally.
       #
       # PHPUnit legs each run the whole suite, so they are not added up: one
-      # line when every leg agrees, otherwise the worst failing leg by name,
-      # or the range of tests per leg when none failed. Newman
-      # collections and Playwright shards each run a part of it, so they are
-      # summed.
+      # line when every leg agrees (`· 4 legs`), otherwise the worst failing
+      # leg's numbers with the failing legs named, or the largest leg when
+      # none failed. Newman collections and Playwright shards each run a
+      # part of it, so they are summed.
       #
       # The ❌ is the job's result and the numbers are the tests', and a job
       # can fail with every test green (the coverage ratchet, the E2E skip
       # gate in enforce mode, the shard-partition check), or in the test step
       # itself with no failed test in the counts (PHPUnit's failOnRisky,
       # Playwright's globalTimeout, Newman's collection-count check). When
-      # every leg reported and none failed, the cell says so instead of
+      # every leg reported and none failed, the cell says so under
       # `❌ 412/412`, without claiming which step failed.
       - name: Compute test counts
         id: test-counts
@@ -11754,6 +11922,7 @@ jobs:
           PHPUNIT_RESULT: ${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}
           NEWMAN_RESULT: ${{ needs.newman.result }}
           PLAYWRIGHT_RESULT: ${{ needs.playwright.result }}
+          HYDRA_RESULT: ${{ needs.hydra-gates.result }}
         run: |
           python3 - <<'PYEOF'
           import json, os, re
@@ -11808,14 +11977,8 @@ jobs:
               return legs, missing, expected, crashed, groups
 
           def fmt(leg):
-              text = f"{leg['passed']}/{leg['run']}"
-              if leg["skipped"]:
-                  text += f" · {leg['skipped']} skipped"
-              if leg["not_run"]:
-                  text += f" · {leg['not_run']} did not run"
-              if leg["errors"]:
-                  text += f" · {leg['errors']} request/script errors"
-              return text
+              """Passed of everything that was meant to run: skipped and did-not-run count in the total."""
+              return f"{leg['passed']}/{leg['run'] + leg['skipped'] + leg['not_run']}"
 
           def by_leg(rows):
               """A sharded PHPUnit leg records one row per shard; the leg is their sum."""
@@ -11830,21 +11993,19 @@ jobs:
           def plural(n, word):
               return f"{n} {word}{'' if n == 1 else 's'}"
 
-          def shard_lines(rows, crashed, legs, groups=()):
-              """One line per shard that failed or left no test report, under the counts.
+          def finish(result, head, lines):
+              """The cell after its row icon: `<br>` lines, no line repeating the row's icon.
+              Without counts for line 1, the first line moves up beside the icon."""
+              mark = "✅" if result == "success" else "❌"
+              lines = [line[len(mark) + 1:] if line.startswith(mark + " ") else line for line in lines]
+              if not head and lines:
+                  head, lines = lines[0], lines[1:]
+              return "<br>".join([head] + lines) if head else ""
 
-              A Markdown table cell holds no list, but GitHub (and pandoc, for
-              the PDF) renders `<br>` in one, so the shard count gets one line
-              and each shard a `<br>• ` line, with its failures and errors apart
-              where the tool records them apart. A shard without a report either
-              recorded none (`crashed`) or left no file at all, cancelled at
-              its time limit, which shows as a number missing from its leg. A
-              leg in `groups` with no shard here at all gets one line of its
-              own, so the leg that left nothing is named, not only counted. A
-              push runs every leg, and a test that fails everywhere would list
-              every shard of every leg, so past eight lines the rest is counted;
-              the checks list names them.
-              """
+          def shard_lines(rows, crashed, legs, groups=(), mark="❌", tail=""):
+              """`n of N shards failed (t tests):`, then a line per shard that failed or left
+              no report (crashed, or a number missing from its leg; a leg in `groups` with
+              no shard at all gets one line). Past eight lines the rest is counted."""
               failed = [r for r in rows if r.get("shard") and (r["failed"] or r.get("job_failed"))]
               seen, size = {}, {}
               for r in rows + crashed:
@@ -11856,13 +12017,15 @@ jobs:
                   for n in range(1, size[group] + 1):
                       if n not in numbers:
                           silent.append({"group": group, "shard": n, "shards": size[group]})
+              per_leg = max(size.values(), default=0)
               # Shard 0 sorts the whole-leg line before that leg's shards.
-              absent = [{"group": g, "shard": 0, "shards": max(size.values(), default=0)} for g in set(groups) - set(seen)]
+              absent = [{"group": g, "shard": 0, "shards": per_leg} for g in set(groups) - set(seen)]
               entries = sorted(failed + silent + absent, key=lambda e: (e["group"], e["shard"]))
               if not entries:
                   return []
-              # The shard count once, above the list, so each line is short.
-              lines = [f"{entries[0]['shards']} shards {'in total' if legs == 1 else 'per leg'}:"]
+              bad = sum(e["shards"] if not e["shard"] else 1 for e in entries)
+              tests = sum(e.get("failed", 0) for e in entries)
+              lines = [f"{mark} {bad} of {per_leg * legs} shards failed" + (f" ({plural(tests, 'test')})" if tests else "") + f"{tail}:"]
               for e in entries[:8]:
                   name = f"Shard {e['shard']}" if legs == 1 else f"{e['group']}, shard {e['shard']}"
                   if not e["shard"]:
@@ -11882,52 +12045,82 @@ jobs:
                   lines.append(f"• … and {len(entries) - 8} more shards")
               return lines
 
-          def cell(suite, result):
+          def cell(suite, result, nonblocking=False):
+              """Line 1: passed of all, then the counts that need no action; below it,
+              one line per thing that may need a look."""
               if result not in ("success", "failure"):
                   return ""
+              mark, tail = ("⚠️", ", not blocking") if nonblocking else ("❌", "")
               legs, missing, expected, crashed, groups = load(suite)
               if not legs:
-                  # Every shard crashed before it counted a test: no counts
-                  # line, but the shards are still named, one line each.
+                  if nonblocking:
+                      # No counts to show, so line 1 says why the row is green.
+                      return finish(result, "not blocking (`e2e-blocking: false`)", ["⚠️ suite failed — no test report"])
+                  # Every shard crashed before it counted a test: no counts line,
+                  # but the shards are still named, one line each.
                   if not crashed and not groups:
                       return ""
                   count = 1 if suite == "playwright" else len(set(groups) | {c["group"] for c in crashed})
-                  return "<br>".join(shard_lines([], crashed, count, groups))
-              notes, bullets = [], []
-              complete = not missing and len(legs) >= expected and not any(l["not_run"] for l in legs)
+                  return finish(result, "", shard_lines([], crashed, count, groups))
+              notes, lines = [], []
               rows = len(legs)
-              unit = "shards" if suite == "playwright" or any(l.get("shard") for l in legs) else "legs"
+              sharded = any(l.get("shard") for l in legs) or bool(crashed)
+              word = "failed assertion" if suite == "newman" else "failed test"
               if suite == "phpunit":
                   raw, legs = legs, by_leg(legs)
-                  bullets = shard_lines(raw, crashed, len({l["leg"] for l in legs} | groups), groups)
+                  lines = shard_lines(raw, crashed, len({l["leg"] for l in legs} | groups), groups)
                   shapes = {(l["passed"], l["run"], l["skipped"]) for l in legs}
                   worst = max(legs, key=lambda l: (l["failed"], -l["passed"]))
                   if len(shapes) == 1:
-                      text = fmt(legs[0])
-                      if len(legs) > 1 and rows >= expected and not bullets:
-                          notes.append(f"{len(legs)} legs")
+                      basis = legs[0]
                   elif worst["failed"]:
-                      text = fmt(worst)
-                      notes.append(f"worst of {len(legs)} legs: {worst['leg']}")
+                      basis = worst
+                      notes.append(f"worst of {len(legs)} legs")
                   else:
-                      runs = sorted(l["run"] for l in legs)
-                      text = fmt(max(legs, key=lambda l: l["run"]))
-                      notes.append(f"{len(legs)} legs, {runs[0]}–{runs[-1]} tests per leg")
+                      basis = max(legs, key=lambda l: l["run"])
+                  if len(legs) > 1 and not notes:
+                      notes.append(f"{len(legs)} legs")
+                  failing = [l for l in legs if l["failed"]]
+                  if not sharded and len(legs) > 1 and failing:
+                      # Every unsharded leg runs the whole suite: name the legs that failed.
+                      tests = sum(l["failed"] for l in failing)
+                      lines = [f"❌ {plural(len(failing), 'leg')} failed ({plural(tests, 'test')}):"]
+                      lines += [f"• {l['leg']}: {plural(l['failed'], 'failed test')}" for l in failing[:8]]
+                      if len(failing) > 8:
+                          lines.append(f"• … and {len(failing) - 8} more legs")
               else:
-                  text = fmt({k: sum(l[k] for l in legs) for k in ("run", "passed", "skipped", "not_run", "errors")})
+                  basis = {k: sum(l[k] for l in legs) for k in ("run", "passed", "failed", "skipped", "not_run", "errors")}
                   if suite == "playwright":
-                      bullets = shard_lines(legs, crashed, 1)
-                  if suite == "newman" and legs[0]["reported"] < legs[0]["expected"]:
-                      complete = False
-                      notes.append(f"counts from {legs[0]['reported']} of {legs[0]['expected']} collections")
-              if rows < expected:
-                  notes.append(f"counts from {rows} of {expected} {unit}")
-              if missing:
-                  notes.append("no counts from " + ", ".join(f"`{m}`" for m in missing))
-              # A shard line already names a shard that failed this way.
-              if result == "failure" and complete and not bullets and not any(l["failed"] or l["errors"] for l in legs):
-                  notes.append("no test failed, the job failed for another reason — see its log")
-              return text + (f" ({'; '.join(notes)})" if notes else "") + "".join(f"<br>{b}" for b in bullets)
+                      lines = shard_lines(legs, crashed, 1, mark=mark, tail=tail)
+              if not lines and basis["failed"]:
+                  lines.append(f"{mark} {plural(basis['failed'], word)}{tail}")
+              if nonblocking and not lines:
+                  lines.append("⚠️ suite failed, not blocking")
+              if basis["not_run"]:
+                  lines.append(f"⏭️ {basis['not_run']} did not run")
+              if basis["errors"]:
+                  lines.append(f"❌ {plural(basis['errors'], 'request/script error')}")
+              if suite == "newman" and legs[0]["reported"] < legs[0]["expected"]:
+                  lines.append(f"❌ no test report from {legs[0]['expected'] - legs[0]['reported']} of {legs[0]['expected']} collections")
+              if not sharded:
+                  # A leg that left no file, or one recorded without counts. Sharded
+                  # legs name theirs in the shard lines above.
+                  silent = 0
+                  if rows < expected:
+                      silent = expected - rows
+                  if missing:
+                      silent = max(silent, len(missing))
+                  if silent:
+                      lines.append(f"❌ no test report from {silent} of {max(expected, rows + silent)} legs")
+              # Every incomplete count (a missing leg, shard or collection, a test
+              # that did not run) has a line of its own above, so a red job with
+              # no line here had every test pass.
+              if result == "failure" and not lines:
+                  lines.append("❌ no test failed — another step failed, see the log")
+              head = fmt(basis) + "".join(f" · {n}" for n in notes)
+              if basis["skipped"]:
+                  head += f" · {basis['skipped']} skipped"
+              return finish(result, head, lines)
 
           def suite_failed():
               """A shard whose test step failed under `e2e-blocking: false`: the job is green, the suite is not."""
@@ -11939,20 +12132,244 @@ jobs:
                       continue
               return False
 
+          def gates_cell(result):
+              """From gates.json: passed of the gates that ran or should have, then a header
+              per kind (failed, ⚠️ not blocking, ⏭️ did not run) over its gates."""
+              if result not in ("success", "failure"):
+                  return ""
+              try:
+                  gates = json.loads(Path("test-counts/hydra-gates.json").read_text(encoding="utf-8"))["gates"]
+                  by = lambda *v: [g for g in gates if g["verdict"] in v]  # noqa: E731
+                  passed, failed, warned, not_run = by("pass"), by("fail"), by("warning"), by("skipped", "not-run")
+                  absent = len(by("not-applicable"))
+              except (OSError, ValueError, KeyError, TypeError):
+                  return ""
+              total = len(passed) + len(failed) + len(warned) + len(not_run)
+              if not total:
+                  return finish(result, f"no gate applied ({absent} not applicable)", [])
+              name = lambda g: f"Gate {g['gate']} ({g['name']})"  # noqa: E731
+              found = lambda g: name(g) + (f": {plural(g['findings'], 'finding')}" if isinstance(g.get("findings"), int) else ": see its log")  # noqa: E731
+              lines = []
+              for mark, what, items, text in (("❌", "failed", failed, found), ("⚠️", "not blocking", warned, found),
+                                              ("⏭️", "did not run", not_run, name)):
+                  if items:
+                      lines.append(f"{mark} {plural(len(items), 'gate')} {what}:")
+                      lines += [f"• {text(g)}" for g in items[:8]]
+                      if len(items) > 8:
+                          lines.append(f"• … and {len(items) - 8} more gates")
+              if result == "failure" and not failed and not not_run:
+                  lines.append("❌ no gate failed — another step failed, see the log")
+              return finish(result, f"{len(passed)}/{total}", lines)
+
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               for suite in ("phpunit", "newman", "playwright"):
-                  value = cell(suite, os.environ.get(f"{suite.upper()}_RESULT", ""))
+                  nonblocking = False
                   if suite == "playwright" and suite_failed():
-                      # "Not blocking" only while the job is green. A job red
-                      # for another reason (the coverage threshold, skip
-                      # discipline) does block, and keeps its ❌.
+                      # "Not blocking" only while the job is green. A job red for
+                      # another reason (the coverage threshold, skip discipline) does
+                      # block, and keeps its ❌. The census below reads the flag too.
                       if os.environ.get("PLAYWRIGHT_RESULT") == "success":
-                          value = "suite failed, not blocking (`e2e-blocking: false`)" + (f"; {value}" if value else "")
+                          nonblocking = True
                           env.write("PLAYWRIGHT_NONBLOCKING=true\n")
-                      else:
-                          value = "suite failed" + (f"; {value}" if value else "")
+                  value = cell(suite, os.environ.get(f"{suite.upper()}_RESULT", ""), nonblocking)
                   print(f"{suite}: {value or '(no counts)'}")
                   env.write(f"{suite.upper()}_COUNTS={' '.join(value.split())}\n")
+              value = gates_cell(os.environ.get("HYDRA_RESULT", ""))
+              print(f"hydra gates: {value or '(no counts)'}")
+              env.write(f"HYDRA_COUNTS={' '.join(value.split())}\n")
+          PYEOF
+
+      # The cells of the rows outside the Tests column that have more to say
+      # than their job's icon, from the small JSON file each job writes next
+      # to its result: the Security audit, the licence report, app:check-code,
+      # REUSE, lockfile sync and the axe gate. Same shape as the test cells:
+      # line 1 is the row's verdict, a line below carries an icon only where
+      # it changes the meaning.
+      #
+      # Line 1 answers "does this block the merge?". A non-blocking finding
+      # (app:check-code, REUSE or lockfile sync with their `*-blocking` input
+      # off) therefore reads ✅ with the finding on a ⚠️ line, never ❌ for a
+      # job that is green and never a bare ✅ over findings.
+      #
+      # Security and License give counts only, never package names. The report
+      # comment is pushed to every watcher and stays on the pull request, so a
+      # list of which dependency is vulnerable, or breaks which licence, is
+      # broadcast before there is time to fix it. The names are in each job's
+      # log, which has to be looked up and expires with the run. This is about
+      # prominence, not secrecy: in a public repository the log is public too.
+      #
+      # Exported as *_CELL for "Generate report"; an empty or absent one keeps
+      # the row's plain icon. A cancelled or skipped job always does, so a
+      # superseded run reads ⏹️, not a finding. A missing detail file does
+      # too, except where the icon would contradict the job: REUSE and
+      # lockfile sync with their `*-blocking` input off are ✅ with a ⚠️ line,
+      # file or no file. `continue-on-error`, as for the test counts.
+      - name: Compute row details
+        id: row-details
+        continue-on-error: true
+        env:
+          REUSE_BLOCKING: ${{ inputs.reuse-blocking }}
+          LOCKFILE_BLOCKING: ${{ inputs.lockfile-sync-blocking }}
+        run: |
+          python3 - <<'PYEOF'
+          import html, json, os, re
+          from pathlib import Path
+
+          def read(path):
+              try:
+                  return json.loads(Path(path).read_text(encoding="utf-8"))
+              except (OSError, ValueError):
+                  return None
+
+          def result(path):
+              try:
+                  return Path(path).read_text(encoding="utf-8").strip()
+              except OSError:
+                  return "skipped"
+
+          def esc(text):
+              """Text from the pull request's own files, made safe in a table cell:
+              no HTML, no emphasis, and no `|` that splits the cell."""
+              return re.sub(r"([\\`*_\[\]|])", r"\\\1", html.escape(str(text), quote=False))
+
+          def plural(n, word, many=None):
+              return f"{n} {word if n == 1 else (many or word + 's')}"
+
+          def bullets(items, unit):
+              lines = [f"• {item}" for item in items[:8]]
+              if len(items) > 8:
+                  lines.append(f"• … and {len(items) - 8} more {unit}")
+              return lines
+
+          def security(eco):
+              """Whether the audit ran, and how many advisories: never which packages."""
+              audit = read(f"results/result-security-{eco}/{eco}-audit.json")
+              outcome = result(f"results/result-security-{eco}/{eco}.txt")
+              if not isinstance(audit, dict) or outcome not in ("success", "failure"):
+                  return ""
+              ok = outcome == "success"
+              if not audit.get("audited"):
+                  if audit.get("reason") == "disabled":
+                      return "⏭️"
+                  return f"{'⏭️' if ok else '❌'} not audited — {audit.get('reason') or 'see the log'}"
+              # npm audits at --audit-level=critical, so its count names that bar;
+              # composer counts every advisory it found.
+              advisories = int(audit.get("advisories") or 0)
+              word = "critical advisory" if eco == "npm" else "advisory"
+              if advisories:
+                  head = f"❌ {plural(advisories, word, word[:-1] + 'ies')}"
+              elif ok:
+                  head = "✅"
+              else:
+                  return ""
+              lines = []
+              if audit.get("below_bar"):
+                  head += f"{' ·' if advisories else ''} {int(audit['below_bar'])} below critical"
+              if audit.get("abandoned"):
+                  head = "✅ no advisories" if head == "✅" else head
+                  lines.append(f"⚠️ {plural(int(audit['abandoned']), 'abandoned package')}, not blocking")
+              return "<br>".join([head] + lines)
+
+          def licences(eco):
+              """Allowed of all, and how many denied or let through by override: never which."""
+              rows = read(f"license-reports/{eco}-licenses.json")
+              if not isinstance(rows, list):
+                  return ""
+              total = len(rows)
+              if not total:
+                  # The license job writes [] when `composer licenses` or
+                  # license-checker fails: nothing was read, so nothing passed.
+                  return "⏭️ no dependencies read"
+              denied =sum(1 for r in rows if isinstance(r, dict) and r.get("status") == "DENIED")
+              overridden = sum(1 for r in rows if isinstance(r, dict) and r.get("override"))
+              if denied:
+                  return f"❌ {total - denied}/{total} · {denied} denied"
+              return f"✅ {total}/{total}" + (f" · {overridden} by override" if overridden else "")
+
+          def check_code():
+              found = read("results/result-app-check-code/app-check-code.json")
+              outcome = result("results/result-app-check-code/app-check-code.txt")
+              if not isinstance(found, dict) or outcome not in ("success", "failure"):
+                  return ""
+              if found.get("verdict") == "compliant":
+                  return "✅"
+              if found.get("verdict") == "none":
+                  return "❌ no verdict — check-code inspected nothing"
+              files = found.get("files") or []
+              what = f"{plural(int(found.get('findings') or 0), 'finding')} in {plural(len(files), 'file')}:" if files else "findings, see the log"
+              items = bullets([f"{esc(name)}: {n}" for name, n in files], "files")
+              if outcome == "success":
+                  return "<br>".join(["✅ not blocking (`check-code-blocking: false`)", f"⚠️ {what}"] + items)
+              return "<br>".join([f"❌ {what}"] + items)
+
+          def reuse():
+              outcome = result("results/result-reuse/reuse.txt")
+              blocking = os.environ.get("REUSE_BLOCKING") == "true"
+              counts = read("results/result-reuse/reuse.json")
+              if outcome not in ("success", "failure"):
+                  return ""
+              if not isinstance(counts, dict):
+                  if outcome == "failure" and not blocking:
+                      return "✅ not blocking (`reuse-blocking: false`)<br>⚠️ findings, see the log"
+                  return ""
+              # Files with both copyright and licence information, of all files.
+              head = f"{counts.get('complete', counts['licensed'])}/{counts['files']} files"
+              if outcome == "success":
+                  return f"✅ {head}"
+              problems = []
+              if counts["files"] > counts["licensed"]:
+                  problems.append(f"{counts['files'] - counts['licensed']} files without licence information")
+              if counts["files"] > counts.get("copyrighted", counts["files"]):
+                  problems.append(f"{counts['files'] - counts['copyrighted']} files without copyright information")
+              missing = counts.get("missing_licenses") or []
+              if missing:
+                  problems.append(f"{plural(len(missing), 'licence text')} missing: {', '.join(esc(m) for m in missing)}")
+              if counts.get("bad_licenses"):
+                  problems.append(f"{plural(counts['bad_licenses'], 'licence')} not on the SPDX list")
+              if counts.get("other"):
+                  problems.append(f"{plural(counts['other'], 'other finding')}, see the log")
+              problems = problems or ["findings, see the log"]
+              if not blocking:
+                  if len(problems) == 1:
+                      return f"✅ {head}<br>⚠️ {problems[0]}, not blocking"
+                  return "<br>".join([f"✅ {head}", "⚠️ not blocking:"] + [f"• {p}" for p in problems])
+              return "<br>".join([f"❌ {head}"] + (problems if len(problems) == 1 else [f"• {p}" for p in problems]))
+
+          def lockfile():
+              if result("results/result-lockfile-sync/lockfile-sync.txt") != "failure":
+                  return ""
+              found = read("results/result-lockfile-sync/lockfile-sync.json")
+              items = bullets([esc(l) for l in found.get("lines") or []], "lines") if isinstance(found, dict) else []
+              what = "out of sync — npm ci will fail" + (":" if items else "")
+              if os.environ.get("LOCKFILE_BLOCKING") == "true":
+                  return "<br>".join([f"❌ {what}"] + items)
+              return "<br>".join(["✅ not blocking (`lockfile-sync-blocking: false`)", f"⚠️ {what}"] + items)
+
+          def axe():
+              found = read("results/result-hydra-gates-axe/hydra-gates-axe.json")
+              outcome = result("results/result-hydra-gates-axe/hydra-gates-axe.txt")
+              if not isinstance(found, dict) or outcome not in ("success", "failure"):
+                  return ""
+              if not found.get("report"):
+                  why = {"absent": "the Playwright run did not produce one",
+                         "rejected": "the report was rejected, see the log",
+                         "unreadable": "the report is not a readable axe result"}
+                  return f"❌ no axe report — {why.get(found.get('reason'), 'see the log')}"
+              serious = found.get("serious") or []
+              minor = int(found.get("violations") or 0) - len(serious)
+              rest = f" · {minor} minor or moderate" if minor else ""
+              if not serious:
+                  return f"✅ none serious or critical{rest}" if minor else "✅"
+              items = bullets([f"{rule}: {impact}, {plural(int(n), 'element')}" for rule, impact, n in serious], "rules")
+              return "<br>".join([f"❌ {len(serious)} serious or critical{rest}:"] + items)
+
+          cells = {"SECURITY_COMPOSER": security("composer"), "SECURITY_NPM": security("npm"),
+                   "LICENSE_COMPOSER": licences("composer"), "LICENSE_NPM": licences("npm"),
+                   "CHECK_CODE": check_code(), "REUSE": reuse(), "LOCKFILE": lockfile(), "AXE": axe()}
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name, value in cells.items():
+                  print(f"{name}: {value or '(plain icon)'}")
+                  env.write(f"{name}_CELL={' '.join(value.split())}\n")
           PYEOF
 
       - name: Generate report
@@ -12072,24 +12489,6 @@ jobs:
             fi
           fi
 
-          # Build license info strings
-          license_info() {
-            local eco="$1"
-            local JSON_FILE="license-reports/$eco-licenses.json"
-            if [ -f "$JSON_FILE" ]; then
-              local total=$(jq 'length' "$JSON_FILE")
-              local denied=$(jq '[.[] | select(.status == "DENIED")] | length' "$JSON_FILE")
-              if [ "$denied" -gt 0 ]; then
-                echo "❌ $denied/$total denied"
-              else
-                echo "✅ $total/$total"
-              fi
-            else
-              local result=$(read_result "results/result-license-$eco/$eco.txt")
-              echo "$(icon "$result")"
-            fi
-          }
-
           # ── Compact report: categories as columns, checks as rows ──
           {
             echo "# Quality Report — $REPO @ \`$SHORT_SHA\`"
@@ -12120,43 +12519,35 @@ jobs:
               echo "| $tool | | $(icon "$(read_result "$f")") | | | |"
             done
 
-            # Composer: security + license in one row
-            sec_comp=$(read_result "results/result-security-composer/composer.txt")
-            echo "| composer | | | $(icon "$sec_comp") | $(license_info "composer") | |"
-
-            # npm: security + license in one row
-            sec_npm=$(read_result "results/result-security-npm/npm.txt")
-            echo "| npm | | | $(icon "$sec_npm") | $(license_info "npm") | |"
+            # Security + license in one row per ecosystem. The *_CELL values
+            # come from "Compute row details" (counts, never package names);
+            # without one the row keeps the job's plain icon.
+            for eco in composer npm; do
+              ECO="${eco^^}"
+              sec_cell="SECURITY_${ECO}_CELL"
+              lic_cell="LICENSE_${ECO}_CELL"
+              sec="${!sec_cell:-$(icon "$(read_result "results/result-security-$eco/$eco.txt")")}"
+              lic="${!lic_cell:-$(icon "$(read_result "results/result-license-$eco/$eco.txt")")}"
+              echo "| $eco | | | $sec | $lic | |"
+            done
 
             # The three Nextcloud legs. They are in `needs:` above, so their
             # failure reds this job — but a leg the report never mentions is the
             # exact silence the Hydra-gates row below exists to correct, and it
             # would have been reintroduced the day these three landed.
             #
-            # READ THESE THREE CELLS DIFFERENTLY, because the artefacts behind
-            # them hold different things:
-            #
-            #   REUSE           records `steps.lint.outcome` — the RAW step
-            #                   outcome, before `continue-on-error` rewrites it.
-            #                   So this cell goes ❌ on findings even while the
-            #                   job concludes success. That is the useful shape.
-            #   app:check-code  records `job.status`, and the step exits 0 on
-            #                   findings unless `check-code-blocking` is set. So
-            #                   ✅ here means "the run produced a recognisable
-            #                   verdict", NOT "no private API usage" — the
-            #                   findings are in that job's `::warning::` only.
-            #                   Worth narrowing to the step's own finding count;
-            #                   deliberately not done in this commit.
-            #   info.xml        records `job.status` and has no non-blocking
-            #                   flag, so its cell and its gate agree.
-            echo "| app:check-code | $(icon "$(read_result "results/result-app-check-code/app-check-code.txt")") | | | | |"
+            # app:check-code, REUSE and lockfile sync can be non-blocking. Their
+            # cells come from "Compute row details": ✅ while nothing blocks,
+            # with the findings on a ⚠️ line, so a warn-first check is never a
+            # bare green and never a ❌ for a job that passed. Without a cell
+            # the row keeps the plain icon of what its job recorded: the RAW
+            # outcome for REUSE and lockfile sync, `job.status` for
+            # app:check-code. info.xml has no non-blocking flag, so its cell and
+            # its gate agree.
+            echo "| app:check-code | ${CHECK_CODE_CELL:-$(icon "$(read_result "results/result-app-check-code/app-check-code.txt")")} | | | | |"
             echo "| info.xml | $(icon "$(read_result "results/result-info-xml/info-xml.txt")") | | | | |"
-            echo "| REUSE | $(icon "$(read_result "results/result-reuse/reuse.txt")") | | | | |"
-
-            # Reads the RAW verdict, like REUSE: ❌ on a desync even though the
-            # job concludes success while `lockfile-sync-blocking` is off. A
-            # warn-first gate that renders green is a gate nobody ever turns on.
-            echo "| lockfile sync | | $(icon "$(read_result "results/result-lockfile-sync/lockfile-sync.txt")") | | | |"
+            echo "| REUSE | ${REUSE_CELL:-$(icon "$(read_result "results/result-reuse/reuse.txt")")} | | | | |"
+            echo "| lockfile sync | | ${LOCKFILE_CELL:-$(icon "$(read_result "results/result-lockfile-sync/lockfile-sync.txt")")} | | | |"
 
             # Test rows. `test_icon` rather than `icon`: see its definition —
             # an enabled-but-skipped test job is the absence of a verdict and
@@ -12167,13 +12558,9 @@ jobs:
             # are empty when the job left none.
             echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
             echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}' "$PLAYWRIGHT_SKIP_REASON")${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
-            # A green job whose suite failed under `e2e-blocking: false` is not
-            # a ✅: `Compute test counts` sets PLAYWRIGHT_NONBLOCKING for it.
-            if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
-              echo "| Playwright | | | | | ⚠️${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
-            else
-              echo "| Playwright | | | | | $(test_icon '${{ needs.playwright.result }}' '${{ inputs.enable-playwright }}' "$PLAYWRIGHT_SKIP_REASON")${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
-            fi
+            # A green job whose suite failed under `e2e-blocking: false` keeps
+            # its ✅: the failures are on a ⚠️ line in PLAYWRIGHT_COUNTS.
+            echo "| Playwright | | | | | $(test_icon '${{ needs.playwright.result }}' '${{ inputs.enable-playwright }}' "$PLAYWRIGHT_SKIP_REASON")${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
             if [ '${{ inputs.enable-journeydoc-capture }}' = 'true' ]; then
               echo "| Journeydoc capture | | | | | $(test_icon '${{ needs.journeydoc-capture.result }}' 'true') |"
             fi
@@ -12185,8 +12572,9 @@ jobs:
             # from a repo that has no gates, whether they passed, failed or
             # never ran. `needs.<job>.result` rather than the result artifact,
             # so a job that was skipped or deleted still renders as ⏭️ instead
-            # of vanishing from the table.
-            echo "| Hydra gates | | | | | $(icon '${{ needs.hydra-gates.result }}') |"
+            # of vanishing from the table. HYDRA_COUNTS comes from "Compute
+            # test counts", read from the runner's gates.json.
+            echo "| Hydra gates | | | | | $(icon '${{ needs.hydra-gates.result }}')${HYDRA_COUNTS:+ $HYDRA_COUNTS} |"
             # gate-33 lives in its own job since the gates/axe split, and only
             # when the caller opted in. Rendered under the same rule as the
             # Journeydoc row: absent when not asked for, so a repo that has
@@ -12194,32 +12582,22 @@ jobs:
             # `needs.<job>.result` when it was, so a skipped or cancelled axe
             # job renders as ⏭️ rather than vanishing.
             if [ '${{ inputs.enable-axe }}' = 'true' ]; then
-              echo "| Hydra gates (axe) | | | | | $(icon '${{ needs.hydra-gates-axe.result }}') |"
+              echo "| Hydra gates (axe) | | | | | ${AXE_CELL:-$(icon '${{ needs.hydra-gates-axe.result }}')} |"
             fi
+            echo ""
+            echo "<sub>✅ passed of all, skipped included · ❌ failed, blocks the merge · ⚠️ not blocking: a real finding this branch does not block on, check it before merging · ⏭️ skipped or did not run: not checked in this run. Details are in each job's log.</sub>"
             echo ""
           } > "$REPORT"
 
-          # ── Failures detail (only shown when something fails) ──
-          HAS_FAILURES=false
+          # An icon and what follows it stay together (`✅ 1697/4941`): a
+          # narrow column must not put the icon on a line of its own. GitHub
+          # and pandoc both render &nbsp; inside a table cell.
+          sed -i -E '/^\| /s/(✅|❌|⚠️|⏭️|⏹️|🚨) /\1\&nbsp;/g' "$REPORT"
 
-          # License denials
-          for eco in composer npm; do
-            JSON_FILE="license-reports/$eco-licenses.json"
-            if [ -f "$JSON_FILE" ]; then
-              DENIED=$(jq '[.[] | select(.status == "DENIED")] | length' "$JSON_FILE")
-              if [ "$DENIED" -gt 0 ]; then
-                HAS_FAILURES=true
-                {
-                  echo "### ❌ Denied $eco licenses"
-                  echo ""
-                  echo "| Package | Version | License |"
-                  echo "|---------|---------|---------|"
-                  jq -r '.[] | select(.status == "DENIED") | "| \(.package) | \(.version) | \(.license) |"' "$JSON_FILE"
-                  echo ""
-                } >> "$REPORT"
-              fi
-            fi
-          done
+          # Denied licences are counted in the table and named in the license
+          # job's log, not in this comment: the comment is pushed to every
+          # watcher and stays, the log has to be looked up and expires. See
+          # "Compute row details".
 
           # Coverage (if available)
           if [ -f "coverage/clover.xml" ]; then

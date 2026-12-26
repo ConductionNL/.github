@@ -4,9 +4,10 @@
     render.py --app <id> --config <app>/.github/workflow-sync.yml --pin <sha>
               --out <dir> [--existing <app>/.github/workflows]
 
-Writes ci.yml, release.yml and mirror.yml into --out. With --existing, prints
+Writes ci.yml, release.yml, mirror.yml and resolve-review-threads.yml into
+--out. With --existing, prints
 one line per workflow file the sync would delete there (every file that is not
-one of the three callers and not on the config's `keep:` list), and exits 0.
+one of the callers and not on the config's `keep:` list), and exits 0.
 
 The config (the app's .github/workflow-sync.yml) holds facts only:
 
@@ -26,7 +27,7 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
-CALLERS = ('ci.yml', 'release.yml', 'mirror.yml')
+CALLERS = ('ci.yml', 'release.yml', 'mirror.yml', 'resolve-review-threads.yml')
 # Never deleted, whatever `keep:` says. backport.yml listens on
 # pull_request_target and issue_comment with a write token; those events stay
 # out of ci.yml, whose quality legs would otherwise run in that context. It

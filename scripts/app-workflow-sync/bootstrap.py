@@ -20,10 +20,11 @@ import sys
 
 import yaml
 
-# Workflow files the synced ci.yml, release.yml and mirror.yml take over.
+# Workflow files the synced callers (render.CALLERS) take over.
 REPLACED = {
     'ci.yml', 'code-quality.yml', 'codeql.yml', 'l10n.yml', 'merge-hygiene.yml',
     'branch-protection.yml', 'release.yml', 'mirror.yml', 'mirror-to-codeberg.yml',
+    'resolve-review-threads.yml',
 }
 QUALITY_CALL = 'ConductionNL/.github/.github/workflows/quality.yml@'
 RELEASE_CALL = 'ConductionNL/.github/.github/workflows/release.yml@'

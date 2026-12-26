@@ -1,0 +1,10 @@
+Found 1 ignored security vulnerability advisory affecting 1 package:
+Package: azjezz/psl
+Severity: medium
+Advisory ID: PKSA-m8t6-hj2n-hhkz
+CVE: NO CVE
+Title: Filesystem create_temporary_file() creates files non-exclusively and with default permissions, exposing their contents to other local users
+URL: https://github.com/php-standard-library/php-standard-library/security/advisories/GHSA-q8cp-xq93-r9jr
+Affected versions: >=1.5.0,<6.4.0
+Reported at: 2026-10-28T01:46:34+00:00
+Ignore reason: azjezz/psl <6.4.0, pulled in by php-soap/* and veewee/xml. Every release of those that accepts psl 6.4 requires PHP 8.4, and this release line supports PHP 8.3. Remove when the platform moves to 8.4.
