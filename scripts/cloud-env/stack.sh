@@ -5,6 +5,7 @@
 #   - enables OpenRegister: the session's own checkout when it is built (vendor/ and js/), else the latest release tarball
 #   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080)
 #     and /opt/stack/occ.sh (occ as the web user's owner)
+#   - writes /opt/stack/signed-in.sh and /opt/stack/shot.sh: signed-in browser sessions and screenshots (.github#1231)
 # Never stops the session: every failure is a warning on stdout.
 # A copy of /opt/nextcloud-35 (cp -a) is now an installed instance; for a clean tree remove config/config.php,
 # config/stack.config.php and data/ from the copy.
@@ -61,7 +62,106 @@ php -d memory_limit=1G "$NC/occ" maintenance:repair >/dev/null 2>&1 || echo "ena
 echo "enable-app: $APP enabled from $SRC"
 ENABLE
 sed -i "s#__NC__#$NC#" "$ST/enable-app.sh"
-chmod 755 "$ST/occ.sh" "$ST/serve.sh" "$ST/enable-app.sh"
+
+# Signed-in browser sessions (ConductionNL/.github#1231). Helpers only: nothing logs in at setup time.
+#   /opt/stack/signed-in.sh [user]                      prints a Playwright storage-state file signed in as user (admin)
+#   /opt/stack/signed-in.sh --create <user> [group...]  makes a test user with a random password, in those groups
+#   /opt/stack/shot.sh <path> <out.png> [user]          full-page screenshot of <path> as user
+# Passwords stay in /opt/stack (admin-pass, users/<user>.pass) and sessions in /opt/stack/sessions, all mode 600;
+# no helper prints either. The login goes through the real login form, as a person would.
+cat > "$ST/browser.cjs" <<'BROWSER'
+// node browser.cjs login <base> <user> <passfile> <statefile> | shot <base> <statefile> <path> <out>
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [mode, base, ...a] = process.argv.slice(2);
+const fail = (m) => { console.error(m); process.exit(1); };
+(async () => {
+	const b = await chromium.launch();
+	try {
+		if (mode === 'login') {
+			const [user, passfile, state] = a;
+			const c = await b.newContext();
+			const p = await c.newPage();
+			await p.goto(base + '/index.php/login');
+			await p.fill('#user', user);
+			await p.fill('#password', fs.readFileSync(passfile, 'utf8').trim());
+			await p.press('#password', 'Enter');
+			await p.waitForURL((u) => !String(u).includes('/login'), { timeout: 30000 })
+				.catch(() => fail('signed-in: login as ' + user + ' failed (wrong password, or throttled)'));
+			fs.writeFileSync(state, '', { mode: 0o600 });
+			await c.storageState({ path: state });
+		} else if (mode === 'check') {
+			const c = await b.newContext({ storageState: a[0] });
+			const r = await c.request.get(base + '/index.php/apps/dashboard/');
+			if (r.url().includes('/login') || !r.ok()) process.exit(1);
+		} else if (mode === 'shot') {
+			const [state, path, out] = a;
+			const c = await b.newContext({ storageState: state, viewport: { width: 1440, height: 900 } });
+			const p = await c.newPage();
+			await p.goto(base + (path.startsWith('/') ? path : '/' + path));
+			await p.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+			if (p.url().includes('/login')) fail('shot: the session was not accepted');
+			await p.screenshot({ path: out, fullPage: true });
+		} else fail('browser.cjs: unknown mode ' + mode);
+	} finally {
+		await b.close();
+	}
+})().catch((e) => fail(String(e && e.message || e).split('\n')[0]));
+BROWSER
+
+cat > "$ST/signed-in.sh" <<'SIGNEDIN'
+#!/bin/bash
+# Usage: /opt/stack/signed-in.sh [user]                       prints the path of a Playwright storage state signed in as user
+#        /opt/stack/signed-in.sh --create <user> [group...]   creates (or resets) a test user with a random password, then signs in
+# A session younger than 30 minutes that the instance still accepts is reused. Never prints a password or a cookie.
+ST=__ST__
+BASE=http://127.0.0.1:__PORT__
+set -o pipefail
+"$ST/serve.sh" >/dev/null 2>&1
+if [ "$1" = --create ]; then
+	U=$2; shift 2 || { echo "usage: $0 --create <user> [group...]" >&2; exit 2; }
+	[ -n "$U" ] || { echo "usage: $0 --create <user> [group...]" >&2; exit 2; }
+	mkdir -p -m 700 "$ST/users"
+	P=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
+	(umask 077; printf '%s\n' "$P" >"$ST/users/$U.pass")
+	if "$ST/occ.sh" user:info "$U" >/dev/null 2>&1; then
+		OC_PASS=$P "$ST/occ.sh" user:resetpassword --password-from-env "$U" >/dev/null || { echo "signed-in: could not reset $U" >&2; exit 1; }
+	else
+		OC_PASS=$P "$ST/occ.sh" user:add --password-from-env "$U" >/dev/null || { echo "signed-in: could not create $U" >&2; exit 1; }
+	fi
+	for G in "$@"; do
+		"$ST/occ.sh" group:info "$G" >/dev/null 2>&1 || "$ST/occ.sh" group:add "$G" >/dev/null
+		"$ST/occ.sh" group:adduser "$G" "$U" >/dev/null 2>&1
+	done
+	unset P
+	rm -f "$ST/sessions/$U.json"
+	set -- "$U"
+fi
+U=${1:-admin}
+if [ "$U" = admin ]; then PF=$ST/admin-pass; else PF=$ST/users/$U.pass; fi
+[ -s "$PF" ] || { echo "signed-in: no password for $U; create the user with $0 --create $U [group...]" >&2; exit 1; }
+mkdir -p -m 700 "$ST/sessions"
+S=$ST/sessions/$U.json
+if [ -n "$(find "$S" -mmin -30 2>/dev/null)" ] && node "$ST/browser.cjs" check "$BASE" "$S" 2>/dev/null; then
+	echo "$S"; exit 0
+fi
+node "$ST/browser.cjs" login "$BASE" "$U" "$PF" "$S" || exit 1
+echo "$S"
+SIGNEDIN
+
+cat > "$ST/shot.sh" <<'SHOT'
+#!/bin/bash
+# Usage: /opt/stack/shot.sh <path> <out.png> [user]   e.g. /opt/stack/shot.sh /index.php/apps/openregister /tmp/or.png
+# Full-page screenshot (1440 wide) of a page of the sandbox instance, signed in as user (admin by default).
+ST=__ST__
+BASE=http://127.0.0.1:__PORT__
+[ -n "$2" ] || { echo "usage: $0 <path> <out.png> [user]" >&2; exit 2; }
+S=$("$ST/signed-in.sh" "${3:-admin}") || exit 1
+node "$ST/browser.cjs" shot "$BASE" "$S" "$1" "$2" || exit 1
+echo "$2"
+SHOT
+sed -i "s#__ST__#$ST#; s#__PORT__#$PORT#" "$ST/signed-in.sh" "$ST/shot.sh"
+chmod 755 "$ST/occ.sh" "$ST/serve.sh" "$ST/enable-app.sh" "$ST/signed-in.sh" "$ST/shot.sh"
 
 # 1. Install Nextcloud on SQLite. custom_apps holds the linked app checkouts; a merged config file keeps it out of
 #    config.php, which lanes copying /opt/nextcloud-35 may rewrite.
