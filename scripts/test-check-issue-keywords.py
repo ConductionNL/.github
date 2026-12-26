@@ -5,6 +5,7 @@ import importlib.util, sys
 
 spec = importlib.util.spec_from_file_location("cik", __file__.replace("test-check-issue-keywords", "check-issue-keywords"))
 cik = importlib.util.module_from_spec(spec); spec.loader.exec_module(cik)
+cik.fleet_authors = lambda: set()  # no network in the tests; the fleet is passed where a test needs it
 
 fails = 0
 def eq(name, got, want):
@@ -32,6 +33,14 @@ eq("commit message fails", len(cik.check(["body", "fix: thing\n\nFixes #2"], "ru
 eq("unknown issue passes", cik.check(["Closes #99"], "ruben", "o/r", look), [])
 eq("duplicate reported once", len(cik.check(["Fixes #2", "fixes #2"], "ruben", "o/r", look)), 1)
 eq("Refs only passes", cik.check(["Refs #2"], "ruben", "o/r", look), [])
+fleet = {"ruben", "algorithm-conduction"}
+eq("fleet story closed by another fleet account passes",
+   cik.check(["Closes #5"], "ruben", "o/r", lambda ref, repo: "Algorithm-Conduction", fleet), [])
+eq("reporter issue still fails for a fleet author", len(cik.check(["Fixes #2"], "ruben", "o/r", look, fleet)), 1)
+eq("fleet story by an outside author fails",
+   len(cik.check(["Closes #5"], "robert", "o/r", lambda ref, repo: "algorithm-conduction", fleet)), 1)
+eq("no fleet list means no fleet exemption",
+   len(cik.check(["Closes #5"], "ruben", "o/r", lambda ref, repo: "algorithm-conduction", set())), 1)
 if fails:
     sys.exit(1)
 print("ok")
