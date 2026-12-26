@@ -9396,6 +9396,7 @@ def _method_bodies(src, masked):
                         'docblock': m.group(1) or '',
                         'body': masked[start+1:p],
                         'start_line': src[:m.start()].count('\n') + 1,
+                        'visibility': m.group(2),
                     })
                     break
             p += 1
@@ -9419,30 +9420,156 @@ def _resolve_lib_file(src, short):
     return os.path.join('lib', *parts[2:]) + '.php'
 
 
+def _callee_docblock(target, name, seen, depth=0):
+    """Docblock of *name* in the lib/ file *target*, or in an app-local type it extends or implements.
+
+    AN INHERITED DECLARATION IS STILL THE CALLEE'S DECLARATION (.github#1258).
+    openregister's controllers type `$objectService` as
+    ObjectOperationsInterface, which declares nothing itself and extends
+    ObjectReadOperationsInterface, which extends ContextReaderInterface, where
+    `getRegister(): int` is documented with no throw. Stopping at the first
+    file left ObjectTarget::holds and accessSetOf reported for reading an int.
+    The walk is bounded (seen set, depth 6, at most 64 files) and stays under
+    lib/: a parent that does not resolve to a file answers None, so the name
+    heuristic keeps the finding exactly as for an unresolved callee.
+
+    THE BOUND IS ON DEPTH, NOT ON FILES VISITED. ObjectOperationsInterface
+    extends two interfaces that between them extend a dozen siblings, so a
+    cap of seven visited files stopped before ContextSetterInterface, where
+    `getObject(): ?ObjectEntity` is documented with no throw. The getObject()
+    reads in PartyObjectAccess::resolve and FilesController stayed reported
+    for that reason alone.
+    """
+    if not target or target in seen or depth > 6 or len(seen) >= 64 or not os.path.isfile(target):
+        return None
+    seen.add(target)
+    try:
+        with open(target, encoding='utf-8', errors='replace') as tf:
+            tsrc = tf.read()
+    except OSError:
+        return None
+    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
+                   + re.escape(name) + r'\s*\(', tsrc)
+    if dm:
+        return dm.group(1)
+    decl = re.search(r'^\s*(?:abstract\s+|final\s+|readonly\s+)*(?:class|interface)\s+\w+([^{]*)\{', tsrc, re.M)
+    if not decl:
+        return None
+    for parent in re.split(r'[\s,]+', re.sub(r'\b(?:extends|implements)\b', ' ', decl.group(1))):
+        if not parent:
+            continue
+        doc = _callee_docblock(_resolve_lib_file(tsrc, parent), name, seen, depth + 1)
+        if doc is not None:
+            return doc
+    return None
+
+
 def _declared_throws_caught(src, prop, name, body):
     """True when *prop*'s type declares what *name* throws and *body* catches all of it."""
     typ = re.search(r'([?\\\w]+)\s+\$' + re.escape(prop) + r'\b\s*[,)=;]', src)
     if not typ:
         return False
-    target = _resolve_lib_file(src, typ.group(1))
-    if not target or not os.path.isfile(target):
+    doc = _callee_docblock(_resolve_lib_file(src, typ.group(1)), name, set())
+    if doc is None:
         return False
-    try:
-        with open(target, encoding='utf-8', errors='replace') as tf:
-            tsrc = tf.read()
-    except OSError:
-        return False
-    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
-                   + re.escape(name) + r'\s*\(', tsrc)
-    if not dm:
-        return False
-    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
+    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', doc) for x in t.split('|') if x]
+    # A RESOLVED, DOCUMENTED CALLEE THAT DECLARES NO THROW THROWS NOTHING
+    # TRACKED (.github#1258). The risky NAME was only ever a guess; here the
+    # dependency's own docblock answers it. Measured on openregister main
+    # ab738f7b4: finders that return null (`?IdentifierSchemeRun`,
+    # `DestructionListRepositoryInterface::find`) and accessors that return
+    # the resolved id (`ObjectService::getRegister(): int`) were reported,
+    # and the only way to clear them was a `@throws` the method never raises.
+    # An UNRESOLVED callee (vendor type, no type, no docblock) still falls
+    # through to the name heuristic: the returns above are unchanged.
     if not thrown:
-        return False
+        return True
     caught = set()
     for c in re.findall(r'catch\s*\(([^)$]*)', body):
         caught.update(x.strip().split('\\')[-1] for x in c.split('|') if x.strip())
     return all(t in caught for t in thrown)
+
+
+_HELPER_RE = re.compile(r'(?:\$this->|\bself::|\bstatic::)(\w+)\s*$')
+_CLOSURE_RE = re.compile(r'\b(?:fn|function)\s*\(')
+
+
+def _inside_catching_helper(body, pos, catching):
+    """True when the call at *pos* sits in a closure handed to a same-class helper that catches.
+
+    A CALL INSIDE A CLOSURE RUNS WHERE THE CLOSURE IS INVOKED (.github#1258).
+    `$this->orNothing(read: fn () => [$this->registerMapper->find($id)])` does
+    not call `find()` in the controller method at all: `orNothing()` calls the
+    closure inside its own `try { } catch (\\Throwable)`. Measured on
+    openregister main: ScopeCatalogue::registers, NotificationSubscriptionsController::refuseScope,
+    and ObjectShareLinkController::show were reported for
+    exactly this shape, and the only way to clear them was a false `@throws`.
+
+    Walks outwards over the enclosing parentheses of *pos* (on the masked
+    body, so a paren in a string or comment does not count). It answers True
+    only when one of them opens a call `$this->h(`, `self::h(` or
+    `static::h(` of a method of THIS file whose body catches a tracked or
+    catch-all type (*catching*), AND a closure (`fn (` / `function (`) opens
+    between that paren and the call, so the call is in a closure argument and
+    not in a plain argument that is evaluated before the helper runs.
+    A helper on another object, or one that catches nothing tracked, keeps
+    the finding.
+    """
+    depth = 0
+    p = pos - 1
+    while p >= 0:
+        c = body[p]
+        if c == ')':
+            depth += 1
+        elif c == '(':
+            if depth == 0:
+                helper = _HELPER_RE.search(body[:p])
+                if helper and helper.group(1) in catching and _CLOSURE_RE.search(body, p + 1, pos):
+                    return True
+            else:
+                depth -= 1
+        p -= 1
+    return False
+
+
+def _covered_by_callers(methods, name, handles, seen=None, depth=0):
+    """True when private *name* is only ever reached from callers that translate.
+
+    A PRIVATE METHOD IS PART OF ITS CALLERS (.github#1258). `placeLegalHold()`
+    is private and runs only inside `createLegalHold()`'s
+    `try { } catch (\\Exception)`, so a `find()` throw in it is translated one
+    frame up. Measured on openregister main 56a9c823 after the closure and
+    parent-type fixes: 7 of the 12 remaining findings were this shape
+    (ArchivalController::placeLegalHold, SchemasController::outgoingSchemas
+    and indexesPerRegister, TmloController::statusSummary and exportScope),
+    and the only way to clear them was a `@throws` on a method whose caller
+    already catches.
+
+    Answers True only when *name* is private, has at least one reference
+    `$this->name` / `self::name` / `static::name` in this file, and EVERY
+    method holding such a reference either passes the method's own test
+    (*handles*: a catch of a tracked or catch-all type, or a declared
+    `@throws`) or is itself a private method covered the same way (bounded
+    at depth 4, cycles refused). A first-class callable `$this->name(...)`
+    handed to another object sits in the method that builds it, usually the
+    constructor, which catches nothing, so it keeps the finding. A protected
+    or public method can be called from outside the file: it keeps the finding.
+    """
+    seen = set() if seen is None else seen
+    if depth > 4 or name in seen:
+        return False
+    seen = seen | {name}
+    own = [m for m in methods if m['name'] == name]
+    if not own or any(m.get('visibility') != 'private' for m in own):
+        return False
+    ref = re.compile(r'(?:\$this->|\bself::|\bstatic::)' + re.escape(name) + r'\b(?!\s*=)')
+    holders = [m for m in methods if m['name'] != name and ref.search(m['body'])]
+    if not holders:
+        return False
+    return all(
+        handles(m) or _covered_by_callers(methods, m['name'], handles, seen, depth + 1)
+        for m in holders
+    )
 
 
 for fp in files:
@@ -9454,6 +9581,15 @@ for fp in files:
     # Comments and string CONTENTS blanked, offsets and line count preserved.
     masked_src = php_mask(src, blank_strings=True)
     methods = _method_bodies(src, masked_src)
+    _helper_catch_re = re.compile(
+        r'catch\s*\(\s*[\\\w]*(' + '|'.join(TRACKED + ['Throwable', 'Exception']) + r')\b'
+    )
+    catching = {h['name'] for h in methods if _helper_catch_re.search(h['body'])}
+    def _handles(h, _re=_helper_catch_re):
+        """The method's own test: a tracked or catch-all catch, or a declared throw."""
+        return bool(_re.search(h['body'])) or any(
+            x in (h['docblock'] or '') for x in TRACKED + ['Throwable', 'Exception']
+        )
     for m in methods:
         body = m['body']
         # Find calls of shape $this->prop->method(...) which is a proxy for "calls a service"
@@ -9520,10 +9656,12 @@ for fp in files:
         # only because the call is named `find`. No declaration, or a type
         # left uncaught, keeps the finding.
         risky_calls = [
-            (prop, name) for prop, name in re.findall(r'\$this->(\w+)->(\w+)\s*\(', body)
-            if RISKY.match(name)
+            (rc.group(1), rc.group(2)) for rc in re.finditer(r'\$this->(\w+)->(\w+)\s*\(', body)
+            if RISKY.match(rc.group(2)) and not _inside_catching_helper(body, rc.start(), catching)
         ]
         risky = any(not _declared_throws_caught(src, prop, name, body) for prop, name in risky_calls)
+        if risky and _covered_by_callers(methods, m['name'], _handles):
+            risky = False
         if risky:
             with open(log_path, 'a', encoding='utf-8') as g:
                 g.write(f"{fp}:{m['start_line']}: {m['name']}() calls a service method that may throw a tracked exception, "
