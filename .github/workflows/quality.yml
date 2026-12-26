@@ -1596,6 +1596,46 @@ jobs:
         if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
+      # Its own step: the run step below is close to the size limit of a `run:` block.
+      - name: Find the traits the changed files use (phpstan, diff scope)
+        if: ${{ needs.changes.outputs.php_run != 'false' && needs.changes.outputs.scope == 'diff' && needs.changes.outputs.php_files != '*' }}
+        env:
+          PHP_FILES: ${{ needs.changes.outputs.php_files }}
+        run: |
+          # The trait files the given lib/ files use, transitively, that are not among them.
+          # PHPStan reads a trait's body only when the trait's own file is among the paths it
+          # analyses. A diff run without it reports a property or constant that the class only
+          # reads through an unchanged trait as unused (property.onlyWritten,
+          # classConstant.unused), which the full run does not. decidiq's promotion went red on
+          # 15 such findings (ConductionNL/decidiq#3270).
+          used_traits() {
+            local -A seen=() found=()
+            local -a queue=("$@")
+            local f name t
+            for f in "$@"; do seen["$f"]=1; done
+            while [ "${#queue[@]}" -gt 0 ]; do
+              f="${queue[0]}"; queue=("${queue[@]:1}")
+              [ -f "$f" ] || continue
+              for name in $(sed -nE 's/^[[:space:]]+use[[:space:]]+([A-Za-z0-9_\\, ]+)[;{].*/\1/p' "$f" | tr ',' '\n' | sed -E 's/.*\\//; s/[[:space:]]//g'); do
+                [ -n "$name" ] || continue
+                [ -n "${found[$name]:-}" ] && continue
+                found["$name"]=1
+                for t in $(grep -rlE "^[[:space:]]*trait[[:space:]]+${name}([[:space:]{]|$)" lib --include='*.php' 2>/dev/null); do
+                  [ -n "${seen[$t]:-}" ] && continue
+                  seen["$t"]=1
+                  queue+=("$t")
+                  printf '%s\n' "$t"
+                done
+              done
+            done
+          }
+          mapfile -t LIB < <(printf '%s\n' "${PHP_FILES:-}" | grep '^lib/' || true)
+          : > "$RUNNER_TEMP/phpstan-traits.txt"
+          if [ "${#LIB[@]}" -gt 0 ]; then
+            used_traits "${LIB[@]}" > "$RUNNER_TEMP/phpstan-traits.txt"
+          fi
+          echo "Diff scope: phpstan also reads $(wc -l < "$RUNNER_TEMP/phpstan-traits.txt") trait file(s) the changed files use."
+
       - name: Run ${{ matrix.tool }}
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
@@ -1627,33 +1667,6 @@ jobs:
               return $?
             fi
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
-          }
-          # The trait files the given lib/ files use, transitively, that are not among them.
-          # PHPStan reads a trait's body only when the trait's own file is among the paths it
-          # analyses. A diff run without it reports a property or constant that the class only
-          # reads through an unchanged trait as unused (property.onlyWritten,
-          # classConstant.unused), which the full run does not. decidiq's promotion went red on
-          # 15 such findings (ConductionNL/decidiq#3270).
-          used_traits() {
-            local -A seen=() found=()
-            local -a queue=("$@")
-            local f name t
-            for f in "$@"; do seen["$f"]=1; done
-            while [ "${#queue[@]}" -gt 0 ]; do
-              f="${queue[0]}"; queue=("${queue[@]:1}")
-              [ -f "$f" ] || continue
-              for name in $(sed -nE 's/^[[:space:]]+use[[:space:]]+([A-Za-z0-9_\\, ]+)[;{].*/\1/p' "$f" | tr ',' '\n' | sed -E 's/.*\\//; s/[[:space:]]//g'); do
-                [ -n "$name" ] || continue
-                [ -n "${found[$name]:-}" ] && continue
-                found["$name"]=1
-                for t in $(grep -rlE "^[[:space:]]*trait[[:space:]]+${name}([[:space:]{]|$)" lib --include='*.php' 2>/dev/null); do
-                  [ -n "${seen[$t]:-}" ] && continue
-                  seen["$t"]=1
-                  queue+=("$t")
-                  printf '%s\n' "$t"
-                done
-              done
-            done
           }
           # phpmd takes its paths in the middle of the command, so the `lib`
           # argument of the app's script is replaced by the changed files:
@@ -1877,14 +1890,11 @@ jobs:
               fi
               require_script phpstan "the enable-phpstan input" || return 1
               if [ "$DIFF" = true ]; then
-                local -a changed_lib=("${LIB[@]}") traits=()
-                mapfile -t traits < <(used_traits "${LIB[@]}")
-                [ "${#traits[@]}" -gt 0 ] && echo "Diff scope: phpstan also reads ${#traits[@]} trait file(s) the changed files use."
-                LIB=("${LIB[@]}" "${traits[@]}")
-                local rc=0
-                on_lib phpstan || rc=$?
-                LIB=("${changed_lib[@]}")
-                return $rc
+                # Plus the trait files they use, listed by the step before.
+                local -a traits=()
+                [ -f "$RUNNER_TEMP/phpstan-traits.txt" ] && mapfile -t traits < "$RUNNER_TEMP/phpstan-traits.txt"
+                on_lib phpstan "${traits[@]}" || return $?
+                return 0
               fi
               composer phpstan || return $?
               ;;
