@@ -989,6 +989,48 @@ _outG5="${_tmp}/g5.txt"
 _run "${_appG}" "${_outG5}"
 _expect "${_outG5}" 49 "FAIL" "a { inside a string literal does not derail the body walk"
 
+# G6/G7 — a dependency's docblock that declares no throw. The resolved
+# declaration already clears a call whose declared @throws the method catches;
+# a docblock with no @throws declares that the call throws nothing, and clears
+# it as well (G6). An inherited docblock declares nothing of its own, so the
+# finding stays (G7): the pair keeps the rule from widening to every docblock.
+mkdir -p "${_appG}/lib/Service"
+_write_thing_service() {
+    cat > "${_appG}/lib/Service/ThingService.php" <<PHP
+<?php
+namespace OCA\\Fx\\Service;
+class ThingService
+{
+    /**
+$1
+     */
+    public function find(int \$id): ?array
+    {
+        return null;
+    }
+}
+PHP
+}
+_write_thing_service '     * @return array|null The thing, or null when there is none.'
+_write_controller '    public function __construct(private \OCA\Fx\Service\ThingService $things)
+    {
+    }
+
+    public function show(int $id)
+    {
+        return $this->things->find($id) ?? 404;
+    }'
+_commit "${_appG}" "a call whose declaration documents no throw"
+_outG6="${_tmp}/g6.txt"
+_run "${_appG}" "${_outG6}"
+_expect "${_outG6}" 49 "PASS" "a dependency docblock with no @throws declares that the call throws nothing"
+
+_write_thing_service '     * {@inheritDoc}'
+_commit "${_appG}" "the same call, behind an inherited docblock"
+_outG7="${_tmp}/g7.txt"
+_run "${_appG}" "${_outG7}"
+_expect "${_outG7}" 49 "FAIL" "an inherited docblock declares nothing, so the finding stays"
+
 # ===========================================================================
 # FAMILY H — gate-48: a comment is not a CSRF token (#415).
 #

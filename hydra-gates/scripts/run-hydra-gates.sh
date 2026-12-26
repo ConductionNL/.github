@@ -9438,7 +9438,17 @@ def _declared_throws_caught(src, prop, name, body):
         return False
     thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
     if not thrown:
-        return False
+        # A DOCBLOCK THAT DECLARES NO THROW IS A DECLARATION TOO. The rule
+        # below trusts the dependency's own @throws to say what a call
+        # throws; the same declaration with no @throws says it throws
+        # nothing. Measured on openregister main: five of the fifteen
+        # remaining findings were calls such as MigrationPackOperations::
+        # find(), documented to return null or a JSONResponse for a missing
+        # id, and the only change that cleared them was a @throws that is
+        # untrue. An inherited docblock ({@inheritDoc}) declares nothing of
+        # its own, and a method with no docblock declares nothing at all:
+        # both keep the finding.
+        return not re.search(r'@inheritdoc', dm.group(1), re.I)
     caught = set()
     for c in re.findall(r'catch\s*\(([^)$]*)', body):
         caught.update(x.strip().split('\\')[-1] for x in c.split('|') if x.strip())
@@ -9517,8 +9527,10 @@ for fp in files:
         # translates that call: dossiq's DecisionAdviceController::override
         # catches the DecisionAdviceRefusal that
         # DecisionAdviceServiceInterface::find() declares, and was reported
-        # only because the call is named `find`. No declaration, or a type
-        # left uncaught, keeps the finding.
+        # only because the call is named `find`. A docblock with no @throws
+        # declares that the call throws nothing, and clears it too. No
+        # docblock, an inherited one, or a type left uncaught keeps the
+        # finding.
         risky_calls = [
             (prop, name) for prop, name in re.findall(r'\$this->(\w+)->(\w+)\s*\(', body)
             if RISKY.match(name)
