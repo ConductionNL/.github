@@ -25,6 +25,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     uses: ConductionNL/.github/.github/workflows/release.yml@@@PIN@@
     with:
       release-type: unstable
@@ -36,6 +37,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     uses: ConductionNL/.github/.github/workflows/release.yml@@@PIN@@
     with:
       release-type: >-
