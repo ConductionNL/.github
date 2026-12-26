@@ -210,6 +210,36 @@ class Rules(unittest.TestCase):
         rc, out = run_main([d])
         self.assertEqual(rc, 0, "without a base the count alone is consistent")
 
+    def test_7e_the_baseline_may_rise_to_what_the_base_already_holds(self):
+        # The token list widened: DisclosureSummary was on main all along, the
+        # sync PR re-measures and writes 2. Nothing was added, so it passes.
+        d = make_app({"lib/BezwaarService.php": "<?php", "lib/DisclosureSummary.php": "<?php"}, baseline=1)
+        git(d, "branch", "-M", "base")
+        git(d, "checkout", "-q", "-b", "pr")
+        with open(os.path.join(d, cpc.BASELINE_NAME), "w") as fh:
+            fh.write('{"count": 2}')
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "re-measure")
+        rc, out = run_main([d, "--base", "base"])
+        self.assertEqual(rc, 0, out)
+
+    def test_7f_a_raise_above_the_base_count_still_fails(self):
+        # Same re-measurement, but the PR also adds a file and lifts the
+        # ceiling to cover it: the raise goes past what the base holds.
+        d = make_app({"lib/BezwaarService.php": "<?php", "lib/DisclosureSummary.php": "<?php"}, baseline=1)
+        git(d, "branch", "-M", "base")
+        git(d, "checkout", "-q", "-b", "pr")
+        with open(os.path.join(d, "lib/WooService.php"), "w") as fh:
+            fh.write("<?php")
+        with open(os.path.join(d, cpc.BASELINE_NAME), "w") as fh:
+            fh.write('{"count": 3}')
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "re-measure and grow")
+        rc, out = run_main([d, "--base", "base"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("raised from 1 to 3", out)
+        self.assertIn("(2)", out)
+
     def test_7c_the_pr_that_adds_the_baseline_may_set_it(self):
         d = make_app({"lib/BezwaarService.php": "<?php"})
         git(d, "branch", "-M", "base")

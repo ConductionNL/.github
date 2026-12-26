@@ -26,8 +26,13 @@ The baseline is `.procedure-code-baseline.json` in the app root: {"count": N}.
                                   lower the baseline in the same PR. The
                                   message gives the number to write.
   * count == baseline          -> PASS.
-  * baseline raised by the change (needs --base) -> FAIL. A ratchet whose
-    ceiling can be lifted in the same PR that exceeds it is not a ratchet.
+  * baseline raised by the change (needs --base) -> FAIL, unless it rises
+                                  only to the count the base already holds
+                                  under today's token list (a re-measurement
+                                  after the list widened, as the workflow
+                                  sync writes it). A ratchet whose
+                                  ceiling can be lifted in the same PR that
+                                  exceeds it is not a ratchet.
   * baseline unreadable        -> FAIL, naming the file.
 
 Usage:
@@ -227,6 +232,18 @@ def _new_files(app, cfg, counted, base):
     return ["  new: %s [%s]" % (p, ",".join(hits)) for p, hits in counted if p not in before]
 
 
+def _count_at(app, cfg, ref):
+    """The count at REF under the current token list, or None when REF cannot be read.
+
+    A widened token list makes files count that were already there. The baseline
+    may rise to that number, never above it, so a re-measurement passes and a
+    change that adds procedure-named code still fails."""
+    try:
+        return len(count_tree(app, cfg, ref)[0])
+    except RuntimeError:
+        return None
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("app")
@@ -269,7 +286,11 @@ def main(argv):
         if a.base:
             bstate, bn = read_baseline(a.app, a.base)
             if bstate == "ok" and base_n > bn:
-                findings.append("  %s was raised from %d to %d. The baseline only goes down." % (BASELINE_NAME, bn, base_n))
+                at_base = _count_at(a.app, cfg, a.base)
+                if at_base is None or base_n > at_base:
+                    findings.append("  %s was raised from %d to %d. The baseline only goes down, or up to what %s "
+                                    "already holds under today's token list (%s)."
+                                    % (BASELINE_NAME, bn, base_n, a.base, "unknown" if at_base is None else at_base))
     print("[gate-119] procedure-code: counted %d file(s), baseline %s, %d allowlisted" %
           (n, base_n if state == "ok" else "unreadable", len(excused)))
     if findings:
