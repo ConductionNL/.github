@@ -9419,24 +9419,52 @@ def _resolve_lib_file(src, short):
     return os.path.join('lib', *parts[2:]) + '.php'
 
 
+def _callee_docblock(target, name, seen):
+    """Docblock of *name* in the lib/ file *target*, or in an app-local type it extends or implements.
+
+    AN INHERITED DECLARATION IS STILL THE CALLEE'S DECLARATION (.github#1258).
+    openregister's controllers type `$objectService` as
+    ObjectOperationsInterface, which declares nothing itself and extends
+    ObjectReadOperationsInterface, which extends ContextReaderInterface, where
+    `getRegister(): int` is documented with no throw. Stopping at the first
+    file left ObjectTarget::holds and accessSetOf reported for reading an int.
+    The walk is bounded (seen set, depth 6) and stays under lib/: a parent
+    that does not resolve to a file answers None, so the name heuristic keeps
+    the finding exactly as for an unresolved callee.
+    """
+    if not target or target in seen or len(seen) > 6 or not os.path.isfile(target):
+        return None
+    seen.add(target)
+    try:
+        with open(target, encoding='utf-8', errors='replace') as tf:
+            tsrc = tf.read()
+    except OSError:
+        return None
+    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
+                   + re.escape(name) + r'\s*\(', tsrc)
+    if dm:
+        return dm.group(1)
+    decl = re.search(r'^\s*(?:abstract\s+|final\s+|readonly\s+)*(?:class|interface)\s+\w+([^{]*)\{', tsrc, re.M)
+    if not decl:
+        return None
+    for parent in re.split(r'[\s,]+', re.sub(r'\b(?:extends|implements)\b', ' ', decl.group(1))):
+        if not parent:
+            continue
+        doc = _callee_docblock(_resolve_lib_file(tsrc, parent), name, seen)
+        if doc is not None:
+            return doc
+    return None
+
+
 def _declared_throws_caught(src, prop, name, body):
     """True when *prop*'s type declares what *name* throws and *body* catches all of it."""
     typ = re.search(r'([?\\\w]+)\s+\$' + re.escape(prop) + r'\b\s*[,)=;]', src)
     if not typ:
         return False
-    target = _resolve_lib_file(src, typ.group(1))
-    if not target or not os.path.isfile(target):
+    doc = _callee_docblock(_resolve_lib_file(src, typ.group(1)), name, set())
+    if doc is None:
         return False
-    try:
-        with open(target, encoding='utf-8', errors='replace') as tf:
-            tsrc = tf.read()
-    except OSError:
-        return False
-    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
-                   + re.escape(name) + r'\s*\(', tsrc)
-    if not dm:
-        return False
-    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
+    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', doc) for x in t.split('|') if x]
     # A RESOLVED, DOCUMENTED CALLEE THAT DECLARES NO THROW THROWS NOTHING
     # TRACKED (.github#1258). The risky NAME was only ever a guess; here the
     # dependency's own docblock answers it. Measured on openregister main
