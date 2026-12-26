@@ -18,6 +18,9 @@ on:
       - 'scripts/app-workflow-sync/**'
       - 'fleet-apps.json'
       - '.github/workflows/app-workflow-sync.yml'
+      # A wider gate-119 token list reaches an app with the pin bump, together
+      # with the baseline re-measured below.
+      - 'hydra-gates/scripts/lib/procedure_code_tokens.json'
   pull_request:
     paths:
       - 'templates/app-workflows/**'
@@ -123,11 +126,26 @@ jobs:
             cp "${out}/ci.yml" "${out}/release.yml" "${out}/mirror.yml" "${out}/resolve-review-threads.yml" "${dir}/.github/workflows/"
             for f in $dels; do git -C "$dir" rm -q --ignore-unmatch ".github/workflows/${f}"; done
             git -C "$dir" add .github/workflows
+            # Gate 119 (.github#1209): this pin may bring a wider token list, which
+            # counts files main already has. Re-measure with the checker of this pin
+            # and raise .procedure-code-baseline.json to that count, never above it,
+            # so the app stays green. The gate allows exactly this raise: up to what
+            # the base holds under today's list. Lowering stays the app's own work.
+            bl_note=""
+            if [ -f "${dir}/.procedure-code-baseline.json" ]; then
+              was=$(jq -r '.count // empty' "${dir}/.procedure-code-baseline.json" 2>/dev/null || true)
+              now=$(python3 hydra-gates/scripts/lib/check_procedure_code.py "$dir" --json 2>/dev/null | jq -r '.count // empty' 2>/dev/null || true)
+              if [[ "$was" =~ ^[0-9]+$ ]] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -gt "$was" ]; then
+                printf '{"count":%s}\n' "$now" > "${dir}/.procedure-code-baseline.json"
+                git -C "$dir" add .procedure-code-baseline.json
+                bl_note=" Raises .procedure-code-baseline.json from ${was} to ${now}: the gate-119 token list of this pin counts files main already has."
+              fi
+            fi
             if git -C "$dir" diff --cached --quiet; then
               row "$app" "branch already current"
             else
               git -C "$dir" commit -q -m "ci: sync the app workflows from ConductionNL/.github@${PIN:0:12}" \
-                -m "Rendered by .github/workflows/app-workflow-sync.yml (ADR-141). Writes ci.yml, release.yml, mirror.yml and resolve-review-threads.yml; deletes: ${dels:-nothing}."
+                -m "Rendered by .github/workflows/app-workflow-sync.yml (ADR-141). Writes ci.yml, release.yml, mirror.yml and resolve-review-threads.yml; deletes: ${dels:-nothing}.${bl_note}"
               if ! git -C "$dir" push -q origin "HEAD:refs/heads/${BRANCH}"; then
                 row "$app" "push failed"; failed=1; continue
               fi
@@ -140,6 +158,7 @@ jobs:
 
           - writes: ci.yml, release.yml, mirror.yml, resolve-review-threads.yml
           - deletes: ${dels:-nothing}
+          ${bl_note:+- gate 119:${bl_note}}
 
           A test that reads .github/workflows/code-quality.yml must be pointed at ci.yml in this PR (dossiq#10012 did this for NextcloudFloorMatrixTest). Required check names are listed in ADR-141 Decision 3.
 

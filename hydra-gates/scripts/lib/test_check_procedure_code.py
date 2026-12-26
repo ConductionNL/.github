@@ -78,9 +78,35 @@ class Rules(unittest.TestCase):
 
     def test_1b_the_assigned_tokens_are_all_configured(self):
         want = ("woo bezwaar beschikking vth dso subsid termijn besluit leerplicht verlof melding klacht jeugd "
-                "wmo bijstand leges omgevings").split()
+                "wmo bijstand leges omgevings disclosure deadlinereporting doorlooptijd dwangsom iv3 "
+                "bbv sisa emu acm").split()
         have = set(CFG["substringTokens"] + CFG["wordTokens"])
         self.assertEqual(set(want), have)
+
+    def test_1c_english_and_domain_terms_count(self):
+        cases = {
+            "lib/Service/DisclosureSummary.php": "disclosure",
+            "lib/Service/DeadlineReportingService.php": "deadlinereporting",
+            "lib/Service/DoorlooptijdReport.php": "doorlooptijd",
+            "lib/Service/DwangsomCalculator.php": "dwangsom",
+            "lib/Service/Iv3Export.php": "iv3",
+            "lib/Service/BbvJaarstukken.php": "bbv",
+            "lib/Service/SisaVerantwoording.php": "sisa",
+            "lib/Service/EmuSaldo.php": "emu",
+            "src/views/AcmReport.vue": "acm",
+        }
+        for path, tok in cases.items():
+            ok, hits, _ = cls(path)
+            self.assertTrue(ok, path)
+            self.assertIn(tok, hits, path)
+        ok, hits, _ = cls("lib/Service/Report.php", ["DisclosureThroughputReport"])
+        self.assertTrue(ok)
+        self.assertIn("disclosure", hits)
+
+    def test_1d_new_short_terms_are_whole_words(self):
+        for path in ("lib/Service/Emulator.php", "lib/Service/AcmeClient.php", "src/views/Sisal.vue",
+                     "lib/Service/Bbva.php", "lib/Service/Deadline.php", "lib/Service/ReportingService.php"):
+            self.assertFalse(cls(path)[0], path)
 
     def test_2_class_name_counts(self):
         ok, hits, _ = cls("lib/Service/Handler.php", ["BezwaarHandler"])
@@ -155,6 +181,19 @@ class Rules(unittest.TestCase):
         d = make_app(files, baseline='{"count": true}')
         self.assertEqual(run_main([d])[0], 1)
 
+    def test_7d_a_new_file_is_named_with_its_token(self):
+        d = make_app({"lib/BezwaarService.php": "<?php"}, baseline=1)
+        git(d, "branch", "base")
+        os.makedirs(os.path.join(d, "lib/Service"), exist_ok=True)
+        with open(os.path.join(d, "lib/Service/DisclosureSummary.php"), "w") as fh:
+            fh.write("<?php")
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "add")
+        rc, out = run_main([d, "--base", "base"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("new: lib/Service/DisclosureSummary.php [disclosure]", out)
+        self.assertNotIn("new: lib/BezwaarService.php", out)
+
     def test_7b_raising_the_baseline_fails(self):
         d = make_app({"lib/BezwaarService.php": "<?php"}, baseline=1)
         git(d, "branch", "-M", "base")
@@ -170,6 +209,36 @@ class Rules(unittest.TestCase):
         self.assertIn("raised from 1 to 2", out)
         rc, out = run_main([d])
         self.assertEqual(rc, 0, "without a base the count alone is consistent")
+
+    def test_7e_the_baseline_may_rise_to_what_the_base_already_holds(self):
+        # The token list widened: DisclosureSummary was on main all along, the
+        # sync PR re-measures and writes 2. Nothing was added, so it passes.
+        d = make_app({"lib/BezwaarService.php": "<?php", "lib/DisclosureSummary.php": "<?php"}, baseline=1)
+        git(d, "branch", "-M", "base")
+        git(d, "checkout", "-q", "-b", "pr")
+        with open(os.path.join(d, cpc.BASELINE_NAME), "w") as fh:
+            fh.write('{"count": 2}')
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "re-measure")
+        rc, out = run_main([d, "--base", "base"])
+        self.assertEqual(rc, 0, out)
+
+    def test_7f_a_raise_above_the_base_count_still_fails(self):
+        # Same re-measurement, but the PR also adds a file and lifts the
+        # ceiling to cover it: the raise goes past what the base holds.
+        d = make_app({"lib/BezwaarService.php": "<?php", "lib/DisclosureSummary.php": "<?php"}, baseline=1)
+        git(d, "branch", "-M", "base")
+        git(d, "checkout", "-q", "-b", "pr")
+        with open(os.path.join(d, "lib/WooService.php"), "w") as fh:
+            fh.write("<?php")
+        with open(os.path.join(d, cpc.BASELINE_NAME), "w") as fh:
+            fh.write('{"count": 3}')
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "re-measure and grow")
+        rc, out = run_main([d, "--base", "base"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("raised from 1 to 3", out)
+        self.assertIn("(2)", out)
 
     def test_7c_the_pr_that_adds_the_baseline_may_set_it(self):
         d = make_app({"lib/BezwaarService.php": "<?php"})
