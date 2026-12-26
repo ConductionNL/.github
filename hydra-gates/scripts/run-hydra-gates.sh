@@ -9454,6 +9454,48 @@ def _declared_throws_caught(src, prop, name, body):
     return all(t in caught for t in thrown)
 
 
+_HELPER_RE = re.compile(r'(?:\$this->|\bself::|\bstatic::)(\w+)\s*$')
+_CLOSURE_RE = re.compile(r'\b(?:fn|function)\s*\(')
+
+
+def _inside_catching_helper(body, pos, catching):
+    """True when the call at *pos* sits in a closure handed to a same-class helper that catches.
+
+    A CALL INSIDE A CLOSURE RUNS WHERE THE CLOSURE IS INVOKED (.github#1258).
+    `$this->orNothing(read: fn () => [$this->registerMapper->find($id)])` does
+    not call `find()` in the controller method at all: `orNothing()` calls the
+    closure inside its own `try { } catch (\\Throwable)`. Measured on
+    openregister main: ScopeCatalogue::registers, NotificationSubscriptionsController::refuseScope,
+    and ObjectShareLinkController::show were reported for
+    exactly this shape, and the only way to clear them was a false `@throws`.
+
+    Walks outwards over the enclosing parentheses of *pos* (on the masked
+    body, so a paren in a string or comment does not count). It answers True
+    only when one of them opens a call `$this->h(`, `self::h(` or
+    `static::h(` of a method of THIS file whose body catches a tracked or
+    catch-all type (*catching*), AND a closure (`fn (` / `function (`) opens
+    between that paren and the call, so the call is in a closure argument and
+    not in a plain argument that is evaluated before the helper runs.
+    A helper on another object, or one that catches nothing tracked, keeps
+    the finding.
+    """
+    depth = 0
+    p = pos - 1
+    while p >= 0:
+        c = body[p]
+        if c == ')':
+            depth += 1
+        elif c == '(':
+            if depth == 0:
+                helper = _HELPER_RE.search(body[:p])
+                if helper and helper.group(1) in catching and _CLOSURE_RE.search(body, p + 1, pos):
+                    return True
+            else:
+                depth -= 1
+        p -= 1
+    return False
+
+
 for fp in files:
     try:
         with open(fp, encoding='utf-8', errors='replace') as f:
@@ -9463,6 +9505,10 @@ for fp in files:
     # Comments and string CONTENTS blanked, offsets and line count preserved.
     masked_src = php_mask(src, blank_strings=True)
     methods = _method_bodies(src, masked_src)
+    _helper_catch_re = re.compile(
+        r'catch\s*\(\s*[\\\w]*(' + '|'.join(TRACKED + ['Throwable', 'Exception']) + r')\b'
+    )
+    catching = {h['name'] for h in methods if _helper_catch_re.search(h['body'])}
     for m in methods:
         body = m['body']
         # Find calls of shape $this->prop->method(...) which is a proxy for "calls a service"
@@ -9529,8 +9575,8 @@ for fp in files:
         # only because the call is named `find`. No declaration, or a type
         # left uncaught, keeps the finding.
         risky_calls = [
-            (prop, name) for prop, name in re.findall(r'\$this->(\w+)->(\w+)\s*\(', body)
-            if RISKY.match(name)
+            (rc.group(1), rc.group(2)) for rc in re.finditer(r'\$this->(\w+)->(\w+)\s*\(', body)
+            if RISKY.match(rc.group(2)) and not _inside_catching_helper(body, rc.start(), catching)
         ]
         risky = any(not _declared_throws_caught(src, prop, name, body) for prop, name in risky_calls)
         if risky:
