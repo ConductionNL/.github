@@ -47,6 +47,7 @@ Under the hood (current implementation — a coarse heuristic; NOT full symbol r
    - the body contains `catch (... X ...)` for one of the tracked exception class-names (bare class-name match, no namespace resolution), OR
    - the method's docblock string contains one of the tracked exception class-names as substring (also bare).
 4. Otherwise, flag the method as risky when its body invokes a name matching the OR-shape heuristic: `deleteObject`, `findObject`, `saveObject`, `updateObject`, `loadObject`, or `get(One|Object|Register|Schema)`. Any other method name — even one that genuinely throws — passes the gate.
+   A risky name is only a guess. When the property's type is an app-local class or interface under `lib/`, the gate reads the method's own declaration there, following `extends` through composed interfaces (up to four levels): a docblock that names no `@throws` clears the call, and a declaration whose `@throws` types the method catches all of clears it too. No declaration, no docblock, or an uncaught declared type keeps the finding.
 5. Log the failure with `{file}:{line}: {method}() calls a service method that may throw a tracked exception, but has no matching try/catch and no @throws declaration`.
 
 Failures written to `/tmp/hydra-gate-controller-exception-translation.log`.
