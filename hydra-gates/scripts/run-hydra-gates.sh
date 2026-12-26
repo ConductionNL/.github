@@ -9419,7 +9419,7 @@ def _resolve_lib_file(src, short):
     return os.path.join('lib', *parts[2:]) + '.php'
 
 
-def _callee_docblock(target, name, seen):
+def _callee_docblock(target, name, seen, depth=0):
     """Docblock of *name* in the lib/ file *target*, or in an app-local type it extends or implements.
 
     AN INHERITED DECLARATION IS STILL THE CALLEE'S DECLARATION (.github#1258).
@@ -9428,11 +9428,18 @@ def _callee_docblock(target, name, seen):
     ObjectReadOperationsInterface, which extends ContextReaderInterface, where
     `getRegister(): int` is documented with no throw. Stopping at the first
     file left ObjectTarget::holds and accessSetOf reported for reading an int.
-    The walk is bounded (seen set, depth 6) and stays under lib/: a parent
-    that does not resolve to a file answers None, so the name heuristic keeps
-    the finding exactly as for an unresolved callee.
+    The walk is bounded (seen set, depth 6, at most 64 files) and stays under
+    lib/: a parent that does not resolve to a file answers None, so the name
+    heuristic keeps the finding exactly as for an unresolved callee.
+
+    THE BOUND IS ON DEPTH, NOT ON FILES VISITED. ObjectOperationsInterface
+    extends two interfaces that between them extend a dozen siblings, so a
+    cap of seven visited files stopped before ContextSetterInterface, where
+    `getObject(): ?ObjectEntity` is documented with no throw. The getObject()
+    reads in PartyObjectAccess::resolve and FilesController stayed reported
+    for that reason alone.
     """
-    if not target or target in seen or len(seen) > 6 or not os.path.isfile(target):
+    if not target or target in seen or depth > 6 or len(seen) >= 64 or not os.path.isfile(target):
         return None
     seen.add(target)
     try:
@@ -9450,7 +9457,7 @@ def _callee_docblock(target, name, seen):
     for parent in re.split(r'[\s,]+', re.sub(r'\b(?:extends|implements)\b', ' ', decl.group(1))):
         if not parent:
             continue
-        doc = _callee_docblock(_resolve_lib_file(tsrc, parent), name, seen)
+        doc = _callee_docblock(_resolve_lib_file(tsrc, parent), name, seen, depth + 1)
         if doc is not None:
             return doc
     return None
