@@ -23,8 +23,14 @@ class RenderTest(unittest.TestCase):
         self.files = render.render(load('dossiq.workflow-sync.yml'), PIN)
         self.ci = yaml.safe_load(self.files['ci.yml'])
 
-    def test_three_callers_and_nothing_else(self):
-        self.assertEqual(sorted(self.files), ['ci.yml', 'mirror.yml', 'release.yml'])
+    def test_four_callers_and_nothing_else(self):
+        self.assertEqual(sorted(self.files), ['ci.yml', 'mirror.yml', 'release.yml', 'resolve-review-threads.yml'])
+
+    def test_resolve_review_threads_listens_for_reviews_only(self):
+        doc = yaml.safe_load(self.files['resolve-review-threads.yml'])
+        self.assertEqual(doc[True], {'pull_request_review_comment': {'types': ['created']},
+                                     'pull_request_review': {'types': ['submitted']}})
+        self.assertEqual(doc['permissions'], {'contents': 'write', 'pull-requests': 'write'})
 
     def test_required_check_job_ids_are_kept(self):
         # ADR-141 Decision 3: `quality / ...` and `branch-protection / check-branch`.
