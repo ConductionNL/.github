@@ -1628,6 +1628,33 @@ jobs:
             fi
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
           }
+          # The trait files the given lib/ files use, transitively, that are not among them.
+          # PHPStan reads a trait's body only when the trait's own file is among the paths it
+          # analyses. A diff run without it reports a property or constant that the class only
+          # reads through an unchanged trait as unused (property.onlyWritten,
+          # classConstant.unused), which the full run does not. decidiq's promotion went red on
+          # 15 such findings (ConductionNL/decidiq#3270).
+          used_traits() {
+            local -A seen=() found=()
+            local -a queue=("$@")
+            local f name t
+            for f in "$@"; do seen["$f"]=1; done
+            while [ "${#queue[@]}" -gt 0 ]; do
+              f="${queue[0]}"; queue=("${queue[@]:1}")
+              [ -f "$f" ] || continue
+              for name in $(sed -nE 's/^[[:space:]]+use[[:space:]]+([A-Za-z0-9_\\, ]+)[;{].*/\1/p' "$f" | tr ',' '\n' | sed -E 's/.*\\//; s/[[:space:]]//g'); do
+                [ -n "$name" ] || continue
+                [ -n "${found[$name]:-}" ] && continue
+                found["$name"]=1
+                for t in $(grep -rlE "^[[:space:]]*trait[[:space:]]+${name}([[:space:]{]|$)" lib --include='*.php' 2>/dev/null); do
+                  [ -n "${seen[$t]:-}" ] && continue
+                  seen["$t"]=1
+                  queue+=("$t")
+                  printf '%s\n' "$t"
+                done
+              done
+            done
+          }
           # phpmd takes its paths in the middle of the command, so the `lib`
           # argument of the app's script is replaced by the changed files:
           # space-separated for phpmd 3 (`phpmd analyze`), comma-separated for 2.
@@ -1850,8 +1877,14 @@ jobs:
               fi
               require_script phpstan "the enable-phpstan input" || return 1
               if [ "$DIFF" = true ]; then
-                on_lib phpstan || return $?
-                return 0
+                local -a changed_lib=("${LIB[@]}") traits=()
+                mapfile -t traits < <(used_traits "${LIB[@]}")
+                [ "${#traits[@]}" -gt 0 ] && echo "Diff scope: phpstan also reads ${#traits[@]} trait file(s) the changed files use."
+                LIB=("${LIB[@]}" "${traits[@]}")
+                local rc=0
+                on_lib phpstan || rc=$?
+                LIB=("${changed_lib[@]}")
+                return $rc
               fi
               composer phpstan || return $?
               ;;
