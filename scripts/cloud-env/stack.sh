@@ -24,11 +24,38 @@ cat > "$ST/occ.sh" <<OCC
 exec php -d memory_limit=1G "$NC/occ" "\$@"
 OCC
 
+# php -S has no .htaccess, so pretty URLs (/apps/files/) would answer 404: this router sends them to index.php
+# like Nextcloud's front controller (the copy on the state branch is bin/php-s-router.php).
+cat > "$ST/router.php" <<'ROUTER'
+<?php
+// Sandbox router for php -S: pretty URLs (/apps/x/) go to index.php like the
+// .htaccess front controller does; real files and *.php entry points as is.
+$uri = (string)parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$root = $_SERVER['DOCUMENT_ROOT'];
+if (preg_match('#^/[^/]+\.php(/|$)#', $uri) === 1 || preg_match('#\.php(/|$)#', $uri) === 1) {
+	return false;
+}
+if ($uri !== '/' && is_file($root . $uri)) {
+	return false;
+}
+if ($uri === '/') {
+	return false;
+}
+putenv('front_controller_active=true');
+$_SERVER['front_controller_active'] = 'true';
+$_SERVER['SCRIPT_NAME'] = '/index.php';
+$_SERVER['SCRIPT_FILENAME'] = $root . '/index.php';
+$_SERVER['PHP_SELF'] = '/index.php' . $uri;
+$_SERVER['PATH_INFO'] = $uri;
+chdir($root);
+require $root . '/index.php';
+ROUTER
+
 cat > "$ST/serve.sh" <<SERVE
 #!/bin/sh
 # Starts the instance on http://127.0.0.1:$PORT unless it already answers; prints status.php.
 if ! curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1; then
-	nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
+	nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" "$ST/router.php" >"$ST/serve.log" 2>&1 &
 	echo \$! >"$ST/serve.pid"
 	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 && break; sleep 1; done
 fi
