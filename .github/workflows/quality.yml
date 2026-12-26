@@ -1653,6 +1653,25 @@ jobs:
                 ;;
             esac
           }
+          # A trait's code runs in the class that uses it, so phpstan judges a property
+          # the class declares and only the trait reads as never read when it sees
+          # the class alone. In diff scope phpstan therefore also gets the files of
+          # the traits the changed classes use (by short name, found under lib/).
+          with_used_traits() {
+            local f t p
+            for f in "${LIB[@]}"; do
+              echo "$f"
+              [ -f "$f" ] || continue
+              while read -r t; do
+                [ -n "$t" ] || continue
+                t="${t##*\\}"
+                while read -r p; do
+                  [ -n "$p" ] && echo "$p"
+                done < <(grep -rlE "^[[:space:]]*trait ${t}([^A-Za-z0-9_]|$)" lib 2>/dev/null || true)
+              done < <(grep -oE '^[[:space:]]+use [A-Za-z0-9_\\]+([[:space:]]*,[[:space:]]*[A-Za-z0-9_\\]+)*;' "$f" \
+                | sed -E 's/^[[:space:]]+use //; s/;$//' | tr ',' '\n' | tr -d ' \t')
+            done | sort -u
+          }
           if [ "${SCOPE:-full}" = "diff" ] && [ "${PHP_RUN:-true}" = "false" ]; then
             mkdir -p quality-results
             TOOLS="${{ matrix.tool }}"
@@ -1850,8 +1869,11 @@ jobs:
               fi
               require_script phpstan "the enable-phpstan input" || return 1
               if [ "$DIFF" = true ]; then
-                on_lib phpstan || return $?
-                return 0
+                local changed_lib=("${LIB[@]}") rc=0
+                mapfile -t LIB < <(with_used_traits)
+                on_lib phpstan || rc=$?
+                LIB=("${changed_lib[@]}")
+                return $rc
               fi
               composer phpstan || return $?
               ;;
