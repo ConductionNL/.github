@@ -54,6 +54,12 @@ def nightly_cron(app):
     return f'{h % 60} {20 + (h // 60) % 4} * * *'
 
 
+def triage_block(text, keep_it):
+    """The template with its triage job kept or cut out, and the markers removed either way."""
+    block = re.compile(r'\n *# @@TRIAGE_BEGIN@@\n(.*?) *# @@TRIAGE_END@@\n', re.S)
+    return block.sub(lambda m: '\n' + m.group(1) if keep_it else '\n', text)
+
+
 def render(config, pin):
     if not re.fullmatch(r'[0-9a-f]{40}', pin):
         raise ValueError('--pin must be a full 40-character commit sha')
@@ -89,10 +95,14 @@ def render(config, pin):
         '@@NIGHTLY_CRON@@': nightly_cron(app),
         '@@PIN@@': pin,
     }
+    # An app that still keeps its own issue-triage.yml gets no triage job, so
+    # it never triages twice; dropping the file from `keep:` moves triage here.
+    triage_here = 'issue-triage.yml' not in (config.get('keep') or [])
     out = {}
     for name in CALLERS:
         with open(os.path.join(TEMPLATES, name), encoding='utf-8') as fh:
             text = fh.read()
+        text = triage_block(text, triage_here)
         for key, value in values.items():
             text = text.replace(key, value)
         left = re.findall(r'@@[A-Z_]+@@', text)

@@ -149,6 +149,17 @@ class RenderTest(unittest.TestCase):
             self.assertEqual(render.deletions(d, load('dossiq.workflow-sync.yml')['keep']), ['issue-triage.yml'])
             self.assertEqual(render.deletions(d, ['packages.yml', 'issue-triage.yml']), [])
 
+    def test_an_app_that_keeps_its_own_triage_file_gets_no_second_triage(self):
+        cfg = load('dossiq.workflow-sync.yml')
+        cfg['keep'].append('issue-triage.yml')
+        text = render.render(cfg, PIN)['ci.yml']
+        ci = yaml.safe_load(text)
+        self.assertNotIn('triage', ci['jobs'])
+        self.assertNotIn('issues', ci[True])
+        self.assertNotIn('backlog-existing', ci[True]['workflow_dispatch']['inputs'])
+        self.assertNotIn('TRIAGE', text)
+        self.assertNotIn('TRIAGE', self.files['ci.yml'])
+
     def test_nightly_cron_is_stable_daily_and_apart_from_the_weekly_slot(self):
         nightly = render.nightly_cron('dossiq').split()
         self.assertEqual(render.nightly_cron('dossiq'), render.nightly_cron('dossiq'))

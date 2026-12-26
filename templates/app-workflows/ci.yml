@@ -16,10 +16,12 @@ on:
   # (quality.yml `scope: auto`).
   release:
     types: [published]
+  # @@TRIAGE_BEGIN@@
   # Issue triage lives here behind its own event types (ADR-141 Decision 1):
   # an `issues` event runs the triage job and nothing else.
   issues:
     types: [opened, labeled]
+  # @@TRIAGE_END@@
   workflow_dispatch:
     inputs:
       scope:
@@ -27,10 +29,12 @@ on:
         type: choice
         options: [full, diff]
         default: full
+      # @@TRIAGE_BEGIN@@
       backlog-existing:
         description: "Also triage every existing untriaged open issue."
         type: boolean
         default: false
+      # @@TRIAGE_END@@
   schedule:
     - cron: '@@CRON@@'
     - cron: '@@NIGHTLY_CRON@@'
@@ -93,6 +97,7 @@ jobs:
     with:
 @@CHECKS_WITH@@
 
+  # @@TRIAGE_BEGIN@@
   # Issue triage: a new or relabelled issue, or a manual run that asks for the
   # backlog. Assigns nobody: the pool refines triage issues into stories.
   triage:
@@ -106,3 +111,4 @@ jobs:
       backlog-existing: ${{ github.event_name == 'workflow_dispatch' && inputs.backlog-existing || false }}
     secrets:
       PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+  # @@TRIAGE_END@@
