@@ -7,6 +7,9 @@
     "  substringTokens  matched anywhere in the lowercased path or class name (long tokens that no other word contains).",
     "  wordTokens       matched only as a whole word after camelCase/snake/kebab splitting. Short tokens live here,",
     "                   so 'woo' does not match 'Wood' and 'dso' does not match a word that merely contains it.",
+    "                   'iv3' is a substring token because the word splitter separates letters from digits.",
+    "  English report and domain terms count too (Ruben, 25 Dec 2026): disclosure, deadline reporting,",
+    "  doorlooptijd, dwangsom, Iv3, Bbv, Sisa, Emu, Acm.",
     "",
     "A counted file is EXCLUDED when it is a national-standard adapter:",
     "  allow.words         whole-word (or hyphenated word run, 'dso-adapter') in the path or class name.",
@@ -22,9 +25,10 @@
   "extensions": ["php", "js", "ts", "mjs", "vue"],
   "substringTokens": [
     "bezwaar", "beschikking", "subsid", "termijn", "besluit", "leerplicht",
-    "verlof", "melding", "klacht", "jeugd", "bijstand", "omgevings"
+    "verlof", "melding", "klacht", "jeugd", "bijstand", "omgevings",
+    "disclosure", "deadlinereporting", "doorlooptijd", "dwangsom", "iv3"
   ],
-  "wordTokens": ["woo", "vth", "dso", "wmo", "leges"],
+  "wordTokens": ["woo", "vth", "dso", "wmo", "leges", "bbv", "sisa", "emu", "acm"],
   "allow": {
     "words": ["zgw", "ztc", "zrc", "drc", "stuf", "brp", "kvk", "dso-adapter"],
     "pathPrefixes": [

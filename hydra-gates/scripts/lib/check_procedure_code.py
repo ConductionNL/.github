@@ -216,6 +216,17 @@ def count_tree(app, cfg, ref=None):
     return counted, excused
 
 
+def _new_files(app, cfg, counted, base):
+    """One line per file counted now but not at BASE, with its tokens. Empty without --base."""
+    if not base:
+        return []
+    try:
+        before = {p for p, _ in count_tree(app, cfg, base)[0]}
+    except RuntimeError:
+        return []
+    return ["  new: %s [%s]" % (p, ",".join(hits)) for p, hits in counted if p not in before]
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("app")
@@ -251,6 +262,7 @@ def main(argv):
         if n > base_n:
             findings.append("  %d procedure-named file(s), baseline %d: the change added %d. Procedures are configuration "
                             "(decision 182); put it in a schema, workflow or template. Counted files: see --list." % (n, base_n, n - base_n))
+            findings.extend(_new_files(a.app, cfg, counted, a.base))
         elif n < base_n:
             findings.append("  %d procedure-named file(s), baseline %d: the change removed %d, so lower %s to "
                             '{"count": %d} in this same PR.' % (n, base_n, base_n - n, BASELINE_NAME, n))
