@@ -2354,8 +2354,42 @@ def added_scenario_refs(base_ref: str, app_dir: Path,
                 main_text = _git(["show", f"{base}:{main_rel}"], app_dir)
                 if main_text:
                     base_refs |= {s["ref"] for s in parse_spec_text(main_text, spec_name)}
+        else:
+            base_refs |= _archived_delta_refs(base, app_dir, spec_name)
         added |= head_refs - base_refs
     return added
+
+
+def _archived_delta_refs(base: str, app_dir: Path, spec_name: str) -> set[str]:
+    """Refs a change delta held at the base for a change this diff archives.
+
+    Archiving moves a change's ADDED scenarios from
+    ``openspec/changes/<change>/specs/<cap>/spec.md`` into the main spec. A
+    delta scenario's ref is already ``<cap>::<slug>``, so the ref existed at
+    the base and the scenario is not new: it was judged when the change that
+    wrote it was built. Without this, every archive of a change with a
+    scenario reads as a brand-new scenario in the main spec.
+
+    Only a delta that is gone from HEAD counts, so a change that stays open
+    cannot be used to pre-declare scenarios for the main spec.
+
+    :param base: The resolved base commit.
+    :param app_dir: The app root.
+    :param spec_name: The capability whose main spec is being compared.
+    :return: The refs of those deltas' scenarios, REMOVED blocks dropped.
+    """
+    listing = _git(["ls-tree", "-r", "--name-only", base, "--", _CHANGES_DIR.rstrip("/")], app_dir)
+    refs: set[str] = set()
+    for rel in listing.splitlines():
+        rel = rel.strip()
+        if not is_change_spec_path(rel) or rel.split("/")[-2] != spec_name:
+            continue
+        if (app_dir / rel).is_file():
+            continue
+        text = _git(["show", f"{base}:{rel}"], app_dir)
+        if text:
+            refs |= {s["ref"] for s in parse_spec_text(strip_delta_removals(text), spec_name)}
+    return refs
 
 
 # ---------------------------------------------------------------------------

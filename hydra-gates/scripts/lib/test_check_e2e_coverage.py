@@ -911,6 +911,53 @@ class GateModeTest(unittest.TestCase):
                                         {"openspec/specs/my-spec/spec.md"})
         self.assertEqual(added, {"my-spec::brand-new"})
 
+    def test_an_archived_change_scenario_is_not_new_in_the_main_spec(self):
+        # Archiving moves a delta scenario into the main spec under the ref it
+        # already had, so it predates this diff and keeps its exclusion.
+        delta = ("# Delta\n\n## ADDED Requirements\n\n### Requirement: Pivot\n\n"
+                 "#### Scenario: Two fields give a cell per pair\n\n- WHEN a\n- THEN b\n")
+        _write(self.root, "openspec/specs/my-spec/spec.md", SPEC_WITH_EXCLUSION)
+        _write(self.root, "openspec/changes/pivot/specs/my-spec/spec.md", delta)
+        base = self._commit("base with an open change")
+        (self.root / "openspec/changes/pivot/specs/my-spec/spec.md").unlink()
+        _write(self.root, "openspec/changes/archive/2026-12-26-pivot/specs/my-spec/spec.md", delta)
+        _write(self.root, "openspec/specs/my-spec/spec.md",
+               SPEC_WITH_EXCLUSION
+               + "\n#### Scenario: Two fields give a cell per pair\n\n"
+               + "@e2e exclude a query rule with no screen; asserted by a unit test\n\n"
+               + "- WHEN a\n- THEN b\n")
+        self._commit("archive pivot")
+        added = cec.added_scenario_refs(base, self.root,
+                                        {"openspec/specs/my-spec/spec.md"})
+        self.assertEqual(added, set())
+
+    def test_a_scenario_of_a_change_that_stays_open_is_still_new(self):
+        delta = ("# Delta\n\n## ADDED Requirements\n\n### Requirement: Pivot\n\n"
+                 "#### Scenario: Two fields give a cell per pair\n\n- WHEN a\n- THEN b\n")
+        _write(self.root, "openspec/specs/my-spec/spec.md", BASIC_SPEC)
+        _write(self.root, "openspec/changes/pivot/specs/my-spec/spec.md", delta)
+        base = self._commit("base with an open change")
+        _write(self.root, "openspec/specs/my-spec/spec.md",
+               BASIC_SPEC + "\n#### Scenario: Two fields give a cell per pair\n\n- WHEN a\n- THEN b\n")
+        self._commit("copy the scenario but keep the change open")
+        added = cec.added_scenario_refs(base, self.root,
+                                        {"openspec/specs/my-spec/spec.md"})
+        self.assertEqual(added, {"my-spec::two-fields-give-a-cell-per-pair"})
+
+    def test_a_removed_delta_scenario_does_not_cover_a_new_one(self):
+        delta = ("# Delta\n\n## REMOVED Requirements\n\n### Requirement: Old\n\n"
+                 "#### Scenario: Gone now\n\n- WHEN a\n- THEN b\n")
+        _write(self.root, "openspec/specs/my-spec/spec.md", BASIC_SPEC)
+        _write(self.root, "openspec/changes/drop/specs/my-spec/spec.md", delta)
+        base = self._commit("base with a removal delta")
+        (self.root / "openspec/changes/drop/specs/my-spec/spec.md").unlink()
+        _write(self.root, "openspec/specs/my-spec/spec.md",
+               BASIC_SPEC + "\n#### Scenario: Gone now\n\n- WHEN a\n- THEN b\n")
+        self._commit("archive drop, but write the removed scenario")
+        added = cec.added_scenario_refs(base, self.root,
+                                        {"openspec/specs/my-spec/spec.md"})
+        self.assertEqual(added, {"my-spec::gone-now"})
+
     def test_diff_scope_only_changed_spec_flagged(self):
         """A spec not touched in the diff must NOT be flagged even if uncovered."""
         # Baseline: existing uncovered spec
