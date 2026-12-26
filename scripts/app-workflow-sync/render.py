@@ -14,6 +14,9 @@ The config (the app's .github/workflow-sync.yml) holds facts only:
     quality:   {...}   # the `with:` of quality.yml, verbatim; app-name required
     checks:    {...}   # the `with:` of the orchestrator ci.yml (optional keys)
     release:   {...}   # extra `with:` for release.yml (e.g. previous-app-id)
+    triage:    {...}   # the `with:` of issue-triage.yml (optional; app-name
+                       # defaults to quality.app-name, e.g. versioniq's frozen
+                       # `app-versions`)
     keep:      [...]   # workflow file names the sync leaves alone
 """
 import argparse
@@ -28,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
 CALLERS = ('ci.yml', 'release.yml', 'mirror.yml', 'resolve-review-threads.yml')
 CHECKS_KEYS = {'php-version', 'codeql-languages', 'l10n'}
+TRIAGE_KEYS = {'app-name', 'project-number', 'project-owner'}
 
 
 def with_block(mapping, indent):
@@ -50,6 +54,12 @@ def nightly_cron(app):
     return f'{h % 60} {20 + (h // 60) % 4} * * *'
 
 
+def triage_block(text, keep_it):
+    """The template with its triage job kept or cut out, and the markers removed either way."""
+    block = re.compile(r'\n *# @@TRIAGE_BEGIN@@\n(.*?) *# @@TRIAGE_END@@\n', re.S)
+    return block.sub(lambda m: '\n' + m.group(1) if keep_it else '\n', text)
+
+
 def render(config, pin):
     if not re.fullmatch(r'[0-9a-f]{40}', pin):
         raise ValueError('--pin must be a full 40-character commit sha')
@@ -67,19 +77,32 @@ def render(config, pin):
     checks.update(extra)
     release = {'branch-model': 'main', 'app-name': app}
     release.update(config.get('release') or {})
+    # No `triage-assignee` and no `backlog-existing`: triage assigns nobody,
+    # and the template sets the backlog flag from the manual run's input.
+    triage = {'app-name': app}
+    extra = dict(config.get('triage') or {})
+    unknown = set(extra) - TRIAGE_KEYS
+    if unknown:
+        raise ValueError(f'unknown triage keys: {sorted(unknown)}')
+    triage.update(extra)
 
     values = {
         '@@QUALITY_WITH@@': with_block(quality, 6),
         '@@CHECKS_WITH@@': with_block(checks, 6),
         '@@RELEASE_WITH@@': with_block(release, 6),
+        '@@TRIAGE_WITH@@': with_block(triage, 6),
         '@@CRON@@': weekly_cron(app),
         '@@NIGHTLY_CRON@@': nightly_cron(app),
         '@@PIN@@': pin,
     }
+    # An app that still keeps its own issue-triage.yml gets no triage job, so
+    # it never triages twice; dropping the file from `keep:` moves triage here.
+    triage_here = 'issue-triage.yml' not in (config.get('keep') or [])
     out = {}
     for name in CALLERS:
         with open(os.path.join(TEMPLATES, name), encoding='utf-8') as fh:
             text = fh.read()
+        text = triage_block(text, triage_here)
         for key, value in values.items():
             text = text.replace(key, value)
         left = re.findall(r'@@[A-Z_]+@@', text)
