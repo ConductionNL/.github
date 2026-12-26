@@ -32,6 +32,10 @@ eq("commit message fails", len(cik.check(["body", "fix: thing\n\nFixes #2"], "ru
 eq("unknown issue passes", cik.check(["Closes #99"], "ruben", "o/r", look), [])
 eq("duplicate reported once", len(cik.check(["Fixes #2", "fixes #2"], "ruben", "o/r", look)), 1)
 eq("Refs only passes", cik.check(["Refs #2"], "ruben", "o/r", look), [])
+stories = {"#5": ("rubenvdlinde", ["story", "status:ready"]), "#6": ("rubenvdlinde", ["triage"])}
+slook = lambda ref, repo: stories.get(ref)
+eq("pool story opened by another account passes", cik.check(["Closes #5"], "juanclaude-conduction", "o/r", slook), [])
+eq("reporter issue without story label fails", len(cik.check(["Closes #6"], "juanclaude-conduction", "o/r", slook)), 1)
 if fails:
     sys.exit(1)
 print("ok")

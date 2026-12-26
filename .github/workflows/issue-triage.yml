@@ -18,10 +18,10 @@ on:
         type: string
         default: "ConductionNL"
       triage-assignee:
-        description: "GitHub username to auto-assign triage issues to"
+        description: "GitHub username to auto-assign triage issues to; empty (the default) assigns nobody, the pool refines triage issues into stories"
         required: false
         type: string
-        default: "rubenvdlinde"
+        default: ""
       backlog-existing:
         description: "Set to true to triage all existing untriaged open issues"
         required: false
@@ -84,7 +84,9 @@ jobs:
       inputs.backlog-existing == false &&
       github.event_name == 'issues' &&
       github.event.action == 'opened' &&
-      !contains(github.event.issue.labels.*.name, 'openspec')
+      !contains(github.event.issue.labels.*.name, 'openspec') &&
+      !contains(github.event.issue.labels.*.name, 'story') &&
+      !contains(github.event.issue.labels.*.name, 'epic')
 
     steps:
       - name: Triage new issue
@@ -226,9 +228,10 @@ jobs:
             // step is disabled: a bot telling a contributor their issue is
             // tracked somewhere it is not is worse than saying nothing, and it
             // is exactly the shape of a step that reports work it did not do.
+            const reviewer = triageAssignee ? ` and assigned to @${triageAssignee} for review` : '';
             const boardSentence = PROJECTS_ENABLED
-              ? `It has been added to our [triage board](https://github.com/orgs/${projectOwner}/projects/${projectNumber}/views/2) and assigned to @${triageAssignee} for review.`
-              : `It has been assigned to @${triageAssignee} for review.`;
+              ? `It has been added to our [triage board](https://github.com/orgs/${projectOwner}/projects/${projectNumber}/views/2)${reviewer}.`
+              : (triageAssignee ? `It has been assigned to @${triageAssignee} for review.` : 'The team will review it.');
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
@@ -260,10 +263,14 @@ jobs:
     permissions:
       issues: write
       contents: read
+    # Only `triage:*` labels mean anything to the script below. Filtering here,
+    # not in the script, keeps every other label change (status:claimed on a
+    # story, a points label) from taking a runner.
     if: >-
       inputs.backlog-existing == false &&
       github.event_name == 'issues' &&
-      github.event.action == 'labeled'
+      github.event.action == 'labeled' &&
+      startsWith(github.event.label.name, 'triage:')
 
     steps:
       - name: Handle triage label
@@ -497,7 +504,7 @@ jobs:
               await github.rest.issues.addLabels({ owner, repo, issue_number: issue.number, labels: ['triage'] });
 
               // Auto-assign if unassigned
-              if (!issue.assignees || issue.assignees.length === 0) {
+              if (triageAssignee && (!issue.assignees || issue.assignees.length === 0)) {
                 await github.rest.issues.addAssignees({ owner, repo, issue_number: issue.number, assignees: [triageAssignee] });
               }
 

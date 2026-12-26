@@ -7,6 +7,14 @@ on:
         description: "Nextcloud app ID (used for checkout path in NC server)"
         required: true
         type: string
+      scope:
+        # The shared runners are the bottleneck: pull requests into main ran
+        # the full suite on every push and every update from main. Diff scope
+        # keeps every required check present and runs the light variant.
+        description: "What this run checks. `auto` (default): `diff` for a pull request into main and a push to main, `full` for everything else (release, schedule, workflow_dispatch, and the release path beta and stable*). `diff`: static analysis, lint and the frontend linters on the changed files only, PHPUnit for the tests that cover the touched classes on one sqlite leg, the Hydra gates scoped to the diff, the audits only when a lockfile changed; no database matrix, shards, Newman, Playwright, coverage guard, maintainability floor or SBOM. `full`: everything, as before this input existed."
+        required: false
+        type: string
+        default: "auto"
       php-version:
         description: "Primary PHP version for linting"
         required: false
@@ -1034,6 +1042,23 @@ jobs:
       php: ${{ steps.stacks.outputs.php }}
       frontend: ${{ steps.stacks.outputs.frontend }}
       stacks_reason: ${{ steps.stacks.outputs.reason }}
+      # The resolved scope (`diff` or `full`) and what the light jobs examine
+      # in diff scope. `*` in a file list means the whole tree.
+      scope: ${{ steps.stacks.outputs.scope }}
+      scope_reason: ${{ steps.stacks.outputs.scope_reason }}
+      php_run: ${{ steps.stacks.outputs.php_run }}
+      php_files: ${{ steps.stacks.outputs.php_files }}
+      php_tools: ${{ steps.stacks.outputs.php_tools }}
+      frontend_run: ${{ steps.stacks.outputs.frontend_run }}
+      frontend_files: ${{ steps.stacks.outputs.frontend_files }}
+      phpunit: ${{ steps.stacks.outputs.phpunit }}
+      phpunit_tests: ${{ steps.stacks.outputs.phpunit_tests }}
+      phpunit_shards: ${{ steps.stacks.outputs.shards }}
+      composer_lock: ${{ steps.stacks.outputs.composer_lock }}
+      npm_lock: ${{ steps.stacks.outputs.npm_lock }}
+      appinfo: ${{ steps.stacks.outputs.appinfo }}
+      security_ecosystems: ${{ steps.stacks.outputs.security_ecosystems }}
+      diff_range: ${{ steps.stacks.outputs.diff_range }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1052,57 +1077,211 @@ jobs:
           # the same clone takes about half a minute.
           filter: blob:none
 
-      # ── Which stacks does a pull request into main change? (ADR-145) ────
+      # ── Diff or full scope, and what the diff touched (scope input) ─────
       #
-      # Pull requests into main run the PHP jobs only when PHP, composer,
-      # appinfo or lib files changed, and the frontend jobs only when src,
-      # package files, js/css or bundler/linter config changed. Pushes, release
-      # lines, dispatch and schedule always run both. FAIL-SAFE: only a
-      # readable diff of a pull request into main can answer `false`; every
-      # other shape, and every error, answers `true`. A change to workflows or
-      # to this repository's CI configuration runs both.
-      - name: Which stacks did this pull request change?
+      # The shared runners are the fleet's bottleneck, and nearly all of their
+      # time went to pull requests into main re-running the whole suite on
+      # every push. So a pull request into main and a push to main check only
+      # what changed (scope `diff`), and the full suite runs on releases,
+      # nightly and on a manual dispatch (scope `full`). `scope: auto` makes
+      # that choice per event; a caller can force either.
+      #
+      # In diff scope this step lists the changed PHP and frontend files and
+      # the PHPUnit tests that cover them, and every light job reads those
+      # lists. A change to CI, build or tool configuration can move a verdict
+      # anywhere in the tree, so it runs that stack's static tools on the
+      # whole tree (`*`) instead of on the changed files.
+      #
+      # FAIL-SAFE TOWARDS FULL: an unreadable diff, a missing base or an
+      # unknown scope runs the full suite. Pull requests into beta and stable*
+      # always run full under `auto`: they are the release path.
+      - name: Which scope does this run check, and what did the diff change?
         id: stacks
         env:
+          SCOPE_INPUT: ${{ inputs.scope }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE_REF: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE: ${{ github.event.before }}
+          SHARDS_INPUT: ${{ inputs.phpunit-shards }}
+          CONSOLIDATE: ${{ inputs.consolidate-tool-legs }}
+          FE_PATH: ${{ inputs.frontend-path }}
         run: |
           set -uo pipefail
-          both() {
+          MODE="${SCOPE_INPUT:-auto}"
+          out() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
+          list() {
             {
-              echo "php=true"
-              echo "frontend=true"
-              echo "reason=$1"
+              echo "$1<<__SCOPE_LIST__"
+              [ -n "$2" ] && printf '%s\n' "$2"
+              echo "__SCOPE_LIST__"
             } >> "$GITHUB_OUTPUT"
-            echo "::notice::PHP and frontend jobs run — $1"
+          }
+          both() {
+            out scope full
+            out scope_reason "$1"
+            out php true
+            out php_run true
+            out frontend true
+            out frontend_run true
+            out phpunit true
+            out composer_lock true
+            out npm_lock true
+            out appinfo true
+            out shards "${SHARDS_INPUT:-1}"
+            out reason "$1"
+            {
+              echo "### Scope: full"
+              echo ""
+              echo "- Reason: $1"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Full scope — $1"
             exit 0
           }
-          [ "$EVENT" = "pull_request" ] || both "event '${EVENT}' is not a pull request; it runs every job."
-          [ "$BASE_REF" = "main" ] || both "this pull request targets \`${BASE_REF}\`; only pull requests into main run jobs by changed paths."
-          [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] || both "the event carried no base or head SHA."
-          FILES="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null)" || both "git diff over the pull request failed."
-          [ -n "$FILES" ] || both "the diff listed no files."
-          if printf '%s\n' "$FILES" | grep -qE '^\.github/|^\.gitlab-ci|^Makefile$|^docker'; then
-            both "the diff touches CI or build configuration."
-          fi
+          case "$MODE" in
+            auto|diff|full) ;;
+            *) both "scope '${MODE}' is not auto, diff or full, so the full suite runs." ;;
+          esac
+          [ "$MODE" = "full" ] && both "the caller asked for scope full."
+
+          case "${EVENT:-}" in
+            pull_request)
+              if [ "$MODE" = "auto" ]; then
+                [ "${BASE_REF:-}" = "main" ] || both "this pull request targets \`${BASE_REF}\`; only pull requests into main check the diff alone."
+              fi
+              [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] || both "the event carried no base or head SHA."
+              RANGE="${BASE_SHA}...${HEAD_SHA}"
+              ;;
+            push)
+              if [ "$MODE" = "auto" ]; then
+                [ "${REF:-}" = "refs/heads/main" ] || both "a push to \`${REF:-an unnamed ref}\` runs in full; only pushes to main check the diff alone."
+              fi
+              case "${BEFORE:-}" in
+                ""|0000000000000000000000000000000000000000) both "this push has no previous commit to diff against." ;;
+              esac
+              git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || both "the previous commit ${BEFORE} is not in this clone (force-push or rewritten history)."
+              RANGE="${BEFORE}..${HEAD_SHA}"
+              ;;
+            *)
+              [ "$MODE" = "diff" ] || both "event '${EVENT}' runs the full suite (release, nightly or manual run)."
+              MB="$(git merge-base origin/main "${HEAD_SHA}" 2>/dev/null)" || both "scope diff was asked for, but this ref has no merge base with origin/main."
+              RANGE="${MB}..${HEAD_SHA}"
+              ;;
+          esac
+
+          FILES="$(git diff --name-only "$RANGE" 2>/dev/null)" || both "git diff over ${RANGE} failed."
+          [ -n "$FILES" ] || both "the diff over ${RANGE} listed no files."
+          # Added, copied, modified and renamed files: the ones a tool can open.
+          LIVE="$(git diff --name-only --diff-filter=ACMR "$RANGE" 2>/dev/null)" || both "git diff over ${RANGE} failed."
+
+          has() { printf '%s\n' "$FILES" | grep -qE "$1"; }
           PHP=false
           FE=false
-          printf '%s\n' "$FILES" | grep -qE '\.php$|^composer\.(json|lock)$|^appinfo/|^lib/|^templates/|^(psalm|phpcs|phpmd|phpunit[^/]*)\.xml(\.dist)?$|^phpstan[^/]*\.neon(\.dist)?$|^\.php-cs-fixer' && PHP=true
-          printf '%s\n' "$FILES" | grep -qE '\.(vue|js|mjs|cjs|ts|tsx|css|scss)$|^src/|^js/|^css/|^l10n/|^package(-lock)?\.json$|^(webpack|vite|vitest|jest|babel|tsconfig|eslint|stylelint|postcss)[^/]*|^\.(eslintrc|stylelintrc|prettierrc|browserslistrc|nvmrc)' && FE=true
+          has '\.php$|^composer\.(json|lock)$|^appinfo/|^lib/|^templates/|^(psalm|phpcs|phpmd|phpunit[^/]*)\.xml(\.dist)?$|^phpstan[^/]*\.neon(\.dist)?$|^\.php-cs-fixer' && PHP=true
+          has '\.(vue|js|mjs|cjs|ts|tsx|css|scss)$|^src/|^js/|^css/|^l10n/|^package(-lock)?\.json$|^(webpack|vite|vitest|jest|babel|tsconfig|eslint|stylelint|postcss)[^/]*|^\.(eslintrc|stylelintrc|prettierrc|browserslistrc|nvmrc)' && FE=true
+
+          CI=false
+          has '^\.github/|^\.gitlab-ci|^Makefile$|^docker' && CI=true
+          PHP_ALL=$CI
+          FE_ALL=$CI
+          PHPUNIT_ALL=false
+          has '^composer\.(json|lock)$|^(psalm|phpcs|phpmd)[^/]*\.xml(\.dist)?$|^phpstan[^/]*\.neon(\.dist)?$|^\.php-cs-fixer' && PHP_ALL=true
+          has '^composer\.(json|lock)$|^phpunit[^/]*\.xml(\.dist)?$|^tests/bootstrap' && PHPUNIT_ALL=true
+          has '(^|/)package(-lock)?\.json$|(^|/)(eslint|stylelint|vite|vitest|jest|babel|tsconfig|postcss)[^/]*$|(^|/)\.(eslintrc|stylelintrc)' && FE_ALL=true
+          [ "$CI" = true ] && PHP=true && FE=true
+          COMPOSER_LOCK=false
+          NPM_LOCK=false
+          has '^composer\.(json|lock)$' && COMPOSER_LOCK=true
+          has '(^|/)package(-lock)?\.json$' && NPM_LOCK=true
+          APPINFO=false
+          has '^appinfo/info\.xml$' && APPINFO=true
+
+          PHP_FILES="$(printf '%s\n' "$LIVE" | grep -E '\.php$' | grep -vE '^(vendor|vendor-bin|node_modules|build)/' || true)"
+          PREFIX=""
+          case "${FE_PATH:-.}" in
+            ""|"."|"./") ;;
+            *) PREFIX="${FE_PATH%/}/" ;;
+          esac
+          FE_FILES="$(printf '%s\n' "$LIVE" | grep -E '\.(vue|js|mjs|cjs|ts|tsx|css|scss)$' | grep -F -- "$PREFIX" | sed "s#^${PREFIX}##" | grep -vE '^(js|l10n|vendor|vendor-bin|node_modules|build|dist|coverage)/|\.min\.(js|css)$' || true)"
+
+          # The PHPUnit files that cover the touched classes: a changed test
+          # itself, the test named after a changed class, and every test that
+          # names the class by its fully-qualified name (a `use` or @covers).
+          TESTS=""
+          if [ -d tests ]; then
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                tests/*Test.php) TESTS="${TESTS}${f}"$'\n'; continue ;;
+                tests/*) continue ;;
+              esac
+              short="$(basename "$f" .php)"
+              ns="$(sed -n 's/^namespace[[:space:]]\{1,\}\([^;[:space:]]*\)[[:space:]]*;.*/\1/p' "$f" 2>/dev/null | head -1)"
+              named="$(find tests -name "${short}Test.php" -type f 2>/dev/null || true)"
+              [ -n "$named" ] && TESTS="${TESTS}${named}"$'\n'
+              if [ -n "$ns" ]; then
+                refs="$(grep -rlF --include='*Test.php' -- "${ns}\\${short}" tests 2>/dev/null || true)"
+                [ -n "$refs" ] && TESTS="${TESTS}${refs}"$'\n'
+              fi
+            done <<< "$PHP_FILES"
+          fi
+          TESTS="$(printf '%s' "$TESTS" | grep -v '^$' | sort -u || true)"
+
+          PHP_RUN=false
+          { [ "$PHP_ALL" = true ] || [ -n "$PHP_FILES" ]; } && PHP_RUN=true
+          FE_RUN=false
+          { [ "$FE_ALL" = true ] || [ -n "$FE_FILES" ]; } && FE_RUN=true
+          PHPUNIT=false
+          { [ "$PHPUNIT_ALL" = true ] || [ -n "$TESTS" ]; } && PHPUNIT=true
+          [ "$PHP_ALL" = true ] && PHP_FILES="*"
+          [ "$FE_ALL" = true ] && FE_FILES="*"
+          [ "$PHPUNIT_ALL" = true ] && TESTS="*"
+
+          if [ "${CONSOLIDATE:-false}" = "true" ]; then
+            PHP_TOOLS='["all"]'
+          elif [ "$PHP_RUN" = true ]; then
+            PHP_TOOLS='["lint", "phpcs", "phpmd", "psalm", "phpstan"]'
+          else
+            PHP_TOOLS='["lint", "phpcs", "phpstan"]'
+          fi
+          ECOS="[]"
+          [ "$COMPOSER_LOCK" = true ] && ECOS='["composer"]'
+          [ "$NPM_LOCK" = true ] && ECOS='["npm"]'
+          [ "$COMPOSER_LOCK" = true ] && [ "$NPM_LOCK" = true ] && ECOS='["composer", "npm"]'
+          [ "${CONSOLIDATE:-false}" = "true" ] && [ "$ECOS" != "[]" ] && ECOS='["all"]'
+
+          WHY="diff over ${RANGE}: PHP files=$(printf '%s' "$PHP_FILES" | grep -c . || true), frontend files=$(printf '%s' "$FE_FILES" | grep -c . || true), PHPUnit test files=$(printf '%s' "$TESTS" | grep -c . || true)."
+          out scope diff
+          out scope_reason "$WHY"
+          out php "$PHP"
+          out php_run "$PHP_RUN"
+          out frontend "$FE"
+          out frontend_run "$FE_RUN"
+          out phpunit "$PHPUNIT"
+          out composer_lock "$COMPOSER_LOCK"
+          out npm_lock "$NPM_LOCK"
+          out appinfo "$APPINFO"
+          out php_tools "$PHP_TOOLS"
+          out security_ecosystems "$ECOS"
+          out shards 1
+          out diff_range "$RANGE"
+          out reason "pull request or push on main, diff scope: PHP files changed=$PHP, frontend files changed=$FE."
+          list php_files "$PHP_FILES"
+          list frontend_files "$FE_FILES"
+          list phpunit_tests "$TESTS"
           {
-            echo "php=$PHP"
-            echo "frontend=$FE"
-            echo "reason=pull request into main: PHP files changed=$PHP, frontend files changed=$FE (ADR-145)."
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "### Stacks (ADR-145)"
+            echo "### Scope: diff"
             echo ""
-            echo "- PHP jobs: **$([ "$PHP" = true ] && echo RUN || echo 'SKIPPED (no PHP change)')**"
-            echo "- Frontend jobs: **$([ "$FE" = true ] && echo RUN || echo 'SKIPPED (no frontend change)')**"
+            echo "- Range: \`${RANGE}\`"
+            echo "- PHP jobs: **$([ "$PHP_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$PHP_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$PHP_FILES" | grep -c . || true) file(s)"))"
+            echo "- Frontend jobs: **$([ "$FE_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$FE_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$FE_FILES" | grep -c . || true) file(s)"))"
+            echo "- PHPUnit: **$([ "$PHPUNIT" = true ] && echo RUN || echo 'not run: no test covers the change')** ($([ "$TESTS" = '*' ] && echo 'whole suite: PHPUnit or composer configuration changed' || echo "$(printf '%s' "$TESTS" | grep -c . || true) test file(s)"), one sqlite leg)"
+            echo "- Composer audit: $COMPOSER_LOCK, npm audit: $NPM_LOCK"
+            echo "- Not run in diff scope: the PHPUnit database matrix and shards, Newman, Playwright, journeydoc capture, the coverage guard, the maintainability floor, SBOM. They run on releases, nightly and on a manual run."
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice::PHP jobs run: $PHP; frontend jobs run: $FE"
+          echo "::notice::Diff scope — $WHY"
 
       - name: Decide whether the heavy tier has anything to say about this diff
         id: decide
@@ -1143,7 +1322,7 @@ jobs:
 
           [ "$FILTER_ON" = "true" ] || run_everything "path filtering is not enabled for this repository (enable-path-filtering=false)."
 
-          case "$EVENT" in
+          case "${EVENT:-}" in
             pull_request)
               BASE="$BASE_SHA"
               [ -n "$BASE" ] || run_everything "pull_request event carried no base SHA."
@@ -1350,7 +1529,11 @@ jobs:
   # ── Group 1: PHP Quality ────────────────────────
   php-quality:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && needs.changes.outputs.php != 'false' }}
+    # NOT skipped when the diff has no PHP change: the required checks name
+    # these legs, and a skipped matrix job reports under its unexpanded name,
+    # so the required `PHP Quality (lint)` would be missing, not passing. In
+    # diff scope a leg with nothing to examine passes in seconds instead.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php }}
     runs-on: ubuntu-latest
     name: "PHP Quality (${{ matrix.tool }})"
     # Observed across 1497 executions fleet-wide: median 0.5 min, p95 1.5 min,
@@ -1362,7 +1545,11 @@ jobs:
         # ONE LEG ("all") when consolidated, six when not. `fromJSON` on both
         # arms: a matrix vector that evaluates to a bare string does not shrink
         # the matrix, it DELETES the job.
-        tool: ${{ inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["lint", "phpcs", "phpmd", "psalm", "phpstan", "phpmetrics"]') }}
+        #
+        # In diff scope the `changes` job names the legs: the five analysers
+        # when PHP changed, only the three required ones when it did not
+        # (phpmetrics measures the whole tree and runs in full scope).
+        tool: ${{ needs.changes.outputs.php_tools != '' && fromJSON(needs.changes.outputs.php_tools) || (inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["lint", "phpcs", "phpmd", "psalm", "phpstan", "phpmetrics"]')) }}
       fail-fast: false
 
     steps:
@@ -1370,6 +1557,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup PHP
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ inputs.php-version }}
@@ -1385,6 +1573,7 @@ jobs:
       # cache that cannot expire is a stale tree with a fast install. Naming
       # both files gives every repo a key that moves when its dependencies do.
       - name: Cache Composer dependencies
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         uses: actions/cache@v4
         with:
           path: vendor
@@ -1396,6 +1585,7 @@ jobs:
       # makes the install after a dependency change fast, because the archives
       # are already local. They are not redundant — they cover opposite cases.
       - name: Cache Composer downloads
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/composer
@@ -1403,10 +1593,75 @@ jobs:
           restore-keys: ${{ runner.os }}-composer-files-
 
       - name: Install dependencies
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
       - name: Run ${{ matrix.tool }}
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          PHP_RUN: ${{ needs.changes.outputs.php_run }}
+          PHP_FILES: ${{ needs.changes.outputs.php_files }}
         run: |
+          # Diff scope: each tool examines the changed files only. The static
+          # analysers read lib/, as the full run does; `*` means the whole tree
+          # because tool or CI configuration changed.
+          DIFF=false
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${PHP_FILES:-}" != "*" ]; then
+            DIFF=true
+            mapfile -t CHANGED < <(printf '%s\n' "${PHP_FILES:-}" | grep -v '^$' || true)
+            mapfile -t LIB < <(printf '%s\n' "${CHANGED[@]}" | grep '^lib/' || true)
+            echo "Diff scope: ${#CHANGED[@]} changed PHP file(s), ${#LIB[@]} under lib/."
+          fi
+          # Runs the app's own composer script on the changed lib/ files: the
+          # same ruleset, baseline and flags as the full run.
+          on_lib() {
+            if [ "${#LIB[@]}" -eq 0 ]; then
+              echo "Diff scope: no changed file under lib/, so $1 has nothing to examine."
+              return 0
+            fi
+            # Composer appends files after a script's `fi`: run the guarded command directly.
+            local sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
+            sc="$(jq -r --arg s "$1" '.scripts[$s]|strings' composer.json)"
+            if [[ "$sc" =~ $re ]]; then
+              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} \"\$@\"" _ "${@:2}" "${LIB[@]}"
+              return $?
+            fi
+            composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
+          }
+          # phpmd takes its paths in the middle of the command, so the `lib`
+          # argument of the app's script is replaced by the changed files:
+          # space-separated for phpmd 3 (`phpmd analyze`), comma-separated for 2.
+          phpmd_diff() {
+            if [ "${#LIB[@]}" -eq 0 ]; then
+              echo "Diff scope: no changed file under lib/, so phpmd has nothing to examine."
+              return 0
+            fi
+            local script
+            script="$(jq -r '.scripts.phpmd | if type == "string" then . else "" end' composer.json)"
+            case "$script" in
+              *" lib "*)
+                local paths
+                case "$script" in
+                  *"phpmd analyze"*) paths="${LIB[*]}" ;;
+                  *) paths="$(IFS=,; echo "${LIB[*]}")" ;;
+                esac
+                PATH="$PWD/vendor/bin:$PATH" bash -c "${script// lib / $paths }" || return $?
+                ;;
+              *)
+                echo "The phpmd script has no ' lib ' argument to narrow; running it on the whole tree."
+                composer phpmd || return $?
+                ;;
+            esac
+          }
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${PHP_RUN:-true}" = "false" ]; then
+            mkdir -p quality-results
+            TOOLS="${{ matrix.tool }}"
+            [ "$TOOLS" = "all" ] && TOOLS="lint phpcs phpmd psalm phpstan"
+            for T in $TOOLS; do echo skipped > "quality-results/$T.txt"; done
+            echo "Diff scope: this change touches no PHP file and no PHP tool configuration, so [$TOOLS] have nothing to examine. They run in full on releases, nightly and on a manual run."
+            exit 0
+          fi
+
           # `composer <script>` exits 1 for BOTH "the script ran and returned 1"
           # and "Command \"<script>\" is not defined." Any leg that interprets
           # exit 1 (the phpcs warnings-are-non-blocking rule below) therefore
@@ -1436,6 +1691,10 @@ jobs:
             case "$1" in
             lint)
               require_script lint "the enable-php input" || return 1
+              if [ "$DIFF" = true ]; then
+                printf '%s\0' "${CHANGED[@]}" | xargs -0 -r -n1 php -l || return $?
+                return 0
+              fi
               composer lint || return $?
               ;;
             phpcs)
@@ -1490,7 +1749,11 @@ jobs:
               # NB: capture via `|| RC=$?` — a bare `composer phpcs; RC=$?`
               # is killed by `set -e` before RC is ever assigned.
               RC=0
-              composer phpcs -- --runtime-set ignore_warnings_on_exit 1 || RC=$?
+              if [ "$DIFF" = true ]; then
+                on_lib phpcs --runtime-set ignore_warnings_on_exit 1 || RC=$?
+              else
+                composer phpcs -- --runtime-set ignore_warnings_on_exit 1 || RC=$?
+              fi
 
               # ---------------------------------------------------------------
               # The mapping above was measured against phpcs 3.13.6. THE CODES
@@ -1544,6 +1807,10 @@ jobs:
                 return 0
               fi
               require_script phpmd "the enable-phpmd input" || return 1
+              if [ "$DIFF" = true ]; then
+                phpmd_diff || return $?
+                return 0
+              fi
               composer phpmd || return $?
               ;;
             psalm)
@@ -1552,6 +1819,28 @@ jobs:
                 return 0
               fi
               require_script psalm "the enable-psalm input" || return 1
+              if [ "$DIFF" = true ]; then
+                # findUnusedBaselineEntry would call every baseline entry of an
+                # unanalysed file unused, so the subset run gets the baseline
+                # entries of its own files only.
+                local base extra=()
+                base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
+                if [ -n "$base" ] && [ -f "$base" ] && [ "${#LIB[@]}" -gt 0 ]; then
+                  python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' && extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
+          import sys
+          import xml.etree.ElementTree as ET
+          tree = ET.parse(sys.argv[1])
+          keep = set(sys.argv[3:])
+          root = tree.getroot()
+          for f in list(root.findall("file")):
+              if f.get("src") not in keep:
+                  root.remove(f)
+          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
+          PYEOF
+                fi
+                on_lib psalm "${extra[@]}" || return $?
+                return 0
+              fi
               composer psalm || return $?
               ;;
             phpstan)
@@ -1560,6 +1849,10 @@ jobs:
                 return 0
               fi
               require_script phpstan "the enable-phpstan input" || return 1
+              if [ "$DIFF" = true ]; then
+                on_lib phpstan || return $?
+                return 0
+              fi
               composer phpstan || return $?
               ;;
             phpmetrics)
@@ -1568,6 +1861,10 @@ jobs:
                 return 0
               fi
               require_script phpmetrics "the enable-phpmetrics input" || return 1
+              if [ "${SCOPE:-full}" = "diff" ]; then
+                echo "phpmetrics measures the whole tree; it runs in full scope only."
+                return 0
+              fi
               composer phpmetrics || return $?
               ;;
             *)
@@ -1586,7 +1883,10 @@ jobs:
           # end of its case arm and the function would return 0 — a red tool
           # reported as green, in the job that exists to catch red tools.
           TOOLS="${{ matrix.tool }}"
-          [ "$TOOLS" = "all" ] && TOOLS="lint phpcs phpmd psalm phpstan phpmetrics"
+          if [ "$TOOLS" = "all" ]; then
+            TOOLS="lint phpcs phpmd psalm phpstan phpmetrics"
+            [ "${SCOPE:-full}" = "diff" ] && TOOLS="lint phpcs phpmd psalm phpstan"
+          fi
 
           mkdir -p quality-results
           FAILED=""
@@ -1700,7 +2000,7 @@ jobs:
   # is ready.
   app-check-code:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-check-code && needs.changes.outputs.php != 'false' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-check-code && needs.changes.outputs.php != 'false' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Nextcloud API check (app:check-code)"
     timeout-minutes: 20
@@ -1748,6 +2048,33 @@ jobs:
           set -e
           cat check-code.log
 
+          # Findings per file, for the Quality Report. occ prints "Analysing
+          # <file>" before every file with errors, then " <n> errors". Paths
+          # are made relative to the app. `none` is a run with no recognisable
+          # verdict, the case the positive control below fails on.
+          mkdir -p quality-results
+          python3 - "${{ inputs.app-name }}" > quality-results/app-check-code.json <<'PYEOF' || rm -f quality-results/app-check-code.json
+          import json, re, sys
+          text = open("check-code.log", encoding="utf-8", errors="replace").read()
+          files, current = {}, None
+          for line in text.splitlines():
+              found = re.match(r"\s*Analysing (.+?)\s*$", line)
+              if found:
+                  current = re.sub(r".*/apps/" + re.escape(sys.argv[1]) + r"/", "", found.group(1))
+                  continue
+              found = re.match(r"\s*(\d+) errors?\s*$", line)
+              if found and current and int(found.group(1)):
+                  files[current] = files.get(current, 0) + int(found.group(1))
+          if "App is compliant" in text:
+              verdict = "compliant"
+          elif files or re.search(r"[0-9]+ error|deprecated|private", text, re.I):
+              verdict = "findings"
+          else:
+              verdict = "none"
+          json.dump({"verdict": verdict, "findings": sum(files.values()),
+                     "files": sorted(files.items(), key=lambda f: (-f[1], f[0]))}, sys.stdout)
+          PYEOF
+
           # POSITIVE CONTROL. occ exits 0 on paths that inspect nothing — an app
           # directory it cannot see, a command that bailed on the environment
           # check. A silent exit 0 must not read as "no private API usage".
@@ -1793,8 +2120,9 @@ jobs:
   # Non-blocking by default for the same reason as app:check-code — 2 of the 4
   # apps sampled ship a REUSE.toml at all.
   reuse:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-reuse }}
+    needs: [route, changes]
+    # Whole-tree licensing check: full scope only.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-reuse && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "REUSE compliance"
     timeout-minutes: 10
@@ -1811,6 +2139,35 @@ jobs:
         if: steps.lint.outcome == 'failure' && !inputs.reuse-blocking
         run: |
           echo "::warning::REUSE reported findings. Not blocking yet — set reuse-blocking: true once this app ships a REUSE.toml and a LICENSES/ directory."
+
+      # The numbers behind the Quality Report's REUSE cell: files with both
+      # copyright and licence information of all files, the licence texts
+      # LICENSES/ lacks, and how many other findings the lint has. The action
+      # prints its result only to the log, so this asks the reuse release its
+      # image is built from for JSON and keeps the totals. Pinned by digest,
+      # like the actions. A count for the report: it must never fail the job.
+      - name: Count REUSE findings
+        id: reuse-counts
+        if: ${{ always() && (steps.lint.outcome == 'success' || steps.lint.outcome == 'failure') }}
+        continue-on-error: true
+        run: |
+          mkdir -p quality-results
+          docker run --rm --volume "${GITHUB_WORKSPACE}:/data" \
+            fsfe/reuse:5.1.1@sha256:11eb8a423ea82776bc2890bb255b61736bec277ef6e2141f8c91d6d88864f9da \
+            lint --json > "${RUNNER_TEMP}/reuse-lint.json" || true
+          python3 - "${RUNNER_TEMP}/reuse-lint.json" > quality-results/reuse.json <<'PYEOF' || rm -f quality-results/reuse.json
+          import json, sys
+          lint = json.load(open(sys.argv[1], encoding="utf-8"))
+          summary, bad = lint["summary"], lint.get("non_compliant") or {}
+          counted = ("missing_licenses", "bad_licenses", "missing_copyright_info", "missing_licensing_info")
+          incomplete = set(bad.get("missing_copyright_info") or []) | set(bad.get("missing_licensing_info") or [])
+          json.dump({"files": int(summary["files_total"]), "complete": int(summary["files_total"]) - len(incomplete),
+                     "licensed": int(summary["files_with_licensing_info"]),
+                     "copyrighted": int(summary["files_with_copyright_info"]),
+                     "missing_licenses": sorted(bad.get("missing_licenses") or {}),
+                     "bad_licenses": len(bad.get("bad_licenses") or {}),
+                     "other": sum(len(v or []) for k, v in bad.items() if k not in counted)}, sys.stdout)
+          PYEOF
 
       - name: Record result
         if: always()
@@ -1844,8 +2201,9 @@ jobs:
   # silently. If the fetch fails the job FAILS — a validator that cannot get its
   # schema has validated nothing, and saying so is the whole point.
   info-xml:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php }}
+    needs: [route, changes]
+    # Diff scope: only when appinfo/info.xml changed.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.appinfo == 'true') }}
     runs-on: ubuntu-latest
     name: "info.xml lint"
     # 🔑 A JOB CAP MUST BE LARGER THAN ITS OWN STEPS' WORST CASE, OR THE
@@ -1998,7 +2356,9 @@ jobs:
   # ── Group 2: Vue Quality ────────────────────────
   vue-quality:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Present on every diff, like PHP Quality: the required checks name these
+    # legs, and in diff scope a leg with nothing to examine passes in seconds.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend }}
     runs-on: ubuntu-latest
     name: "Vue Quality (${{ matrix.tool }})"
     # Observed across 494 executions: median 0.6 min, p95 1.2 min, max 2.1 min
@@ -2017,6 +2377,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node.js
+        if: ${{ needs.changes.outputs.frontend_run != 'false' }}
         uses: actions/setup-node@v4
         with:
           node-version: "${{ inputs.node-version }}"
@@ -2024,10 +2385,34 @@ jobs:
           cache-dependency-path: "${{ inputs.frontend-path }}/package-lock.json"
 
       - name: Install dependencies
+        if: ${{ needs.changes.outputs.frontend_run != 'false' }}
         run: npm ci
 
       - name: Run ${{ matrix.tool }}
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          FE_RUN: ${{ needs.changes.outputs.frontend_run }}
+          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
         run: |
+          # Diff scope: the linters examine the changed files only (paths
+          # relative to frontend-path), inside the directories the fleet's lint
+          # scripts cover; `*` means the whole tree because tool or CI
+          # configuration changed.
+          DIFF=false
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${FE_FILES:-}" != "*" ]; then
+            DIFF=true
+            mapfile -t SCRIPTS < <(printf '%s\n' "${FE_FILES:-}" | grep -E '\.(vue|js|mjs|cjs|ts|tsx)$' | grep -E '^(src|tests|scripts)/' || true)
+            mapfile -t STYLES < <(printf '%s\n' "${FE_FILES:-}" | grep -E '\.(vue|css|scss)$' | grep -E '^(src|css)/' || true)
+            echo "Diff scope: ${#SCRIPTS[@]} changed script file(s), ${#STYLES[@]} changed style file(s)."
+          fi
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${FE_RUN:-true}" = "false" ]; then
+            mkdir -p ${{ inputs.frontend-path }}/quality-results
+            TOOLS="${{ matrix.tool }}"
+            [ "$TOOLS" = "all" ] && TOOLS="eslint stylelint"
+            for T in $TOOLS; do echo skipped > "${{ inputs.frontend-path }}/quality-results/$T.txt"; done
+            echo "Diff scope: this change touches no frontend file and no frontend tool configuration, so [$TOOLS] have nothing to examine. They run in full on releases, nightly and on a manual run."
+            exit 0
+          fi
           # `|| return $?` on every tool: `set -e` is suspended inside a function
           # called on the left of `||`, so without it a failing linter would
           # fall through its case arm and the family would report green.
@@ -2038,11 +2423,27 @@ jobs:
                 echo "ESLint is disabled — skipping."
                 return 0
               fi
+              if [ "$DIFF" = true ]; then
+                if [ "${#SCRIPTS[@]}" -eq 0 ]; then
+                  echo "Diff scope: no changed script file, so ESLint has nothing to examine."
+                  return 0
+                fi
+                npx --no-install eslint "${SCRIPTS[@]}" || return $?
+                return 0
+              fi
               npm run lint || return $?
               ;;
             stylelint)
               if [ "${{ inputs.enable-stylelint }}" != "true" ]; then
                 echo "Stylelint is disabled — skipping."
+                return 0
+              fi
+              if [ "$DIFF" = true ]; then
+                if [ "${#STYLES[@]}" -eq 0 ]; then
+                  echo "Diff scope: no changed style file under src/ or css/, so Stylelint has nothing to examine."
+                  return 0
+                fi
+                npx --no-install stylelint --allow-empty-input "${STYLES[@]}" || return $?
                 return 0
               fi
               npm run stylelint || return $?
@@ -2167,7 +2568,8 @@ jobs:
   # even when blocking is on.
   lockfile-sync:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Diff scope: only when package.json or package-lock.json changed.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.npm_lock == 'true') }}
     runs-on: ubuntu-latest
     name: "Lockfile Sync"
     # Seconds in the normal case. 10 min is a hang-breaker, not a budget.
@@ -2247,6 +2649,12 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: |
           set -uo pipefail
+          # npm's own "Missing: … from lock file" / "Invalid: …" lines in $1,
+          # as JSON for the Quality Report cell.
+          desync_lines() {
+            printf '%s\n' "$1" | grep -E '(Missing|Invalid): ' | sed -E 's/^npm (error|ERR!) //' \
+              | jq -R . | jq -s '{lines: .}'
+          }
           echo "node $(node -v), npm $(npm -v)"
           set +e
           OUT="$(npm ci --dry-run --ignore-scripts --no-audit --no-fund 2>&1)"
@@ -2267,6 +2675,8 @@ jobs:
           if printf '%s' "$OUT" | grep -q 'npm error code EUSAGE' \
             && printf '%s' "$OUT" | grep -q 'package.json and package-lock.json .* are in sync'; then
             echo "verdict=failure" >> "$GITHUB_OUTPUT"
+            mkdir -p quality-results
+            desync_lines "$OUT" > quality-results/lockfile-sync.json || rm -f quality-results/lockfile-sync.json
             {
               echo "package.json and package-lock.json DISAGREE in '${{ inputs.frontend-path }}'."
               echo
@@ -2302,9 +2712,9 @@ jobs:
           echo "::warning::package.json and package-lock.json are out of sync. Every npm job in this workflow will fail on npm ci until the lockfile is regenerated. Not blocking yet: set lockfile-sync-blocking: true once this repo is measured clean."
 
       # The RAW verdict, the way REUSE records `steps.lint.outcome` rather than
-      # the job status. So the report cell goes red on a finding even while the
-      # job concludes success, which is the shape that makes a warn-first gate
-      # visible instead of invisible.
+      # the job status. The Quality Report reads it with `lockfile-sync-blocking`:
+      # ❌ when blocking, otherwise ✅ with the desync on a ⚠️ line, so a
+      # warn-first gate is never a bare green.
       - name: Record result
         if: always()
         run: |
@@ -2315,7 +2725,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: result-lockfile-sync
-          path: ${{ inputs.frontend-path }}/quality-results/lockfile-sync.txt
+          path: |
+            ${{ inputs.frontend-path }}/quality-results/lockfile-sync.txt
+            ${{ inputs.frontend-path }}/quality-results/lockfile-sync.json
           if-no-files-found: ignore
 
   # ── Group 2b: Custom frontend checks ───────────
@@ -2344,7 +2756,8 @@ jobs:
   # run loudly in the `if:` instead of silently voiding the job.
   frontend-checks:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && join(fromJSON(inputs.frontend-checks), ',') != '' && needs.changes.outputs.frontend != 'false' }}
+    # Whole-tree checks (format, l10n, manifest): full scope only.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && join(fromJSON(inputs.frontend-checks), ',') != '' && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Frontend Check (${{ matrix.script }})"
     # Observed across 102 executions: median 0.6 min, p95 1.4 min, max 2.1 min
@@ -2441,7 +2854,9 @@ jobs:
   # verdict.
   frontend-build:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Full scope only: its consumers (Playwright, journeydoc) do not run in
+    # diff scope, and the linters and unit tests cover the changed files.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Frontend Build"
     # UNMEASURED as a standalone job — it has never existed. The best proxy is
@@ -2628,7 +3043,8 @@ jobs:
   # doriath's "passing" unit gate was running nothing at all.
   frontend-tests:
     needs: [route, changes]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' }}
+    # Diff scope: only the tests related to the changed modules.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.frontend_run != 'false' }}
     runs-on: ubuntu-latest
     name: "Frontend Tests (unit)"
     # Observed across 232 executions: median 0.6 min, p95 1.5 min, max 2.0 min
@@ -2712,11 +3128,40 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: npm ci
 
+      # Diff scope runs the tests related to the changed modules through the
+      # runner's own related-file mode (vitest `related`, jest
+      # `--findRelatedTests`); a script that uses neither runs in full.
       - name: Run unit tests
         if: steps.detect.outputs.run == 'true'
         env:
           SCRIPT: ${{ steps.detect.outputs.script }}
-        run: npm run "$SCRIPT"
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
+        run: |
+          if [ "${SCOPE:-full}" != "diff" ] || [ "${FE_FILES:-}" = "*" ]; then
+            npm run "$SCRIPT"
+            exit
+          fi
+          mapfile -t CHANGED < <(printf '%s\n' "${FE_FILES:-}" | grep -E '\.(vue|js|mjs|cjs|ts|tsx)$' || true)
+          if [ "${#CHANGED[@]}" -eq 0 ]; then
+            echo "Diff scope: no changed script module, so no unit test is related to this change."
+            exit 0
+          fi
+          BODY="$(node -e "console.log((require('./package.json').scripts || {})[process.argv[1]] || '')" "$SCRIPT")"
+          case "$BODY" in
+            *vitest*)
+              echo "Diff scope: vitest tests related to ${#CHANGED[@]} changed module(s)."
+              npx --no-install vitest related --run --passWithNoTests "${CHANGED[@]}"
+              ;;
+            *jest*)
+              echo "Diff scope: jest tests related to ${#CHANGED[@]} changed module(s)."
+              npx --no-install jest --findRelatedTests --passWithNoTests "${CHANGED[@]}"
+              ;;
+            *)
+              echo "Diff scope: '$SCRIPT' uses neither vitest nor jest, so it runs in full."
+              npm run "$SCRIPT"
+              ;;
+          esac
 
       - name: Record result
         if: always()
@@ -2788,8 +3233,10 @@ jobs:
   #
   # ══════════════════════════════════════════════════════════════════════════
   security:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' }}
+    needs: [route, changes]
+    # Diff scope: composer audit only when composer.json or composer.lock
+    # changed, npm audit only when package.json or package-lock.json did.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.security_ecosystems != '[]') }}
     runs-on: ubuntu-latest
     name: "Security (${{ matrix.ecosystem }})"
     # Observed across 505 executions: median 0.4 min, p95 1.0 min, max 5.7 min
@@ -2797,7 +3244,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        ecosystem: ${{ inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["composer", "npm"]') }}
+        ecosystem: ${{ needs.changes.outputs.scope == 'diff' && fromJSON(needs.changes.outputs.security_ecosystems) || (inputs.consolidate-tool-legs && fromJSON('["all"]') || fromJSON('["composer", "npm"]')) }}
       fail-fast: false
 
     steps:
@@ -2846,14 +3293,52 @@ jobs:
           cache-dependency-path: "${{ inputs.frontend-path }}/package-lock.json"
 
       - name: Run ${{ matrix.ecosystem }} audit
+        id: audit
         env:
           FRONTEND_PATH: ${{ inputs.frontend-path }}
         run: |
+          # What the Quality Report's Security cell says beyond the exit code:
+          # whether the audit ran at all, and how many advisories it found.
+          # Counts only, never package names: the report comment is pushed to
+          # every watcher and stays on the pull request, and a list of
+          # vulnerable packages there is broadcast before it is fixed. The
+          # names are in this log, which has to be looked up and expires with
+          # the run. Not secrecy: in a public repository the log is public too.
+          # Absolute path, because the npm leg `cd`s.
+          audit_note() {
+            mkdir -p "${GITHUB_WORKSPACE}/quality-results"
+            printf '%s\n' "$2" > "${GITHUB_WORKSPACE}/quality-results/$1-audit.json"
+          }
+          # The number in the first line of $2 that matches $1, or 0.
+          count_of() {
+            local n
+            n="$(printf '%s\n' "$2" | grep -oE "$1" | grep -oE '[0-9]+' | head -1 || true)"
+            echo "${n:-0}"
+          }
+          # The audit note for composer's plain output in $1. `--abandoned=report`
+          # prints abandoned packages and never fails on them; the report shows
+          # how many, as not blocking. An ignored advisory has its own line
+          # ("Found 1 ignored security vulnerability advisory") and is not counted.
+          composer_counts() {
+            echo "{\"audited\": true, \"advisories\": $(count_of 'Found [0-9]+ security vulnerability advisor' "$1"), \"abandoned\": $(count_of 'Found [0-9]+ abandoned package' "$1")}"
+          }
+          # The audit note for npm's output in $1. Its summary line reads
+          # "5 vulnerabilities (2 moderate, 3 high)" or "2 critical severity
+          # vulnerabilities". Only critical ones fail this audit; the rest are
+          # counted as below that bar.
+          npm_counts() {
+            local summary total critical
+            summary="$(printf '%s\n' "$1" | grep -E '^[0-9]+ .*vulnerabilit' | tail -1 || true)"
+            total="$(count_of '^[0-9]+ .*vulnerabilit' "$summary")"
+            critical="$(count_of '[0-9]+ critical' "$summary")"
+            echo "{\"audited\": true, \"advisories\": ${critical}, \"below_bar\": $((total - critical))}"
+          }
           run_tool() {
             case "$1" in
             composer)
               if [ "${{ inputs.enable-php }}" != "true" ]; then
                 echo "PHP toolchain is disabled — skipping composer audit."
+                audit_note composer '{"audited": false, "reason": "disabled"}'
                 return 0
               fi
               # RETRIED, because this step reaches the network for the advisory
@@ -2894,6 +3379,7 @@ jobs:
               shows a curl/timeout error against packagist.org, this is an advisory-feed outage \
               rather than a vulnerability in this app — but it is still reported as a failure, \
               because the audit below would otherwise pass having consulted nothing."
+                audit_note composer '{"audited": false, "reason": "composer install failed"}'
                 exit 1
               fi
 
@@ -2929,9 +3415,11 @@ jobs:
                 sleep $((attempt * 10))
               done
               echo "$out"
+              audit_note composer "$(composer_counts "$out")"
               if [ "$rc" -ne 0 ]; then
                 if printf '%s' "$out" | grep -qiE 'security-advisories.*(could not be downloaded|curl error|timed out)|(could not be downloaded|curl error [0-9]+ while downloading).*security-advisories'; then
                   echo "::warning::composer audit skipped — the Packagist advisory feed is unavailable (external outage), not a vulnerability. Dependencies were NOT audited on this run."
+                  audit_note composer '{"audited": false, "reason": "the Packagist advisory feed was unavailable"}'
                 else
                   exit "$rc"
                 fi
@@ -2940,9 +3428,14 @@ jobs:
             npm)
               if [ "${{ inputs.enable-npm }}" != "true" ]; then
                 echo "npm ecosystem is disabled — skipping npm audit."
+                audit_note npm '{"audited": false, "reason": "disabled"}'
                 return 0
               fi
               cd "$FRONTEND_PATH" || return $?
+              # Written first and replaced once the audit runs, so the guard
+              # below stays the plain `|| return $?` that
+              # scripts/test-consolidated-tool-legs.py removes in its control.
+              audit_note npm '{"audited": false, "reason": "npm ci or npm audit did not finish"}'
               npm ci || return $?
               # Tolerate an unavailable npm advisory endpoint: npm is retiring
               # the audits/quick endpoint and it intermittently 400s ("audit
@@ -2952,8 +3445,10 @@ jobs:
               # still fail the gate.
               out="$(npm audit --audit-level=critical --omit=dev 2>&1)" && rc=0 || rc=$?
               echo "$out"
+              audit_note npm "$(npm_counts "$out")"
               if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qiE "audit endpoint returned an error|Invalid package tree|ECONNRESET|ETIMEDOUT|ENOTFOUND|being retired|Service Unavailable"; then
                 echo "::warning::npm audit skipped — npm advisory endpoint unavailable (external); not a vulnerability."
+                audit_note npm '{"audited": false, "reason": "the npm advisory endpoint was unavailable"}'
               elif [ "$rc" -ne 0 ]; then
                 return "$rc"
               fi
@@ -3015,6 +3510,10 @@ jobs:
           [ "$TOOLS" = "all" ] && TOOLS="composer npm"
           for T in $TOOLS; do
             [ -s "quality-results/$T.txt" ] || echo "${{ job.status }}" > "quality-results/$T.txt"
+            # The job stopped before this tool's audit said anything.
+            if [ ! -s "quality-results/$T-audit.json" ] && [ "${{ job.status }}" != "success" ]; then
+              echo '{"audited": false, "reason": "the job stopped before the audit ran"}' > "quality-results/$T-audit.json"
+            fi
           done
       # One artifact PER TOOL even when the legs are consolidated, because the
       # Quality Report reads `results/result-security-composer/composer.txt` and its
@@ -3029,14 +3528,18 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: result-security-composer
-          path: quality-results/composer.txt
+          path: |
+            quality-results/composer.txt
+            quality-results/composer-audit.json
           if-no-files-found: ignore
       - name: "Upload result (npm)"
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: result-security-npm
-          path: quality-results/npm.txt
+          path: |
+            quality-results/npm.txt
+            quality-results/npm-audit.json
           if-no-files-found: ignore
 
   # ── Group 4: License Compliance ─────────────────
@@ -3090,8 +3593,9 @@ jobs:
   #   5. Fails the workflow if any dependency has a disallowed license
   # ────────────────────────────────────────────────
   license:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-license-check }}
+    needs: [route, changes]
+    # Diff scope: only when a dependency manifest or lockfile changed.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-license-check && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.composer_lock == 'true' || needs.changes.outputs.npm_lock == 'true') }}
     runs-on: ubuntu-latest
     name: "License (${{ matrix.ecosystem }})"
     # Observed across 497 executions: median 0.7 min, p95 1.4 min, max 1.9 min
@@ -3469,8 +3973,9 @@ jobs:
   # resolved set, computed and printed, and for the derived path it is the
   # action's own `branches-max` output rather than anything this file infers.
   nextcloud-matrix:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' }}
+    needs: [route, changes]
+    # Diff scope: only when PHPUnit has tests to run.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && (needs.changes.outputs.scope != 'diff' || needs.changes.outputs.phpunit != 'false') }}
     runs-on: ubuntu-latest
     name: "Nextcloud test matrix"
     # No `if:` and no `needs:`. Every consumer below is a different combination
@@ -3949,6 +4454,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           REF: ${{ github.ref }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
           import json
           import os
@@ -3984,6 +4490,9 @@ jobs:
           branch = ref[len("refs/heads/"):].lower() if ref.startswith("refs/heads/") else ""
           towards_mainline = (event == "pull_request" and base in bases) or (event == "push" and branch in bases)
           reduced = towards_mainline and os.environ.get("FULL_MATRIX", "false") != "true"
+          # Diff scope runs one pair, whatever the base or full-phpunit-matrix.
+          if os.environ.get("SCOPE", "") == "diff":
+              reduced = True
 
           newest = max(versions, key=version_key)
           php_versions = [newest] if reduced else versions
@@ -4059,7 +4568,7 @@ jobs:
   phpunit-plan:
     name: "PHPUnit shard plan"
     needs: [route, changes]
-    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), inputs.phpunit-shards) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -4188,7 +4697,7 @@ jobs:
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
     # CANARY: towards releases the other pairs wait for `phpunit-canary`; a
     # skipped canary (reduced run, one-pair product) is not a failure.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.changes.outputs.phpunit != 'false' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # ── INSTALL ONLY ON A database-install-matrix LEG ───────────────────────
     #
@@ -4210,7 +4719,7 @@ jobs:
     #
     # The same holds for the shard suffix: only with phpunit-shards above 1,
     # and never on an install-only leg, which has no `shard` and runs no suite.
-    name: "PHPUnit (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ matrix.extra-database && ', install only' || '' }}${{ (inputs.phpunit-shards > 1 && !matrix.extra-database) && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }})"
+    name: "PHPUnit (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ matrix.extra-database && ', install only' || '' }}${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && !matrix.extra-database) && format(', shard {0} of {1}', matrix.shard, fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) || '' }})"
     # `nextcloud-matrix` is a REAL edge, unlike `security`: this job's matrix
     # dimension and its coverage-guard steps both read that job's outputs.
     # `!cancelled()` in the `if:` above still suppresses the implicit success(),
@@ -4251,7 +4760,7 @@ jobs:
     # coverage`). The `phpunit-shards` job writes the sharded form of the same
     # key; scripts/test-phpunit-coverage-merge.py fails when the two differ.
     env: &phpunit-env
-      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ needs.nextcloud-matrix.outputs.coverage-php }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (inputs.phpunit-shards > 1 && 'shards') || matrix.database }}
+      COVERAGE_CACHE_KEY: phpunit-coverage-v1-${{ inputs.app-name }}-php${{ needs.nextcloud-matrix.outputs.coverage-php }}-${{ needs.nextcloud-matrix.outputs.single-server }}-${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && 'shards') || matrix.database }}
 
     # A service whose `image` evaluates to an empty string is not started, which
     # is how one job definition serves several backends. All three are keyed off
@@ -4355,14 +4864,15 @@ jobs:
         # and an empty vector does not skip a job — it DELETES it from the run,
         # with no row, no annotation and no trace. Measured on this repo's
         # self-test for frontend-checks: 19 jobs instead of 21.
-        database: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)) }}
+        # Diff scope: one sqlite leg, and no install-only database legs.
+        database: ${{ needs.changes.outputs.scope == 'diff' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
         # One install-only leg per database-install-matrix entry, built by the
         # nextcloud-matrix job (INSTALL ONLY, at the top of this job). Each
         # leg's php-version and nextcloud-ref are the reduced PR pair, so these
         # legs run on a reduced pull request too. "[]" for every caller
         # without database-install-matrix, which adds nothing. `|| '[]'`
         # covers an output that was never written.
-        include: ${{ fromJSON(needs.nextcloud-matrix.outputs.database-extra-legs || '[]') }}
+        include: ${{ fromJSON(needs.changes.outputs.scope != 'diff' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]') }}
         # The canary pair, run by `phpunit-canary` on a full run, so it is not
         # run twice. "[]" whenever there is no canary. `include:` is applied
         # after `exclude:`, so the install-only legs above stay.
@@ -4382,7 +4892,7 @@ jobs:
         # `failure` when any shard fails and the Quality Report waits for all of
         # them. `fail-fast: false` below keeps one red shard from cancelling the
         # others before they reach their own verdict.
-        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', inputs.phpunit-shards)] || fromJSON('[1]') }}
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)))] || fromJSON('[1]') }}
       fail-fast: false
 
     steps: &phpunit-steps
@@ -4716,21 +5226,26 @@ jobs:
       # count while the others deal by duration would put a file on no shard.
       # Nothing published deals every shard out by count.
       - name: Download the shard plan's durations
-        if: ${{ inputs.phpunit-shards != 1 && matrix.extra-database != true && needs.phpunit-plan.outputs.durations-sha256 != '' }}
+        if: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) != 1 && matrix.extra-database != true && needs.phpunit-plan.outputs.durations-sha256 != '' }}
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phpunit-shard-plan-durations
           path: ${{ runner.temp }}/phpunit-shard-plan
 
+      # In diff scope the same planner writes the configuration for the
+      # tests that cover the change (SELECT): one shard, the configured suites
+      # intersected with the selected files, so a selected file outside the
+      # suites is never run. Exit 3 is "none of them is in a suite".
       - name: Plan this shard
         id: phpunit-shard-plan
-        if: ${{ inputs.phpunit-shards != 1 && matrix.extra-database != true }}
+        if: ${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) != 1 || (needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*')) && matrix.extra-database != true }}
         env:
           SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ inputs.phpunit-shards }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
+          SELECT: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests || '' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           cat > "$RUNNER_TEMP/phpunit-shard-plan.py" <<'PYEOF'
@@ -4741,7 +5256,8 @@ jobs:
 
           raw = os.environ.get("SHARDS", "")
           shards = int(raw) if raw.isdigit() else 0
-          if not 2 <= shards <= 8:
+          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in os.environ.get("SELECT", "").splitlines() if l.strip()}
+          if not (2 <= shards <= 8 or (select and shards == 1)):
               print(f"::error::phpunit-shards is '{raw}'. It must be a whole number from 1 to 8. This leg runs no tests, so the value you set is not in effect.")
               sys.exit(1)
           shard = int(os.environ["SHARD"])
@@ -4811,6 +5327,15 @@ jobs:
           if not files:
               print(f"::error::The test suites in {config} select no test file, so there is nothing to split.")
               sys.exit(1)
+          if select:
+              outside = sorted(select - files)
+              files &= select
+              for f in outside:
+                  print(f"Diff scope: {f} covers the change but is in no configured suite, so it does not run.")
+              if not files:
+                  print(f"Diff scope: none of the {len(select)} selected test file(s) is in a suite of {config}.")
+                  sys.exit(3)
+              print(f"Diff scope: {len(files)} test file(s) cover the change.")
 
           durations_file = os.environ.get("DURATIONS_FILE") or ""
           want = os.environ.get("DURATIONS_SHA256") or ""
@@ -4858,6 +5383,15 @@ jobs:
           text = re.sub(r'(<phpunit\b[^>]*?)\s+defaultTestSuite="[^"]*"', r"\1", text, count=1, flags=re.S)
           out.write_text(text, encoding="utf-8")
           PYEOF
+          if [ -n "${SELECT:-}" ]; then
+            RC=0
+            python3 "$RUNNER_TEMP/phpunit-shard-plan.py" || RC=$?
+            if [ "$RC" -eq 3 ]; then
+              echo "none=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit "$RC"
+          fi
           python3 "$RUNNER_TEMP/phpunit-shard-plan.py"
 
       # Sharded, the coverage leg writes its part as `--coverage-php`, which the
@@ -4867,11 +5401,28 @@ jobs:
       - name: Run PHPUnit tests
         if: matrix.extra-database != true
         env:
-          SHARDED: ${{ inputs.phpunit-shards > 1 }}
+          SHARDED: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 }}
           SHARD: ${{ matrix.shard }}
           COVERAGE_LEG: ${{ matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          SELECTED: ${{ needs.changes.outputs.phpunit_tests }}
+          NO_SELECTED_IN_SUITE: ${{ steps.phpunit-shard-plan.outputs.none }}
         run: |
           cd server/apps/${{ inputs.app-name }}
+          # Diff scope: the tests that cover the change, from the configuration
+          # the planner wrote; `*` runs the whole suite on this one leg.
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED:-}" != "*" ]; then
+            if [ "${NO_SELECTED_IN_SUITE:-}" = "true" ]; then
+              echo "Diff scope: no configured suite holds a test that covers this change, so PHPUnit has nothing to run."
+              exit 0
+            fi
+            ./vendor/bin/phpunit \
+              -c phpunit-shard.xml \
+              --colors=always \
+              --coverage-clover=coverage/clover.xml \
+              --log-junit="$RUNNER_TEMP/phpunit-junit.xml"
+            exit
+          fi
           if [ "$SHARDED" = "true" ]; then
             ARGS=(-c phpunit-shard.xml --colors=always --log-junit="$RUNNER_TEMP/phpunit-junit.xml")
             if [ "$COVERAGE_LEG" = "true" ]; then
@@ -4970,7 +5521,7 @@ jobs:
       #   new logic -> 27027b32  (merge-base of a92d8707 and 986730b8)
       - name: Resolve the merge base
         id: merge-base
-        if: ${{ inputs.enable-coverage-guard && github.event_name == 'pull_request' && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && github.event_name == 'pull_request' && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -5108,9 +5659,9 @@ jobs:
         id: merge-base-coverage
         if: ${{ steps.merge-base.outputs.sha != '' }}
         env:
-          SHARDED: ${{ inputs.phpunit-shards > 1 }}
+          SHARDED: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ inputs.phpunit-shards }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DATABASE: ${{ matrix.database }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
@@ -5205,7 +5756,7 @@ jobs:
       # ONCE" above). Only a green suite's: this step is skipped after a red one.
       - name: Keep this commit's coverage
         id: head-coverage
-        if: ${{ inputs.enable-coverage-guard && github.event_name == 'push' && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && github.event_name == 'push' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           DATABASE: ${{ matrix.database }}
         run: |
@@ -5240,7 +5791,7 @@ jobs:
       # Sharded, no shard holds the whole report; the guard runs on the merged
       # report in the `phpunit-shards` job instead, with the same rules.
       - name: Guard coverage baseline
-        if: inputs.enable-coverage-guard && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         env:
           # Through `env:`, never interpolated into the script body. A branch
           # name is attacker-controlled text and git permits a double quote in
@@ -5394,7 +5945,7 @@ jobs:
           fi
 
       - name: Upload coverage artifact
-        if: always() && inputs.phpunit-shards <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: always() && needs.changes.outputs.scope != 'diff' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -5406,7 +5957,7 @@ jobs:
       # `phpunit-shards` job: this shard's coverage, and on a pull request its
       # part of the merge base and the merge base itself.
       - name: Upload shard coverage
-        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ !cancelled() && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phpunit-coverage-${{ matrix.database }}-shard-${{ matrix.shard }}
@@ -5419,7 +5970,7 @@ jobs:
       # time per test file. Only that leg: on a reduced pull request it is the
       # only leg there is, so every run measures the same configuration.
       - name: Upload shard test report
-        if: ${{ !cancelled() && inputs.phpunit-shards > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ !cancelled() && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         # Feeds the next plan; it must never fail the shard it measured.
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -5467,22 +6018,22 @@ jobs:
         # test-quality-test-counts.py case `groups-match-matrix` fails when
         # they drift apart.
         env:
-          LEG: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }}"
+          LEG: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format(', shard {0} of {1}', matrix.shard, fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) || '' }}"
           GROUP: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}"
           GROUP_PHP: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.php-versions)) }}
           GROUP_NEXTCLOUD: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.nextcloud-refs)) }}
-          GROUP_DATABASE: ${{ toJSON(join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
-          SHARD: ${{ inputs.phpunit-shards > 1 && matrix.shard || '' }}
-          SHARDS: ${{ inputs.phpunit-shards > 1 && inputs.phpunit-shards || '' }}
+          GROUP_DATABASE: ${{ toJSON(needs.changes.outputs.scope == 'diff' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)))) }}
+          SHARD: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && matrix.shard || '' }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) || '' }}
           TOTAL: ${{ strategy.job-total }}
-          EXTRA_LEGS: ${{ needs.nextcloud-matrix.outputs.database-extra-legs }}
+          EXTRA_LEGS: ${{ needs.changes.outputs.scope != 'diff' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]' }}
           # Whether a step before this one failed. A shard can fail with every
           # test passed (PHPUnit fails a run on a risky test, and the merge
           # base is measured after the suite), and the report has no other way
           # to name it: on thematiq#2368 shard 1 failed on three risky tests
           # and the cell listed only shards 4 and 6.
           JOB_STATUS: ${{ job.status }}
-          OUT: "test-counts/phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format('-shard-{0}', matrix.shard) || '' }}.json"
+          OUT: "test-counts/phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format('-shard-{0}', matrix.shard) || '' }}.json"
         run: |
           mkdir -p test-counts
           # The heredoc body sits at the run block's own indentation, so the
@@ -5543,7 +6094,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: test-counts-phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format('-shard-{0}', matrix.shard) || '' }}
+          name: test-counts-phpunit-${{ matrix.php-version }}-${{ matrix.nextcloud-ref }}-${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format('-shard-{0}', matrix.shard) || '' }}
           path: test-counts/
           retention-days: 14
           if-no-files-found: ignore
@@ -5570,7 +6121,7 @@ jobs:
   phpunit-canary:
     if: ${{ !cancelled() && needs.nextcloud-matrix.outputs.phpunit-canary == 'true' && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
-    name: "PHPUnit canary (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ inputs.phpunit-shards > 1 && format(', shard {0} of {1}', matrix.shard, inputs.phpunit-shards) || '' }})"
+    name: "PHPUnit canary (PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && format(', shard {0} of {1}', matrix.shard, fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) || '' }})"
     needs: [route, security, nextcloud-matrix, changes, phpunit-plan, php-quality, vue-quality, frontend-tests, supersede-check]
     timeout-minutes: ${{ inputs.phpunit-timeout-minutes }}
     permissions: *phpunit-permissions
@@ -5581,7 +6132,7 @@ jobs:
         php-version: ${{ fromJSON(needs.nextcloud-matrix.outputs.canary-php-versions || '[]') }}
         nextcloud-ref: ${{ fromJSON(needs.nextcloud-matrix.outputs.canary-nextcloud-refs || '[]') }}
         database: ${{ join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)) }}
-        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', inputs.phpunit-shards)] || fromJSON('[1]') }}
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)))] || fromJSON('[1]') }}
       fail-fast: false
     steps: *phpunit-steps
 
@@ -5620,7 +6171,7 @@ jobs:
     name: "PHPUnit shards"
     needs: [route, changes, nextcloud-matrix, phpunit]
     # The shard counts the matrix expands, as on `phpunit-plan`.
-    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), inputs.phpunit-shards) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8]'), fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards))) && needs.route.outputs.heavy != 'false' && inputs.enable-php && inputs.enable-phpunit && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -5750,7 +6301,7 @@ jobs:
       - name: Merge the shards' coverage
         id: merge
         env:
-          SHARDS: ${{ inputs.phpunit-shards }}
+          SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           PRIMARY_DATABASE: ${{ inputs.database }}
           EVENT_NAME: ${{ github.event_name }}
           KEEP_COVERAGE: ${{ inputs.enable-coverage-guard && (github.event_name != 'push' || needs.phpunit.result == 'success') }}
@@ -5987,7 +6538,7 @@ jobs:
     # static analysis and the frontend unit tests have not failed. A disabled
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Integration Tests (Newman)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
@@ -6796,7 +7347,7 @@ jobs:
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
     # CANARY: towards releases the full shard set waits for `phpunit-canary`.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # The name carries a matrix expression on purpose. A matrix job whose name
     # does not mention `matrix` gets its values appended by GitHub, and the
@@ -9163,7 +9714,7 @@ jobs:
     # static analysis and the frontend unit tests have not failed. A disabled
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Journeydoc Capture (screenshots)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
@@ -9762,8 +10313,9 @@ jobs:
   # ╚══════════════════════════════════════════════╝
 
   baseline-protection:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-coverage-guard && github.event_name == 'pull_request' }}
+    needs: [route, changes]
+    # The coverage guard: full scope only.
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-coverage-guard && github.event_name == 'pull_request' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Coverage Baseline Protection"
     # Observed across 8 executions: median 0.3 min, max 1.0 min (procest).
@@ -9918,7 +10470,7 @@ jobs:
     # skipped, gates RAN each time) now belongs to `hydra-gates-axe` below,
     # which is the job that still carries the Playwright edge; the note lives
     # there.
-    needs: [route, php-quality, vue-quality, frontend-tests, supersede-check]
+    needs: [route, changes, php-quality, vue-quality, frontend-tests, supersede-check]
     # STAGED (CI backlog report, Ruben 17 Dec 2026): starts only once lint,
     # static analysis and the frontend unit tests have not failed. A disabled
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
@@ -10481,8 +11033,15 @@ jobs:
           # JSON arrays). Passed even when both are `[]`, so "installs nothing"
           # and "was not told" stay different answers.
           HYDRA_GATE_ADDITIONAL_APPS: "[${{ inputs.additional-apps }},${{ inputs.e2e-additional-apps }}]"
+          # The runner's per-gate record, uploaded as a test-counts file so the
+          # Quality Report can count the gates and name the ones that failed.
+          # A pin older than gates.json writes nothing, and the row keeps its
+          # bare icon.
+          HYDRA_GATE_GATES_JSON: ${{ github.workspace }}/test-counts/hydra-gates.json
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
           set -u
+          mkdir -p "${GITHUB_WORKSPACE}/test-counts"
           ARGS="--app-dir ${GITHUB_WORKSPACE}/app"
           # Full-repo scope for a run that has no diff to take (see the scope
           # step above). Passed unconditionally at any pin: every published tag
@@ -10491,6 +11050,10 @@ jobs:
           if [ "${{ steps.base.outputs.scope }}" = "full" ]; then
             ARGS="${ARGS} --full"
             echo "SCOPE: full-repo. ${{ github.event_name }} has no diff base, so every gate is run against the entire tree rather than refused."
+          elif [ "${RUN_SCOPE:-}" = "diff" ]; then
+            # The run's diff scope: the state gates open the changed files only.
+            ARGS="${ARGS} --scope-to-diff"
+            echo "SCOPE: diff, files narrowed to the change (scope input). Untouched files are judged by the full run on releases, nightly and on a manual run."
           else
             echo "SCOPE: diff. ADR-020 diff-scoping against the base resolved above."
           fi
@@ -10595,7 +11158,7 @@ jobs:
       # across merges; a push is held to the committed floor file. Exit 4 (no floor file, no measured source) is
       # not applicable, not a failure.
       - name: Maintainability floor
-        if: ${{ !cancelled() && inputs.enable-maintainability-floor }}
+        if: ${{ !cancelled() && inputs.enable-maintainability-floor && needs.changes.outputs.scope != 'diff' }}
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ steps.base.outputs.base }}
@@ -10673,6 +11236,16 @@ jobs:
         with:
           name: result-hydra-gates
           path: quality-results/
+      - name: Upload test counts
+        if: ${{ !cancelled() }}
+        # An annotation for the report: it must never fail the job it counts.
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-counts-hydra-gates
+          path: test-counts/
+          retention-days: 14
+          if-no-files-found: ignore
 
   # ── gate-123's floor, raised after a push to development ────────────────
   #
@@ -10793,7 +11366,7 @@ jobs:
     # Do not "simplify" this to a bare `inputs.enable-axe`: that restores the
     # implicit `success()` and deletes the job with no red, no skip and no
     # trace whenever Playwright does not succeed.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && inputs.enable-axe }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && inputs.enable-axe && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Hydra Gates (axe)"
     # `changes` is here for its `e2e` output ONLY — the producer probe below
@@ -11031,9 +11604,24 @@ jobs:
             # verdict it deferred so the reason and the failure sit together.
             echo "[gate-33] axe-core: SKIPPED (structural) — enable-axe is set, so a tests/axe/report.json was EXPECTED, and none is usable here (${{ steps.axe-check.outputs.unmeasured || 'absent' }}). axe-core never ran against a rendered DOM: contrast / landmark / ARIA-validity / live-region accessibility is UNVERIFIED by this run."
             echo "::error::enable-axe is set and this run produced NO accessibility measurement (reason: ${{ steps.axe-check.outputs.unmeasured || 'absent' }}). The absence of the check is not the check passing. Failing this job so the run cannot be read as accessible."
+            mkdir -p quality-results
+            echo '{"report": false, "reason": "${{ steps.axe-check.outputs.unmeasured || 'absent' }}"}' > quality-results/hydra-gates-axe.json
             exit 1
           fi
           python3 "${GITHUB_WORKSPACE}/gates/hydra-gates/scripts/lib/check_axe_report.py" "${REPORT}" "${LOG}" && RC=0 || RC=$?
+          # The counts behind the Quality Report's axe cell: every violation,
+          # and the serious or critical ones (the ones that fail) by rule.
+          mkdir -p quality-results
+          python3 - "${REPORT}" "${RC}" > quality-results/hydra-gates-axe.json <<'PYEOF' || rm -f quality-results/hydra-gates-axe.json
+          import json, sys
+          if sys.argv[2] == "2":
+              json.dump({"report": False, "reason": "unreadable"}, sys.stdout)
+              raise SystemExit
+          found = json.load(open(sys.argv[1], encoding="utf-8")).get("violations") or []
+          serious = [[v.get("id", "?"), v.get("impact", "?"), len(v.get("nodes") or [])]
+                     for v in found if isinstance(v, dict) and v.get("impact") in ("serious", "critical")]
+          json.dump({"report": True, "violations": len(found), "serious": serious}, sys.stdout)
+          PYEOF
           case "${RC}" in
             0)
               echo "[gate-33] axe-core: PASS"
@@ -11185,8 +11773,9 @@ jobs:
         continue-on-error: true
 
       # One small JSON file per PHPUnit leg, per Playwright shard and for
-      # Newman, written by each job's "Record test counts" step. Every file
-      # name carries its leg, so merging the downloads cannot overwrite one.
+      # Newman, written by each job's "Record test counts" step, and the Hydra
+      # gates' gates.json. Every file name carries its leg, so merging the
+      # downloads cannot overwrite one.
       - name: Download test counts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -11283,13 +11872,19 @@ jobs:
           fi
 
       # Test counts behind a test row's verdict, from the files the phpunit,
-      # newman and playwright jobs write in their "Record test counts" step:
-      # `✅ 412/412`, `❌ 94/103`. Skipped tests are left out of both numbers
-      # and named after them, so a suite with skips does not read as a failure.
-      # A Playwright test that was meant to run and did not is not a skip: it
-      # is shown as `· N did not run`, and that cell never reads as complete.
+      # newman and playwright jobs write in their "Record test counts" step.
+      # Line 1 is passed of everything that was meant to run, with the counts
+      # that need no action inline: `✅ 3098/3100 · 2 skipped`. Skipped tests
+      # and tests that did not run count in the total, so a gap is visible.
+      # Below it, one line per thing that may need a look, under a header
+      # that counts it: `2 of 6 shards failed (8 tests):`, `• Shard 2: 7
+      # errors`. A line carries an icon only where it changes the meaning
+      # (⚠️ not blocking, ⏭️ did not run), never the row's own icon again.
       # Exported as PHPUNIT_COUNTS / NEWMAN_COUNTS / PLAYWRIGHT_COUNTS for
-      # "Generate report", which appends them to the row.
+      # "Generate report", which appends them to the row. HYDRA_COUNTS does
+      # the same for the Hydra gates, from the runner's gates.json: gates
+      # passed of gates that ran, then the gates that failed, did not block
+      # or did not run, each with its finding count.
       #
       # Its own step, not inline in "Generate report": that block is already
       # near the 16 KiB `run:` limit (scripts/assert-run-steps-resolvable.py).
@@ -11298,24 +11893,25 @@ jobs:
       #
       # Only a run that produced a verdict gets a count. A cancelled, skipped
       # or missing job, or one where no leg left a readable count, keeps
-      # exactly the cell it had — a count is never invented. A leg recorded
-      # with `"run": null` is named in the cell. A Newman collection with no
-      # export, or a PHPUnit leg or shard with no file (every leg's file
-      # carries the matrix size), is counted there (`counts from n of N`)
+      # exactly the cell it had — a count is never invented. A shard recorded
+      # with `"run": null` or with no file at all is named in the cell
+      # (`• Shard 4: no test report`). A Newman collection with no export, or
+      # an unsharded PHPUnit leg with no file (every leg's file carries the
+      # matrix size), is counted there (`no test report from 1 of 2 legs`)
       # instead of hidden in the tally.
       #
       # PHPUnit legs each run the whole suite, so they are not added up: one
-      # line when every leg agrees, otherwise the worst failing leg by name,
-      # or the range of tests per leg when none failed. Newman
-      # collections and Playwright shards each run a part of it, so they are
-      # summed.
+      # line when every leg agrees (`· 4 legs`), otherwise the worst failing
+      # leg's numbers with the failing legs named, or the largest leg when
+      # none failed. Newman collections and Playwright shards each run a
+      # part of it, so they are summed.
       #
       # The ❌ is the job's result and the numbers are the tests', and a job
       # can fail with every test green (the coverage ratchet, the E2E skip
       # gate in enforce mode, the shard-partition check), or in the test step
       # itself with no failed test in the counts (PHPUnit's failOnRisky,
       # Playwright's globalTimeout, Newman's collection-count check). When
-      # every leg reported and none failed, the cell says so instead of
+      # every leg reported and none failed, the cell says so under
       # `❌ 412/412`, without claiming which step failed.
       - name: Compute test counts
         id: test-counts
@@ -11326,6 +11922,7 @@ jobs:
           PHPUNIT_RESULT: ${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}
           NEWMAN_RESULT: ${{ needs.newman.result }}
           PLAYWRIGHT_RESULT: ${{ needs.playwright.result }}
+          HYDRA_RESULT: ${{ needs.hydra-gates.result }}
         run: |
           python3 - <<'PYEOF'
           import json, os, re
@@ -11380,14 +11977,8 @@ jobs:
               return legs, missing, expected, crashed, groups
 
           def fmt(leg):
-              text = f"{leg['passed']}/{leg['run']}"
-              if leg["skipped"]:
-                  text += f" · {leg['skipped']} skipped"
-              if leg["not_run"]:
-                  text += f" · {leg['not_run']} did not run"
-              if leg["errors"]:
-                  text += f" · {leg['errors']} request/script errors"
-              return text
+              """Passed of everything that was meant to run: skipped and did-not-run count in the total."""
+              return f"{leg['passed']}/{leg['run'] + leg['skipped'] + leg['not_run']}"
 
           def by_leg(rows):
               """A sharded PHPUnit leg records one row per shard; the leg is their sum."""
@@ -11402,21 +11993,19 @@ jobs:
           def plural(n, word):
               return f"{n} {word}{'' if n == 1 else 's'}"
 
-          def shard_lines(rows, crashed, legs, groups=()):
-              """One line per shard that failed or left no test report, under the counts.
+          def finish(result, head, lines):
+              """The cell after its row icon: `<br>` lines, no line repeating the row's icon.
+              Without counts for line 1, the first line moves up beside the icon."""
+              mark = "✅" if result == "success" else "❌"
+              lines = [line[len(mark) + 1:] if line.startswith(mark + " ") else line for line in lines]
+              if not head and lines:
+                  head, lines = lines[0], lines[1:]
+              return "<br>".join([head] + lines) if head else ""
 
-              A Markdown table cell holds no list, but GitHub (and pandoc, for
-              the PDF) renders `<br>` in one, so the shard count gets one line
-              and each shard a `<br>• ` line, with its failures and errors apart
-              where the tool records them apart. A shard without a report either
-              recorded none (`crashed`) or left no file at all, cancelled at
-              its time limit, which shows as a number missing from its leg. A
-              leg in `groups` with no shard here at all gets one line of its
-              own, so the leg that left nothing is named, not only counted. A
-              push runs every leg, and a test that fails everywhere would list
-              every shard of every leg, so past eight lines the rest is counted;
-              the checks list names them.
-              """
+          def shard_lines(rows, crashed, legs, groups=(), mark="❌", tail=""):
+              """`n of N shards failed (t tests):`, then a line per shard that failed or left
+              no report (crashed, or a number missing from its leg; a leg in `groups` with
+              no shard at all gets one line). Past eight lines the rest is counted."""
               failed = [r for r in rows if r.get("shard") and (r["failed"] or r.get("job_failed"))]
               seen, size = {}, {}
               for r in rows + crashed:
@@ -11428,13 +12017,15 @@ jobs:
                   for n in range(1, size[group] + 1):
                       if n not in numbers:
                           silent.append({"group": group, "shard": n, "shards": size[group]})
+              per_leg = max(size.values(), default=0)
               # Shard 0 sorts the whole-leg line before that leg's shards.
-              absent = [{"group": g, "shard": 0, "shards": max(size.values(), default=0)} for g in set(groups) - set(seen)]
+              absent = [{"group": g, "shard": 0, "shards": per_leg} for g in set(groups) - set(seen)]
               entries = sorted(failed + silent + absent, key=lambda e: (e["group"], e["shard"]))
               if not entries:
                   return []
-              # The shard count once, above the list, so each line is short.
-              lines = [f"{entries[0]['shards']} shards {'in total' if legs == 1 else 'per leg'}:"]
+              bad = sum(e["shards"] if not e["shard"] else 1 for e in entries)
+              tests = sum(e.get("failed", 0) for e in entries)
+              lines = [f"{mark} {bad} of {per_leg * legs} shards failed" + (f" ({plural(tests, 'test')})" if tests else "") + f"{tail}:"]
               for e in entries[:8]:
                   name = f"Shard {e['shard']}" if legs == 1 else f"{e['group']}, shard {e['shard']}"
                   if not e["shard"]:
@@ -11454,52 +12045,82 @@ jobs:
                   lines.append(f"• … and {len(entries) - 8} more shards")
               return lines
 
-          def cell(suite, result):
+          def cell(suite, result, nonblocking=False):
+              """Line 1: passed of all, then the counts that need no action; below it,
+              one line per thing that may need a look."""
               if result not in ("success", "failure"):
                   return ""
+              mark, tail = ("⚠️", ", not blocking") if nonblocking else ("❌", "")
               legs, missing, expected, crashed, groups = load(suite)
               if not legs:
-                  # Every shard crashed before it counted a test: no counts
-                  # line, but the shards are still named, one line each.
+                  if nonblocking:
+                      # No counts to show, so line 1 says why the row is green.
+                      return finish(result, "not blocking (`e2e-blocking: false`)", ["⚠️ suite failed — no test report"])
+                  # Every shard crashed before it counted a test: no counts line,
+                  # but the shards are still named, one line each.
                   if not crashed and not groups:
                       return ""
                   count = 1 if suite == "playwright" else len(set(groups) | {c["group"] for c in crashed})
-                  return "<br>".join(shard_lines([], crashed, count, groups))
-              notes, bullets = [], []
-              complete = not missing and len(legs) >= expected and not any(l["not_run"] for l in legs)
+                  return finish(result, "", shard_lines([], crashed, count, groups))
+              notes, lines = [], []
               rows = len(legs)
-              unit = "shards" if suite == "playwright" or any(l.get("shard") for l in legs) else "legs"
+              sharded = any(l.get("shard") for l in legs) or bool(crashed)
+              word = "failed assertion" if suite == "newman" else "failed test"
               if suite == "phpunit":
                   raw, legs = legs, by_leg(legs)
-                  bullets = shard_lines(raw, crashed, len({l["leg"] for l in legs} | groups), groups)
+                  lines = shard_lines(raw, crashed, len({l["leg"] for l in legs} | groups), groups)
                   shapes = {(l["passed"], l["run"], l["skipped"]) for l in legs}
                   worst = max(legs, key=lambda l: (l["failed"], -l["passed"]))
                   if len(shapes) == 1:
-                      text = fmt(legs[0])
-                      if len(legs) > 1 and rows >= expected and not bullets:
-                          notes.append(f"{len(legs)} legs")
+                      basis = legs[0]
                   elif worst["failed"]:
-                      text = fmt(worst)
-                      notes.append(f"worst of {len(legs)} legs: {worst['leg']}")
+                      basis = worst
+                      notes.append(f"worst of {len(legs)} legs")
                   else:
-                      runs = sorted(l["run"] for l in legs)
-                      text = fmt(max(legs, key=lambda l: l["run"]))
-                      notes.append(f"{len(legs)} legs, {runs[0]}–{runs[-1]} tests per leg")
+                      basis = max(legs, key=lambda l: l["run"])
+                  if len(legs) > 1 and not notes:
+                      notes.append(f"{len(legs)} legs")
+                  failing = [l for l in legs if l["failed"]]
+                  if not sharded and len(legs) > 1 and failing:
+                      # Every unsharded leg runs the whole suite: name the legs that failed.
+                      tests = sum(l["failed"] for l in failing)
+                      lines = [f"❌ {plural(len(failing), 'leg')} failed ({plural(tests, 'test')}):"]
+                      lines += [f"• {l['leg']}: {plural(l['failed'], 'failed test')}" for l in failing[:8]]
+                      if len(failing) > 8:
+                          lines.append(f"• … and {len(failing) - 8} more legs")
               else:
-                  text = fmt({k: sum(l[k] for l in legs) for k in ("run", "passed", "skipped", "not_run", "errors")})
+                  basis = {k: sum(l[k] for l in legs) for k in ("run", "passed", "failed", "skipped", "not_run", "errors")}
                   if suite == "playwright":
-                      bullets = shard_lines(legs, crashed, 1)
-                  if suite == "newman" and legs[0]["reported"] < legs[0]["expected"]:
-                      complete = False
-                      notes.append(f"counts from {legs[0]['reported']} of {legs[0]['expected']} collections")
-              if rows < expected:
-                  notes.append(f"counts from {rows} of {expected} {unit}")
-              if missing:
-                  notes.append("no counts from " + ", ".join(f"`{m}`" for m in missing))
-              # A shard line already names a shard that failed this way.
-              if result == "failure" and complete and not bullets and not any(l["failed"] or l["errors"] for l in legs):
-                  notes.append("no test failed, the job failed for another reason — see its log")
-              return text + (f" ({'; '.join(notes)})" if notes else "") + "".join(f"<br>{b}" for b in bullets)
+                      lines = shard_lines(legs, crashed, 1, mark=mark, tail=tail)
+              if not lines and basis["failed"]:
+                  lines.append(f"{mark} {plural(basis['failed'], word)}{tail}")
+              if nonblocking and not lines:
+                  lines.append("⚠️ suite failed, not blocking")
+              if basis["not_run"]:
+                  lines.append(f"⏭️ {basis['not_run']} did not run")
+              if basis["errors"]:
+                  lines.append(f"❌ {plural(basis['errors'], 'request/script error')}")
+              if suite == "newman" and legs[0]["reported"] < legs[0]["expected"]:
+                  lines.append(f"❌ no test report from {legs[0]['expected'] - legs[0]['reported']} of {legs[0]['expected']} collections")
+              if not sharded:
+                  # A leg that left no file, or one recorded without counts. Sharded
+                  # legs name theirs in the shard lines above.
+                  silent = 0
+                  if rows < expected:
+                      silent = expected - rows
+                  if missing:
+                      silent = max(silent, len(missing))
+                  if silent:
+                      lines.append(f"❌ no test report from {silent} of {max(expected, rows + silent)} legs")
+              # Every incomplete count (a missing leg, shard or collection, a test
+              # that did not run) has a line of its own above, so a red job with
+              # no line here had every test pass.
+              if result == "failure" and not lines:
+                  lines.append("❌ no test failed — another step failed, see the log")
+              head = fmt(basis) + "".join(f" · {n}" for n in notes)
+              if basis["skipped"]:
+                  head += f" · {basis['skipped']} skipped"
+              return finish(result, head, lines)
 
           def suite_failed():
               """A shard whose test step failed under `e2e-blocking: false`: the job is green, the suite is not."""
@@ -11511,20 +12132,244 @@ jobs:
                       continue
               return False
 
+          def gates_cell(result):
+              """From gates.json: passed of the gates that ran or should have, then a header
+              per kind (failed, ⚠️ not blocking, ⏭️ did not run) over its gates."""
+              if result not in ("success", "failure"):
+                  return ""
+              try:
+                  gates = json.loads(Path("test-counts/hydra-gates.json").read_text(encoding="utf-8"))["gates"]
+                  by = lambda *v: [g for g in gates if g["verdict"] in v]  # noqa: E731
+                  passed, failed, warned, not_run = by("pass"), by("fail"), by("warning"), by("skipped", "not-run")
+                  absent = len(by("not-applicable"))
+              except (OSError, ValueError, KeyError, TypeError):
+                  return ""
+              total = len(passed) + len(failed) + len(warned) + len(not_run)
+              if not total:
+                  return finish(result, f"no gate applied ({absent} not applicable)", [])
+              name = lambda g: f"Gate {g['gate']} ({g['name']})"  # noqa: E731
+              found = lambda g: name(g) + (f": {plural(g['findings'], 'finding')}" if isinstance(g.get("findings"), int) else ": see its log")  # noqa: E731
+              lines = []
+              for mark, what, items, text in (("❌", "failed", failed, found), ("⚠️", "not blocking", warned, found),
+                                              ("⏭️", "did not run", not_run, name)):
+                  if items:
+                      lines.append(f"{mark} {plural(len(items), 'gate')} {what}:")
+                      lines += [f"• {text(g)}" for g in items[:8]]
+                      if len(items) > 8:
+                          lines.append(f"• … and {len(items) - 8} more gates")
+              if result == "failure" and not failed and not not_run:
+                  lines.append("❌ no gate failed — another step failed, see the log")
+              return finish(result, f"{len(passed)}/{total}", lines)
+
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               for suite in ("phpunit", "newman", "playwright"):
-                  value = cell(suite, os.environ.get(f"{suite.upper()}_RESULT", ""))
+                  nonblocking = False
                   if suite == "playwright" and suite_failed():
-                      # "Not blocking" only while the job is green. A job red
-                      # for another reason (the coverage threshold, skip
-                      # discipline) does block, and keeps its ❌.
+                      # "Not blocking" only while the job is green. A job red for
+                      # another reason (the coverage threshold, skip discipline) does
+                      # block, and keeps its ❌. The census below reads the flag too.
                       if os.environ.get("PLAYWRIGHT_RESULT") == "success":
-                          value = "suite failed, not blocking (`e2e-blocking: false`)" + (f"; {value}" if value else "")
+                          nonblocking = True
                           env.write("PLAYWRIGHT_NONBLOCKING=true\n")
-                      else:
-                          value = "suite failed" + (f"; {value}" if value else "")
+                  value = cell(suite, os.environ.get(f"{suite.upper()}_RESULT", ""), nonblocking)
                   print(f"{suite}: {value or '(no counts)'}")
                   env.write(f"{suite.upper()}_COUNTS={' '.join(value.split())}\n")
+              value = gates_cell(os.environ.get("HYDRA_RESULT", ""))
+              print(f"hydra gates: {value or '(no counts)'}")
+              env.write(f"HYDRA_COUNTS={' '.join(value.split())}\n")
+          PYEOF
+
+      # The cells of the rows outside the Tests column that have more to say
+      # than their job's icon, from the small JSON file each job writes next
+      # to its result: the Security audit, the licence report, app:check-code,
+      # REUSE, lockfile sync and the axe gate. Same shape as the test cells:
+      # line 1 is the row's verdict, a line below carries an icon only where
+      # it changes the meaning.
+      #
+      # Line 1 answers "does this block the merge?". A non-blocking finding
+      # (app:check-code, REUSE or lockfile sync with their `*-blocking` input
+      # off) therefore reads ✅ with the finding on a ⚠️ line, never ❌ for a
+      # job that is green and never a bare ✅ over findings.
+      #
+      # Security and License give counts only, never package names. The report
+      # comment is pushed to every watcher and stays on the pull request, so a
+      # list of which dependency is vulnerable, or breaks which licence, is
+      # broadcast before there is time to fix it. The names are in each job's
+      # log, which has to be looked up and expires with the run. This is about
+      # prominence, not secrecy: in a public repository the log is public too.
+      #
+      # Exported as *_CELL for "Generate report"; an empty or absent one keeps
+      # the row's plain icon. A cancelled or skipped job always does, so a
+      # superseded run reads ⏹️, not a finding. A missing detail file does
+      # too, except where the icon would contradict the job: REUSE and
+      # lockfile sync with their `*-blocking` input off are ✅ with a ⚠️ line,
+      # file or no file. `continue-on-error`, as for the test counts.
+      - name: Compute row details
+        id: row-details
+        continue-on-error: true
+        env:
+          REUSE_BLOCKING: ${{ inputs.reuse-blocking }}
+          LOCKFILE_BLOCKING: ${{ inputs.lockfile-sync-blocking }}
+        run: |
+          python3 - <<'PYEOF'
+          import html, json, os, re
+          from pathlib import Path
+
+          def read(path):
+              try:
+                  return json.loads(Path(path).read_text(encoding="utf-8"))
+              except (OSError, ValueError):
+                  return None
+
+          def result(path):
+              try:
+                  return Path(path).read_text(encoding="utf-8").strip()
+              except OSError:
+                  return "skipped"
+
+          def esc(text):
+              """Text from the pull request's own files, made safe in a table cell:
+              no HTML, no emphasis, and no `|` that splits the cell."""
+              return re.sub(r"([\\`*_\[\]|])", r"\\\1", html.escape(str(text), quote=False))
+
+          def plural(n, word, many=None):
+              return f"{n} {word if n == 1 else (many or word + 's')}"
+
+          def bullets(items, unit):
+              lines = [f"• {item}" for item in items[:8]]
+              if len(items) > 8:
+                  lines.append(f"• … and {len(items) - 8} more {unit}")
+              return lines
+
+          def security(eco):
+              """Whether the audit ran, and how many advisories: never which packages."""
+              audit = read(f"results/result-security-{eco}/{eco}-audit.json")
+              outcome = result(f"results/result-security-{eco}/{eco}.txt")
+              if not isinstance(audit, dict) or outcome not in ("success", "failure"):
+                  return ""
+              ok = outcome == "success"
+              if not audit.get("audited"):
+                  if audit.get("reason") == "disabled":
+                      return "⏭️"
+                  return f"{'⏭️' if ok else '❌'} not audited — {audit.get('reason') or 'see the log'}"
+              # npm audits at --audit-level=critical, so its count names that bar;
+              # composer counts every advisory it found.
+              advisories = int(audit.get("advisories") or 0)
+              word = "critical advisory" if eco == "npm" else "advisory"
+              if advisories:
+                  head = f"❌ {plural(advisories, word, word[:-1] + 'ies')}"
+              elif ok:
+                  head = "✅"
+              else:
+                  return ""
+              lines = []
+              if audit.get("below_bar"):
+                  head += f"{' ·' if advisories else ''} {int(audit['below_bar'])} below critical"
+              if audit.get("abandoned"):
+                  head = "✅ no advisories" if head == "✅" else head
+                  lines.append(f"⚠️ {plural(int(audit['abandoned']), 'abandoned package')}, not blocking")
+              return "<br>".join([head] + lines)
+
+          def licences(eco):
+              """Allowed of all, and how many denied or let through by override: never which."""
+              rows = read(f"license-reports/{eco}-licenses.json")
+              if not isinstance(rows, list):
+                  return ""
+              total = len(rows)
+              if not total:
+                  # The license job writes [] when `composer licenses` or
+                  # license-checker fails: nothing was read, so nothing passed.
+                  return "⏭️ no dependencies read"
+              denied =sum(1 for r in rows if isinstance(r, dict) and r.get("status") == "DENIED")
+              overridden = sum(1 for r in rows if isinstance(r, dict) and r.get("override"))
+              if denied:
+                  return f"❌ {total - denied}/{total} · {denied} denied"
+              return f"✅ {total}/{total}" + (f" · {overridden} by override" if overridden else "")
+
+          def check_code():
+              found = read("results/result-app-check-code/app-check-code.json")
+              outcome = result("results/result-app-check-code/app-check-code.txt")
+              if not isinstance(found, dict) or outcome not in ("success", "failure"):
+                  return ""
+              if found.get("verdict") == "compliant":
+                  return "✅"
+              if found.get("verdict") == "none":
+                  return "❌ no verdict — check-code inspected nothing"
+              files = found.get("files") or []
+              what = f"{plural(int(found.get('findings') or 0), 'finding')} in {plural(len(files), 'file')}:" if files else "findings, see the log"
+              items = bullets([f"{esc(name)}: {n}" for name, n in files], "files")
+              if outcome == "success":
+                  return "<br>".join(["✅ not blocking (`check-code-blocking: false`)", f"⚠️ {what}"] + items)
+              return "<br>".join([f"❌ {what}"] + items)
+
+          def reuse():
+              outcome = result("results/result-reuse/reuse.txt")
+              blocking = os.environ.get("REUSE_BLOCKING") == "true"
+              counts = read("results/result-reuse/reuse.json")
+              if outcome not in ("success", "failure"):
+                  return ""
+              if not isinstance(counts, dict):
+                  if outcome == "failure" and not blocking:
+                      return "✅ not blocking (`reuse-blocking: false`)<br>⚠️ findings, see the log"
+                  return ""
+              # Files with both copyright and licence information, of all files.
+              head = f"{counts.get('complete', counts['licensed'])}/{counts['files']} files"
+              if outcome == "success":
+                  return f"✅ {head}"
+              problems = []
+              if counts["files"] > counts["licensed"]:
+                  problems.append(f"{counts['files'] - counts['licensed']} files without licence information")
+              if counts["files"] > counts.get("copyrighted", counts["files"]):
+                  problems.append(f"{counts['files'] - counts['copyrighted']} files without copyright information")
+              missing = counts.get("missing_licenses") or []
+              if missing:
+                  problems.append(f"{plural(len(missing), 'licence text')} missing: {', '.join(esc(m) for m in missing)}")
+              if counts.get("bad_licenses"):
+                  problems.append(f"{plural(counts['bad_licenses'], 'licence')} not on the SPDX list")
+              if counts.get("other"):
+                  problems.append(f"{plural(counts['other'], 'other finding')}, see the log")
+              problems = problems or ["findings, see the log"]
+              if not blocking:
+                  if len(problems) == 1:
+                      return f"✅ {head}<br>⚠️ {problems[0]}, not blocking"
+                  return "<br>".join([f"✅ {head}", "⚠️ not blocking:"] + [f"• {p}" for p in problems])
+              return "<br>".join([f"❌ {head}"] + (problems if len(problems) == 1 else [f"• {p}" for p in problems]))
+
+          def lockfile():
+              if result("results/result-lockfile-sync/lockfile-sync.txt") != "failure":
+                  return ""
+              found = read("results/result-lockfile-sync/lockfile-sync.json")
+              items = bullets([esc(l) for l in found.get("lines") or []], "lines") if isinstance(found, dict) else []
+              what = "out of sync — npm ci will fail" + (":" if items else "")
+              if os.environ.get("LOCKFILE_BLOCKING") == "true":
+                  return "<br>".join([f"❌ {what}"] + items)
+              return "<br>".join(["✅ not blocking (`lockfile-sync-blocking: false`)", f"⚠️ {what}"] + items)
+
+          def axe():
+              found = read("results/result-hydra-gates-axe/hydra-gates-axe.json")
+              outcome = result("results/result-hydra-gates-axe/hydra-gates-axe.txt")
+              if not isinstance(found, dict) or outcome not in ("success", "failure"):
+                  return ""
+              if not found.get("report"):
+                  why = {"absent": "the Playwright run did not produce one",
+                         "rejected": "the report was rejected, see the log",
+                         "unreadable": "the report is not a readable axe result"}
+                  return f"❌ no axe report — {why.get(found.get('reason'), 'see the log')}"
+              serious = found.get("serious") or []
+              minor = int(found.get("violations") or 0) - len(serious)
+              rest = f" · {minor} minor or moderate" if minor else ""
+              if not serious:
+                  return f"✅ none serious or critical{rest}" if minor else "✅"
+              items = bullets([f"{rule}: {impact}, {plural(int(n), 'element')}" for rule, impact, n in serious], "rules")
+              return "<br>".join([f"❌ {len(serious)} serious or critical{rest}:"] + items)
+
+          cells = {"SECURITY_COMPOSER": security("composer"), "SECURITY_NPM": security("npm"),
+                   "LICENSE_COMPOSER": licences("composer"), "LICENSE_NPM": licences("npm"),
+                   "CHECK_CODE": check_code(), "REUSE": reuse(), "LOCKFILE": lockfile(), "AXE": axe()}
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name, value in cells.items():
+                  print(f"{name}: {value or '(plain icon)'}")
+                  env.write(f"{name}_CELL={' '.join(value.split())}\n")
           PYEOF
 
       - name: Generate report
@@ -11539,6 +12384,7 @@ jobs:
           # deliberate cost control rendered as a missing test tier, on every
           # dev PR, forever (observed on keepiq#479). Env rather than inline
           # `${{ }}`: `reason` is free text and does not belong in the script.
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
           PATH_FILTER_CODE: ${{ needs.changes.outputs.code }}
           PATH_FILTER_REASON: ${{ needs.changes.outputs.reason }}
           # The E2E trigger filter's own verdict AND ITS REASON, both from the
@@ -11629,7 +12475,11 @@ jobs:
           # from the gate.
           PHPUNIT_SKIP_REASON=""
           PLAYWRIGHT_SKIP_REASON=""
-          if [ "$E2E_TRIGGER" = "false" ]; then
+          if [ "${RUN_SCOPE:-}" = "diff" ]; then
+            PHPUNIT_SKIP_REASON="diff scope: no test covers this change"
+            PLAYWRIGHT_SKIP_REASON="diff scope: runs on releases, nightly and on a manual run"
+          fi
+          if [ "$E2E_TRIGGER" = "false" ] && [ -z "$PLAYWRIGHT_SKIP_REASON" ]; then
             PLAYWRIGHT_SKIP_REASON="deferred: ${E2E_TRIGGER_REASON}"
           fi
           if [ "$PATH_FILTER_CODE" = "false" ]; then
@@ -11638,24 +12488,6 @@ jobs:
               PLAYWRIGHT_SKIP_REASON="not run for this diff — ${PATH_FILTER_REASON}"
             fi
           fi
-
-          # Build license info strings
-          license_info() {
-            local eco="$1"
-            local JSON_FILE="license-reports/$eco-licenses.json"
-            if [ -f "$JSON_FILE" ]; then
-              local total=$(jq 'length' "$JSON_FILE")
-              local denied=$(jq '[.[] | select(.status == "DENIED")] | length' "$JSON_FILE")
-              if [ "$denied" -gt 0 ]; then
-                echo "❌ $denied/$total denied"
-              else
-                echo "✅ $total/$total"
-              fi
-            else
-              local result=$(read_result "results/result-license-$eco/$eco.txt")
-              echo "$(icon "$result")"
-            fi
-          }
 
           # ── Compact report: categories as columns, checks as rows ──
           {
@@ -11687,43 +12519,35 @@ jobs:
               echo "| $tool | | $(icon "$(read_result "$f")") | | | |"
             done
 
-            # Composer: security + license in one row
-            sec_comp=$(read_result "results/result-security-composer/composer.txt")
-            echo "| composer | | | $(icon "$sec_comp") | $(license_info "composer") | |"
-
-            # npm: security + license in one row
-            sec_npm=$(read_result "results/result-security-npm/npm.txt")
-            echo "| npm | | | $(icon "$sec_npm") | $(license_info "npm") | |"
+            # Security + license in one row per ecosystem. The *_CELL values
+            # come from "Compute row details" (counts, never package names);
+            # without one the row keeps the job's plain icon.
+            for eco in composer npm; do
+              ECO="${eco^^}"
+              sec_cell="SECURITY_${ECO}_CELL"
+              lic_cell="LICENSE_${ECO}_CELL"
+              sec="${!sec_cell:-$(icon "$(read_result "results/result-security-$eco/$eco.txt")")}"
+              lic="${!lic_cell:-$(icon "$(read_result "results/result-license-$eco/$eco.txt")")}"
+              echo "| $eco | | | $sec | $lic | |"
+            done
 
             # The three Nextcloud legs. They are in `needs:` above, so their
             # failure reds this job — but a leg the report never mentions is the
             # exact silence the Hydra-gates row below exists to correct, and it
             # would have been reintroduced the day these three landed.
             #
-            # READ THESE THREE CELLS DIFFERENTLY, because the artefacts behind
-            # them hold different things:
-            #
-            #   REUSE           records `steps.lint.outcome` — the RAW step
-            #                   outcome, before `continue-on-error` rewrites it.
-            #                   So this cell goes ❌ on findings even while the
-            #                   job concludes success. That is the useful shape.
-            #   app:check-code  records `job.status`, and the step exits 0 on
-            #                   findings unless `check-code-blocking` is set. So
-            #                   ✅ here means "the run produced a recognisable
-            #                   verdict", NOT "no private API usage" — the
-            #                   findings are in that job's `::warning::` only.
-            #                   Worth narrowing to the step's own finding count;
-            #                   deliberately not done in this commit.
-            #   info.xml        records `job.status` and has no non-blocking
-            #                   flag, so its cell and its gate agree.
-            echo "| app:check-code | $(icon "$(read_result "results/result-app-check-code/app-check-code.txt")") | | | | |"
+            # app:check-code, REUSE and lockfile sync can be non-blocking. Their
+            # cells come from "Compute row details": ✅ while nothing blocks,
+            # with the findings on a ⚠️ line, so a warn-first check is never a
+            # bare green and never a ❌ for a job that passed. Without a cell
+            # the row keeps the plain icon of what its job recorded: the RAW
+            # outcome for REUSE and lockfile sync, `job.status` for
+            # app:check-code. info.xml has no non-blocking flag, so its cell and
+            # its gate agree.
+            echo "| app:check-code | ${CHECK_CODE_CELL:-$(icon "$(read_result "results/result-app-check-code/app-check-code.txt")")} | | | | |"
             echo "| info.xml | $(icon "$(read_result "results/result-info-xml/info-xml.txt")") | | | | |"
-            echo "| REUSE | $(icon "$(read_result "results/result-reuse/reuse.txt")") | | | | |"
-
-            # Reads the RAW verdict, like REUSE: ❌ on a desync even though the
-            # job concludes success while `lockfile-sync-blocking` is off. A
-            # warn-first gate that renders green is a gate nobody ever turns on.
-            echo "| lockfile sync | | $(icon "$(read_result "results/result-lockfile-sync/lockfile-sync.txt")") | | | |"
+            echo "| REUSE | ${REUSE_CELL:-$(icon "$(read_result "results/result-reuse/reuse.txt")")} | | | | |"
+            echo "| lockfile sync | | ${LOCKFILE_CELL:-$(icon "$(read_result "results/result-lockfile-sync/lockfile-sync.txt")")} | | | |"
 
             # Test rows. `test_icon` rather than `icon`: see its definition —
             # an enabled-but-skipped test job is the absence of a verdict and
@@ -11734,13 +12558,9 @@ jobs:
             # are empty when the job left none.
             echo "| PHPUnit | | | | | $(test_icon '${{ (needs.phpunit-shards.result == 'failure' || needs.phpunit-shards.result == 'cancelled') && needs.phpunit-shards.result || (needs.phpunit-canary.result == 'failure' || needs.phpunit-canary.result == 'cancelled') && needs.phpunit-canary.result || needs.phpunit.result }}' '${{ inputs.enable-php && inputs.enable-phpunit }}' "$PHPUNIT_SKIP_REASON")${PHPUNIT_COUNTS:+ $PHPUNIT_COUNTS} |"
             echo "| Newman | | | | | $(test_icon '${{ needs.newman.result }}' '${{ inputs.enable-newman }}' "$PLAYWRIGHT_SKIP_REASON")${NEWMAN_COUNTS:+ $NEWMAN_COUNTS} |"
-            # A green job whose suite failed under `e2e-blocking: false` is not
-            # a ✅: `Compute test counts` sets PLAYWRIGHT_NONBLOCKING for it.
-            if [ "${PLAYWRIGHT_NONBLOCKING:-}" = "true" ]; then
-              echo "| Playwright | | | | | ⚠️${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
-            else
-              echo "| Playwright | | | | | $(test_icon '${{ needs.playwright.result }}' '${{ inputs.enable-playwright }}' "$PLAYWRIGHT_SKIP_REASON")${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
-            fi
+            # A green job whose suite failed under `e2e-blocking: false` keeps
+            # its ✅: the failures are on a ⚠️ line in PLAYWRIGHT_COUNTS.
+            echo "| Playwright | | | | | $(test_icon '${{ needs.playwright.result }}' '${{ inputs.enable-playwright }}' "$PLAYWRIGHT_SKIP_REASON")${PLAYWRIGHT_COUNTS:+ $PLAYWRIGHT_COUNTS} |"
             if [ '${{ inputs.enable-journeydoc-capture }}' = 'true' ]; then
               echo "| Journeydoc capture | | | | | $(test_icon '${{ needs.journeydoc-capture.result }}' 'true') |"
             fi
@@ -11752,8 +12572,9 @@ jobs:
             # from a repo that has no gates, whether they passed, failed or
             # never ran. `needs.<job>.result` rather than the result artifact,
             # so a job that was skipped or deleted still renders as ⏭️ instead
-            # of vanishing from the table.
-            echo "| Hydra gates | | | | | $(icon '${{ needs.hydra-gates.result }}') |"
+            # of vanishing from the table. HYDRA_COUNTS comes from "Compute
+            # test counts", read from the runner's gates.json.
+            echo "| Hydra gates | | | | | $(icon '${{ needs.hydra-gates.result }}')${HYDRA_COUNTS:+ $HYDRA_COUNTS} |"
             # gate-33 lives in its own job since the gates/axe split, and only
             # when the caller opted in. Rendered under the same rule as the
             # Journeydoc row: absent when not asked for, so a repo that has
@@ -11761,32 +12582,22 @@ jobs:
             # `needs.<job>.result` when it was, so a skipped or cancelled axe
             # job renders as ⏭️ rather than vanishing.
             if [ '${{ inputs.enable-axe }}' = 'true' ]; then
-              echo "| Hydra gates (axe) | | | | | $(icon '${{ needs.hydra-gates-axe.result }}') |"
+              echo "| Hydra gates (axe) | | | | | ${AXE_CELL:-$(icon '${{ needs.hydra-gates-axe.result }}')} |"
             fi
+            echo ""
+            echo "<sub>✅ passed of all, skipped included · ❌ failed, blocks the merge · ⚠️ not blocking: a real finding this branch does not block on, check it before merging · ⏭️ skipped or did not run: not checked in this run. Details are in each job's log.</sub>"
             echo ""
           } > "$REPORT"
 
-          # ── Failures detail (only shown when something fails) ──
-          HAS_FAILURES=false
+          # An icon and what follows it stay together (`✅ 1697/4941`): a
+          # narrow column must not put the icon on a line of its own. GitHub
+          # and pandoc both render &nbsp; inside a table cell.
+          sed -i -E '/^\| /s/(✅|❌|⚠️|⏭️|⏹️|🚨) /\1\&nbsp;/g' "$REPORT"
 
-          # License denials
-          for eco in composer npm; do
-            JSON_FILE="license-reports/$eco-licenses.json"
-            if [ -f "$JSON_FILE" ]; then
-              DENIED=$(jq '[.[] | select(.status == "DENIED")] | length' "$JSON_FILE")
-              if [ "$DENIED" -gt 0 ]; then
-                HAS_FAILURES=true
-                {
-                  echo "### ❌ Denied $eco licenses"
-                  echo ""
-                  echo "| Package | Version | License |"
-                  echo "|---------|---------|---------|"
-                  jq -r '.[] | select(.status == "DENIED") | "| \(.package) | \(.version) | \(.license) |"' "$JSON_FILE"
-                  echo ""
-                } >> "$REPORT"
-              fi
-            fi
-          done
+          # Denied licences are counted in the table and named in the license
+          # job's log, not in this comment: the comment is pushed to every
+          # watcher and stays, the log has to be looked up and expires. See
+          # "Compute row details".
 
           # Coverage (if available)
           if [ -f "coverage/clover.xml" ]; then
@@ -11977,6 +12788,8 @@ jobs:
           # report, with a message that says why.
           ROUTE_HEAVY: ${{ needs.route.outputs.heavy }}
           ROUTE_REASON: ${{ needs.route.outputs.reason }}
+          RUN_SCOPE: ${{ needs.changes.outputs.scope }}
+          RUN_SCOPE_REASON: ${{ needs.changes.outputs.scope_reason }}
         run: |
           set -uo pipefail
 
@@ -11986,6 +12799,11 @@ jobs:
           QUICK_LANE_REASON=""
           if [ "${ROUTE_HEAVY:-}" = "false" ]; then
             QUICK_LANE_REASON="quick lane — ${ROUTE_REASON:-draft pull request}"
+          fi
+          # Diff scope leaves the heavy tier out by design: a declared state,
+          # not a missing verdict.
+          if [ -z "$QUICK_LANE_REASON" ] && [ "${RUN_SCOPE:-}" = "diff" ]; then
+            QUICK_LANE_REASON="diff scope — ${RUN_SCOPE_REASON:-only the change was checked} The full suite runs on releases, nightly and on a manual run."
           fi
 
           MISSING=""
@@ -12255,10 +13073,10 @@ jobs:
   # ╚══════════════════════════════════════════════╝
 
   sbom:
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && inputs.enable-sbom && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/development') }}
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && inputs.enable-sbom && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/development') && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "SBOM"
-    needs: [route, security]
+    needs: [route, security, changes]
     # Observed across 54 executions: median 1.1 min, max 1.9 min
     # (nextcloud-app-template). Does composer install + npm install + a Grype
     # download + a CVE scan, all network-bound, so 30 min rather than 10.
@@ -12512,8 +13330,8 @@ jobs:
   # keeps the PR diff clean (no bot commits on top of the human's work) and
   # forces the author to regenerate locally so they see the change.
   features-check:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name == 'pull_request' }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name == 'pull_request' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Features Check"
     # Observed across 174 executions: median 0.2 min, max 3.1 min
@@ -12553,8 +13371,8 @@ jobs:
   # (see CONVENTIONS.md § features.json is generated at commit time); CI
   # only verifies and hands back the regenerated file as an artifact.
   features-extract:
-    needs: [route]
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name != 'pull_request' }}
+    needs: [route, changes]
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-features-extract && github.event_name != 'pull_request' && needs.changes.outputs.scope != 'diff' }}
     runs-on: ubuntu-latest
     name: "Features Extract"
     # Observed across 76 executions: median 0.2 min, max 2.5 min
