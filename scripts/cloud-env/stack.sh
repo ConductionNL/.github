@@ -3,6 +3,7 @@
 # Run by setup.sh at session start, and safe to run again by hand: every step is idempotent.
 #   - installs /opt/nextcloud-35 on SQLite, admin password random and kept in /opt/stack/admin-pass (mode 600)
 #   - enables OpenRegister: the session's own checkout when it is built (vendor/ and js/), else the latest release tarball
+#   - installs and enables Talk, Tables, Calendar and Contacts from their release tarballs (STACK_CORE_APPS= skips them)
 #   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080)
 #     and /opt/stack/occ.sh (occ as the web user's owner)
 # Never stops the session: every failure is a warning on stdout.
@@ -101,6 +102,30 @@ if ! php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:'; th
 	if [ -z "$OR_SRC" ] || ! "$ST/enable-app.sh" openregister "$OR_SRC" >/dev/null 2>&1; then
 		warn "openregister not enabled"
 	fi
+fi
+
+# 3. The core apps thematiq's core-apps check renders (ConductionNL/.github#1216): Talk, Tables, Calendar and Contacts,
+#    the newest release for this Nextcloud from the app store catalogue. The tarballs come from GitHub release assets,
+#    which the sandbox network allows; occ app:install is not used because it fetches through Nextcloud's own client.
+#    Hosts it needs: apps.nextcloud.com (catalogue), github.com and release-assets.githubusercontent.com (tarballs).
+NC_VER=$(php "$NC/occ" status --output=json 2>/dev/null | jq -r '.versionstring' 2>/dev/null)
+CORE_APPS=${STACK_CORE_APPS-spreed tables calendar contacts}
+if [ -n "$CORE_APPS" ] && [ -n "$NC_VER" ] && [ "$NC_VER" != null ]; then
+	CATALOGUE=$ST/apps-$NC_VER.json
+	[ -s "$CATALOGUE" ] || curl -sf --max-time 120 "https://apps.nextcloud.com/api/v1/platform/$NC_VER/apps.json" -o "$CATALOGUE" ||
+		{ rm -f "$CATALOGUE"; warn "app store catalogue for $NC_VER not reachable, core apps skipped"; }
+	for APP in $CORE_APPS; do
+		[ -s "$CATALOGUE" ] || break
+		php "$NC/occ" app:list --enabled 2>/dev/null | grep -q " $APP:" && continue
+		if [ ! -f "$NC/custom_apps/$APP/appinfo/info.xml" ] && [ ! -f "$NC/apps/$APP/appinfo/info.xml" ]; then
+			URL=$(jq -r --arg a "$APP" '.[] | select(.id == $a) | .releases | map(select(.isNightly | not)) | .[0].download // empty' "$CATALOGUE")
+			if [ -z "$URL" ] || ! curl -sfL --max-time 300 "$URL" | tar xz -C "$NC/custom_apps"; then
+				warn "$APP: no release for $NC_VER or the download failed"
+				continue
+			fi
+		fi
+		php -d memory_limit=1G "$NC/occ" app:enable "$APP" >/dev/null 2>&1 || warn "$APP not enabled"
+	done
 fi
 
 warn "$(php "$NC/occ" status --output=json 2>/dev/null | jq -c '{installed,version:.versionstring}' 2>/dev/null), openregister $(php "$NC/occ" app:list --enabled 2>/dev/null | grep -o ' openregister: [0-9.a-z-]*' || echo 'not enabled'); admin password in $ST/admin-pass; start it with $ST/serve.sh"
