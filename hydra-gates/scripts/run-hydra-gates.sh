@@ -9396,6 +9396,7 @@ def _method_bodies(src, masked):
                         'docblock': m.group(1) or '',
                         'body': masked[start+1:p],
                         'start_line': src[:m.start()].count('\n') + 1,
+                        'visibility': m.group(2),
                     })
                     break
             p += 1
@@ -9531,6 +9532,46 @@ def _inside_catching_helper(body, pos, catching):
     return False
 
 
+def _covered_by_callers(methods, name, handles, seen=None, depth=0):
+    """True when private *name* is only ever reached from callers that translate.
+
+    A PRIVATE METHOD IS PART OF ITS CALLERS (.github#1258). `placeLegalHold()`
+    is private and runs only inside `createLegalHold()`'s
+    `try { } catch (\\Exception)`, so a `find()` throw in it is translated one
+    frame up. Measured on openregister main 56a9c823 after the closure and
+    parent-type fixes: 7 of the 12 remaining findings were this shape
+    (ArchivalController::placeLegalHold, SchemasController::outgoingSchemas
+    and indexesPerRegister, TmloController::statusSummary and exportScope),
+    and the only way to clear them was a `@throws` on a method whose caller
+    already catches.
+
+    Answers True only when *name* is private, has at least one reference
+    `$this->name` / `self::name` / `static::name` in this file, and EVERY
+    method holding such a reference either passes the method's own test
+    (*handles*: a catch of a tracked or catch-all type, or a declared
+    `@throws`) or is itself a private method covered the same way (bounded
+    at depth 4, cycles refused). A first-class callable `$this->name(...)`
+    handed to another object sits in the method that builds it, usually the
+    constructor, which catches nothing, so it keeps the finding. A protected
+    or public method can be called from outside the file: it keeps the finding.
+    """
+    seen = set() if seen is None else seen
+    if depth > 4 or name in seen:
+        return False
+    seen = seen | {name}
+    own = [m for m in methods if m['name'] == name]
+    if not own or any(m.get('visibility') != 'private' for m in own):
+        return False
+    ref = re.compile(r'(?:\$this->|\bself::|\bstatic::)' + re.escape(name) + r'\b(?!\s*=)')
+    holders = [m for m in methods if m['name'] != name and ref.search(m['body'])]
+    if not holders:
+        return False
+    return all(
+        handles(m) or _covered_by_callers(methods, m['name'], handles, seen, depth + 1)
+        for m in holders
+    )
+
+
 for fp in files:
     try:
         with open(fp, encoding='utf-8', errors='replace') as f:
@@ -9544,6 +9585,11 @@ for fp in files:
         r'catch\s*\(\s*[\\\w]*(' + '|'.join(TRACKED + ['Throwable', 'Exception']) + r')\b'
     )
     catching = {h['name'] for h in methods if _helper_catch_re.search(h['body'])}
+    def _handles(h, _re=_helper_catch_re):
+        """The method's own test: a tracked or catch-all catch, or a declared throw."""
+        return bool(_re.search(h['body'])) or any(
+            x in (h['docblock'] or '') for x in TRACKED + ['Throwable', 'Exception']
+        )
     for m in methods:
         body = m['body']
         # Find calls of shape $this->prop->method(...) which is a proxy for "calls a service"
@@ -9614,6 +9660,8 @@ for fp in files:
             if RISKY.match(rc.group(2)) and not _inside_catching_helper(body, rc.start(), catching)
         ]
         risky = any(not _declared_throws_caught(src, prop, name, body) for prop, name in risky_calls)
+        if risky and _covered_by_callers(methods, m['name'], _handles):
+            risky = False
         if risky:
             with open(log_path, 'a', encoding='utf-8') as g:
                 g.write(f"{fp}:{m['start_line']}: {m['name']}() calls a service method that may throw a tracked exception, "
