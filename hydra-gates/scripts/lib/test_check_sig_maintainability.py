@@ -497,6 +497,31 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(rc, 3, out)
 
 
+class RatchetLimitsMessage(unittest.TestCase):
+    """The failure message names the limits the checker enforces, read from its own bounds."""
+
+    def test_default_limits_are_named_and_the_old_ones_are_gone(self):
+        with mock.patch.dict(os.environ, {}):
+            for key in sig.RATCHET_ENV.values():
+                os.environ.pop(key, None)
+            rc, out = run("limits")
+        self.assertEqual(rc, 0)
+        for text in ("NLOC > 15", "McCabe > 5", "3 or more parameters"):
+            self.assertIn(text, out)
+        for text in ("NLOC > 60", "McCabe > 10", "5+"):
+            self.assertNotIn(text, out)
+
+    def test_a_changed_bound_changes_the_message(self):
+        with mock.patch.dict(os.environ, {"HYDRA_GATE_SIG_MAX_NLOC": "20"}):
+            rc, out = run("limits")
+        self.assertIn("NLOC > 20", out)
+
+    def test_the_gate_script_asks_the_checker_for_its_limits(self):
+        script = open(os.path.join(os.path.dirname(__file__), "..", "run-hydra-gates.sh")).read()
+        self.assertIn('"${_sig_helper}" limits', script)
+        self.assertNotIn("(NLOC > 60, McCabe > 10", script)
+
+
 class RatchetFiveStarBounds(unittest.TestCase):
     """The default bounds: a new unit over 15 code lines, McCabe 5 or 2 parameters is a finding."""
 
