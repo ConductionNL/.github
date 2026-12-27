@@ -28,6 +28,11 @@ against a small app tree:
                  `phpunit-plan` published: a file over the kernel's 128 KiB
                  limit for one environment string plans, a missing or other
                  file fails the leg, and no step passes them through `env:`.
+  * select file  in diff scope the tests that cover the change reach the plan
+                 as a file (SELECT_FILE): a small selection keeps exactly the
+                 selected files that are in a suite, a selection of 2,000+
+                 paths (past the 128 KiB limit) plans, through the step's own
+                 shell as well, and no step passes the list through `env:`.
 
 --positive-control drops one file from the plan and requires the lossless case
 to go red, so this suite is shown to read the program's partition.
@@ -41,6 +46,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -138,6 +144,22 @@ def plan(program: Path, app: Path, shard: int, shards, durations: dict | None = 
     return proc.returncode, files, proc.stdout + proc.stderr
 
 
+def select_file(where: Path, paths: list[str]) -> str:
+    """The selection as the step writes it: one JSON string, a path a line."""
+    path = where / "phpunit-select.json"
+    path.write_text(json.dumps("\n".join(paths)) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def generated(app: Path, count: int) -> list[str]:
+    """`count` test files with long paths, as a large app has them."""
+    paths = [f"tests/Unit/Generated/Module{i:05d}/Service/SomeRatherLongGeneratedServiceNameTest.php" for i in range(count)]
+    for rel in paths:
+        (app / rel).parent.mkdir(parents=True, exist_ok=True)
+        (app / rel).write_text("<?php\n", encoding="utf-8")
+    return paths
+
+
 def assertions(program: Path, tmp: Path) -> dict[str, str]:
     failures: dict[str, str] = {}
 
@@ -219,11 +241,74 @@ def assertions(program: Path, tmp: Path) -> dict[str, str]:
     code, files, log = plan(program, small, 2, 2, ALLOW_EMPTY="1")
     check("allows-empty-base-shard", code == 3 and not files, f"want exit 3 and no config with ALLOW_EMPTY, got {code}\n{log}")
 
+    # Diff scope: the selection arrives as a file, and one shard runs it.
+    chosen = ["tests/Unit/AlphaTest.php", "tests/Unit/Deep/GammaTest.php",
+              "tests/Unit/Skipped/IgnoredTest.php", "tests/Elsewhere/NowhereTest.php"]
+    code, files, log = plan(program, app, 1, 1, SELECT_FILE=select_file(tmp, chosen))
+    check("select-small", code == 0 and sorted(files) == chosen[:2],
+          f"want exactly the two selected files that are in a suite, got exit {code}, {sorted(files)}\n{log}")
+    code, files, log = plan(program, app, 1, 1, SELECT_FILE=select_file(tmp, ["tests/Unit/Skipped/IgnoredTest.php"]))
+    check("select-none-in-suite", code == 3 and not files, f"want exit 3 when no selected file is in a suite, got {code}\n{log}")
+    code, files, log = plan(program, app, 1, 1, SELECT_FILE=str(tmp / "absent.json"))
+    check("select-missing-file", code == 1 and "Cannot read the selected tests" in log,
+          f"want exit 1 when the selection file is absent, got {code}\n{log}")
+
+    big = make_app(tmp / "big")
+    many = generated(big, 2100) + ["tests/Unit/AlphaTest.php"]
+    listing = select_file(tmp / "big", many)
+    code, files, log = plan(program, big, 1, 1, SELECT_FILE=listing)
+    check("select-large", Path(listing).stat().st_size > 128 * 1024 and code == 0 and sorted(files) == sorted(many),
+          f"want all {len(many)} selected files from a {Path(listing).stat().st_size}-byte selection, got exit {code}, {len(files)} files\n{log[-2000:]}")
+
     code, files, log = plan(program, default_app, 1, 2)
     written = (default_app / "phpunit-shard.xml").read_text(encoding="utf-8")
     check("config-keeps-settings", 'bootstrap="tests/bootstrap.php"' in written and "<source>" in written
           and "defaultTestSuite" not in written and written.count("<testsuite ") == 1,
           f"the written configuration lost a setting or kept defaultTestSuite:\n{written}")
+    return failures
+
+
+def step_run(workflow: Path) -> str:
+    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    jobs = {id(job.get("steps")): job for job in doc["jobs"].values()}.values()
+    return [s for job in jobs for s in (job.get("steps") or []) if s.get("id") == STEP_ID][0]["run"]
+
+
+def through_the_step(workflow: Path, tmp: Path) -> dict[str, str]:
+    """Run the step's own shell, as the runner does, with 2,000+ selected paths.
+
+    The runner puts the expressions' values into the script before bash reads
+    it; this does the same for the selection and the app name, so the
+    here-document that writes the file is the one that ships.
+    """
+    failures = {}
+    run = step_run(workflow)
+    root = tmp / "step"
+    app = make_app(root / "server" / "apps")
+    many = generated(app, 2100) + ["tests/Unit/AlphaTest.php"]
+    for paths, case in ((many, "select-large-step"), (["tests/Unit/Skipped/IgnoredTest.php"], "select-none-step")):
+        script, found = re.subn(r"\$\{\{\s*toJSON\(.*?\)\s*\}\}", lambda _: json.dumps("\n".join(paths)), run)
+        script = script.replace("${{ inputs.app-name }}", "app")
+        if found != 1 or "${{" in script:
+            failures[case] = f"the step's script no longer writes the selection with one toJSON expression ({found} found) or holds another expression"
+            continue
+        temp = root / "runner-temp"
+        temp.mkdir(exist_ok=True)
+        output = root / "github-output"
+        output.write_text("", encoding="utf-8")
+        (root / "step.sh").write_text(script, encoding="utf-8")
+        env = {"PATH": f"{app.parent / 'bin'}:/usr/bin:/bin", "SHARD": "1", "SHARDS": "1", "SELECTING": "true",
+               "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output)}
+        (app / "phpunit-shard.xml").unlink(missing_ok=True)
+        proc = subprocess.run(["bash", "-e", str(root / "step.sh")], cwd=root, env=env, capture_output=True, text=True)
+        log = (proc.stdout + proc.stderr)[-2000:]
+        if case == "select-large-step":
+            written = app / "phpunit-shard.xml"
+            files = [f.text for f in ET.parse(written).getroot().find("testsuites").iter("file")] if written.is_file() else []
+            if proc.returncode != 0 or sorted(files) != sorted(many):
+                failures[case] = f"want the step to plan all {len(many)} selected files, got exit {proc.returncode}, {len(files)} files\n{log}"
+        elif proc.returncode != 0 or "none=true" not in output.read_text(encoding="utf-8"):
+            failures[case] = f"want exit 0 and none=true when no selected file is in a suite, got exit {proc.returncode}\n{log}"
     return failures
 
 
@@ -236,6 +321,10 @@ def wiring(workflow: Path) -> dict[str, str]:
         for step in job.get("steps") or []:
             env = step.get("env") or {}
             for key, value in env.items():
+                # The selection's size has no bound: a step may compare it,
+                # never carry it (`== '*'`, `!= ''`).
+                for use in re.finditer(r"outputs\.phpunit_tests(?!\s*(==|!=))", str(value)):
+                    failures["selection-through-env"] = f"{name} / {step.get('name')}: {key} = {value!r} passes the selected tests through the environment"
                 if "durations" in str(value) and "durations-sha256" not in str(value) and "phpunit-shard-plan/durations.json" not in str(value):
                     failures["durations-through-env"] = f"{name} / {step.get('name')}: {key} = {value!r} passes the durations through the environment"
             if "phpunit-shard-plan.py" in str(step.get("run") or ""):
@@ -270,6 +359,8 @@ def main() -> int:
             return 0
         program.write_text(source, encoding="utf-8")
         failures = assertions(program, tmp / "run")
+    with tempfile.TemporaryDirectory() as raw:
+        failures.update(through_the_step(Path(args.workflow), Path(raw)))
     failures.update(wiring(Path(args.workflow)))
     for case, detail in failures.items():
         print(f"::error::{case}: {detail}")
