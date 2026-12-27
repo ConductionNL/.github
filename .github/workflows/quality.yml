@@ -1612,21 +1612,58 @@ jobs:
             mapfile -t LIB < <(printf '%s\n' "${CHANGED[@]}" | grep '^lib/' || true)
             echo "Diff scope: ${#CHANGED[@]} changed PHP file(s), ${#LIB[@]} under lib/."
           fi
-          # Runs the app's own composer script on the changed lib/ files: the
+          # Runs the app's own composer script with the given arguments: the
           # same ruleset, baseline and flags as the full run.
+          run_script() {
+            # Composer appends files after a script's `fi`: run the guarded command directly.
+            local sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
+            sc="$(jq -r --arg s "$1" '.scripts[$s]|strings' composer.json)"
+            if [[ "$sc" =~ $re ]]; then
+              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} \"\$@\"" _ "${@:2}"
+              return $?
+            fi
+            composer "$1" -- "${@:2}"
+          }
+          # The app's own script on the changed lib/ files only.
           on_lib() {
             if [ "${#LIB[@]}" -eq 0 ]; then
               echo "Diff scope: no changed file under lib/, so $1 has nothing to examine."
               return 0
             fi
-            # Composer appends files after a script's `fi`: run the guarded command directly.
-            local sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
-            sc="$(jq -r --arg s "$1" '.scripts[$s]|strings' composer.json)"
-            if [[ "$sc" =~ $re ]]; then
-              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} \"\$@\"" _ "${@:2}" "${LIB[@]}"
-              return $?
+            run_script "$1" "${@:2}" "${LIB[@]}"
+          }
+          # phpstan reads the whole of lib/ (a trait or parent class in an
+          # unchanged file is part of what it must see, or it reports false
+          # findings such as property.onlyWritten) and only the findings in the
+          # changed files decide the job. A changed set that phpstan has nothing
+          # to analyse, such as files in its excludePaths, is a pass.
+          phpstan_diff() {
+            if [ "${#LIB[@]}" -eq 0 ]; then
+              echo "Diff scope: no changed file under lib/, so phpstan has nothing to examine."
+              return 0
             fi
-            composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
+            local out="$RUNNER_TEMP/phpstan-diff.json" rc=0 changed count
+            run_script phpstan --error-format=json --no-progress > "$out" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              return 0
+            fi
+            if grep -q 'No files found to analyse' "$out"; then
+              echo "Diff scope: phpstan found no file to analyse, so there is nothing to examine."
+              return 0
+            fi
+            if ! jq -e '.files' "$out" > /dev/null 2>&1; then
+              echo "::error::phpstan did not produce a report (exit $rc); its output follows."
+              cat "$out"
+              return "$rc"
+            fi
+            changed="$(printf '%s\n' "${LIB[@]}" | jq -R . | jq -s -c .)"
+            count="$(jq --argjson c "$changed" '[.files | to_entries[] | select(.key as $k | any($c[]; . as $f | $k == $f or ($k | endswith("/" + $f)))) | .value.messages[]] | length' "$out")"
+            if [ "$count" -eq 0 ]; then
+              echo "Diff scope: phpstan reported nothing in the ${#LIB[@]} changed file(s); findings in unchanged files do not count here."
+              return 0
+            fi
+            jq -r --argjson c "$changed" '.files | to_entries[] | select(.key as $k | any($c[]; . as $f | $k == $f or ($k | endswith("/" + $f)))) | .key as $k | .value.messages[] | "::error file=\($k),line=\(.line // 1)::\(.message)"' "$out"
+            return 1
           }
           # phpmd takes its paths in the middle of the command, so the `lib`
           # argument of the app's script is replaced by the changed files:
@@ -1850,7 +1887,7 @@ jobs:
               fi
               require_script phpstan "the enable-phpstan input" || return 1
               if [ "$DIFF" = true ]; then
-                on_lib phpstan || return $?
+                phpstan_diff || return $?
                 return 0
               fi
               composer phpstan || return $?
