@@ -279,6 +279,11 @@ jobs:
       - name: "Assert every test file lands on exactly one shard"
         run: python3 scripts/test-phpunit-shard-plan.py .github/workflows/quality.yml
 
+      # The diff-scoped linters get the changed files through a file: a list
+      # over 128 KiB in `env:` stops the step before it starts.
+      - name: "Assert the linters get their changed files however many there are"
+        run: python3 scripts/test-diff-files-from-file.py .github/workflows/quality.yml
+
   phpunit-coverage-merge:
     name: "Merged shard coverage equals an unsharded run"
     runs-on: ubuntu-latest
