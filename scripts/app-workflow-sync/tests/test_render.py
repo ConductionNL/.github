@@ -99,6 +99,36 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(nightly[2:], ['*', '*', '*'])
         self.assertNotEqual(nightly[1], render.weekly_cron('dossiq').split()[1])
 
+    def test_nightly_slots_are_spaced_evenly_over_the_fleet(self):
+        fleet = render.fleet_apps()
+        self.assertGreaterEqual(len(fleet), 2)
+        minutes = []
+        for app in fleet:
+            minute, hour = (int(x) for x in render.nightly_cron(app).split()[:2])
+            self.assertGreaterEqual(hour, render.NIGHTLY_START_HOUR)
+            self.assertLessEqual(hour, 23)
+            minutes.append(hour * 60 + minute)
+        minutes.sort()
+        gaps = [b - a for a, b in zip(minutes, minutes[1:])]
+        # Every app has its own slot, and no two start closer than the window allows.
+        self.assertEqual(len(set(minutes)), len(fleet))
+        self.assertGreaterEqual(min(gaps), render.NIGHTLY_WINDOW_MINUTES // len(fleet))
+
+    def test_nightly_slot_spreads_apps_the_hash_put_together(self):
+        # The hash gave these four a start between 21:16 and 21:22 (.github#1197).
+        fleet = ['filinq', 'planninq', 'thematiq', 'versioniq']
+        starts = sorted(
+            int(c.split()[1]) * 60 + int(c.split()[0])
+            for c in (render.nightly_cron(a, fleet) for a in fleet)
+        )
+        self.assertEqual([b - a for a, b in zip(starts, starts[1:])], [105, 105, 105])
+
+    def test_nightly_slot_of_an_unlisted_app_stays_in_the_window(self):
+        minute, hour = (int(x) for x in render.nightly_cron('not-a-fleet-app', ['dossiq']).split()[:2])
+        self.assertTrue(render.NIGHTLY_START_HOUR <= hour <= 23 and 0 <= minute < 60)
+        self.assertEqual(render.nightly_cron('not-a-fleet-app', ['dossiq']),
+                         render.nightly_cron('not-a-fleet-app', ['dossiq']))
+
     def test_cron_is_stable_and_weekly(self):
         self.assertEqual(render.weekly_cron('dossiq'), render.weekly_cron('dossiq'))
         self.assertEqual(len(render.weekly_cron('dossiq').split()), 5)
