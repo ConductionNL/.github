@@ -1628,41 +1628,22 @@ jobs:
             fi
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
           }
-          # psalm runs on the whole tree, so it knows every class of the app,
-          # also one named only by string (a listener or notifier handed to the
-          # registration context), and its baseline is the app's own, whole.
-          # Only the issues in the changed lib/ files decide the result: the
-          # rest is the full run's business.
+          # Whole-tree psalm (knows string-named classes); changed lib/ files decide.
           psalm_diff() {
-            if [ "${#LIB[@]}" -eq 0 ]; then
-              echo "Diff scope: no changed file under lib/, so psalm has nothing to examine."
-              return 0
-            fi
-            local report="$RUNNER_TEMP/psalm-diff-report.json" rc=0 sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
-            rm -f "$report"
+            [ "${#LIB[@]}" -eq 0 ] && { return 0; }
+            local r="$RUNNER_TEMP/psalm.json" o="$RUNNER_TEMP/psalm.txt" rc=0 sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
             sc="$(jq -r '.scripts.psalm|strings' composer.json)"
             if [[ "$sc" =~ $re ]]; then
-              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} \"\$@\"" _ --report="$report" > "$RUNNER_TEMP/psalm-diff-full.txt" 2>&1 || rc=$?
+              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} --report=$r" > "$o" 2>&1 || rc=$?
             else
-              composer psalm -- --report="$report" > "$RUNNER_TEMP/psalm-diff-full.txt" 2>&1 || rc=$?
+              composer psalm -- --report="$r" > "$o" 2>&1 || rc=$?
             fi
-            # 0 = clean, 2 = issues found; anything else means psalm did not run.
-            if { [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; } || [ ! -s "$report" ]; then
-              tail -40 "$RUNNER_TEMP/psalm-diff-full.txt"
-              echo "::error::psalm did not finish its whole-tree run (exit $rc)."
-              return 1
+            if { [ $rc -ne 0 ] && [ $rc -ne 2 ]; } || [ ! -s "$r" ]; then
+              tail -40 "$o"; echo "::error::psalm exit $rc"; return 1
             fi
-            python3 - "$report" "${LIB[@]}" <<'PYEOF'
-          import json
-          import sys
-          issues = json.load(open(sys.argv[1]))
-          keep = set(sys.argv[2:])
-          own = [i for i in issues if i.get("severity") == "error" and i.get("file_name") in keep]
-          for i in own:
-              print(f"::error file={i['file_name']},line={i.get('line_from', 0)},col={i.get('column_from', 0)}::{i.get('type')}: {i.get('message')}")
-          print(f"Diff scope: psalm on the whole tree, {len(own)} error(s) in the {len(keep)} changed lib/ file(s).")
-          sys.exit(1 if own else 0)
-          PYEOF
+            jq -r '[.[]|select(.severity=="error" and (.file_name|IN($ARGS.positional[])))]
+              |(.[]|"::error file=\(.file_name),line=\(.line_from)::\(.type): \(.message)"),"errors: \(length)"' "$r" --args "${LIB[@]}" \
+              | tee /dev/stderr | tail -1 | grep -qx 'errors: 0'
           }
           # phpmd takes its paths in the middle of the command, so the `lib`
           # argument of the app's script is replaced by the changed files:
