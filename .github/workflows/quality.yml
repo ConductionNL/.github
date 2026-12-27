@@ -10534,10 +10534,96 @@ jobs:
         with:
           path: app
           persist-credentials: false
-          # fetch-depth: 0 is REQUIRED, not an optimisation. The gates are
-          # diff-scoped; a shallow clone has no base branch to diff against, so
-          # the base would not resolve and the run would (correctly) exit 99.
-          fetch-depth: 0
+          # The gates are diff-scoped, so they need the base branch and the
+          # merge base with it; a clone without them cannot resolve the base and
+          # the run (correctly) exits 99. A push or a manual run keeps the full
+          # history of every branch (depth 0), because the package resolves its
+          # base there from origin/HEAD, development, main or the pushed `before`.
+          #
+          # A pull request takes depth 2 here: the checked-out merge commit and
+          # both its parents (the base tip and the PR head). The next step
+          # fetches the base branches only, as deep as the merge base needs.
+          # Depth 0 fetched every branch's full history: on openregister#17380
+          # (run 51933956473) that checkout ran from 16:55:37 to 17:12:43 and
+          # the 20-minute cap cancelled the gates without a verdict
+          # (ConductionNL/.github#1264).
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && 2 || 0 }}
+
+      # ── The diff base of a pull request, and nothing else ────────────────
+      #
+      # Fetches the target branch, plus the promotion source (`beta` or
+      # `development`) when the pull request is a release promotion, which the
+      # "Resolve the diff base" step below re-points at it. Each is deepened
+      # until `git merge-base` with HEAD answers. When no depth finds it, the full history of just those
+      # branches is fetched, so a base that resolved before still resolves.
+      #
+      # The checkout above leaves no token on disk (persist-credentials:
+      # false), so the read-only job token reaches git through GIT_CONFIG_*
+      # environment variables: in this step's process environment only, never
+      # in .git/config or on a command line.
+      - name: Fetch the diff base of the pull request
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        working-directory: app
+        env:
+          # Branch names through `env:`, never interpolated into the script.
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          GH_READ_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -u
+          GIT_CONFIG_COUNT=1
+          GIT_CONFIG_KEY_0="http.${SERVER_URL}/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_READ_TOKEN}" | base64 -w0)"
+          export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          unset GH_READ_TOKEN
+
+          # The promotion source, by the same rules as the "Resolve the diff
+          # base" step: a head of development, beta, release/beta-to-main-* or
+          # (into main) hotfix/* is judged against beta (into main) or
+          # development (into beta). Any other pull request needs its target only.
+          names=("${BASE_REF}")
+          SRC=""
+          case "${PR_HEAD_REF:-}" in
+            development|beta|release/beta-to-main-*|hotfix/*)
+              case "${BASE_REF}" in
+                main) SRC=beta ;;
+                beta) case "${PR_HEAD_REF}" in hotfix/*) ;; *) SRC=development ;; esac ;;
+              esac
+              ;;
+          esac
+          if [ -n "${SRC}" ] && git ls-remote --exit-code --heads origin "${SRC}" >/dev/null 2>&1; then
+            names+=("${SRC}")
+          fi
+          refs=()
+          for n in "${names[@]}"; do
+            refs+=("+refs/heads/${n}:refs/remotes/origin/${n}")
+          done
+          HEAD_SHA=$(git rev-parse HEAD)
+
+          bases_found() {
+            for n in "${names[@]}"; do
+              git merge-base "origin/${n}" HEAD >/dev/null 2>&1 || return 1
+            done
+          }
+
+          started=$(date +%s)
+          found=no
+          for depth in 50 500 5000; do
+            git fetch -q --no-tags --depth="${depth}" origin "${refs[@]}" "${HEAD_SHA}" || true
+            if bases_found; then
+              found="depth ${depth}"
+              break
+            fi
+          done
+          if [ "${found}" = no ]; then
+            echo "::notice::no merge base within 5000 commits; fetching the full history of ${names[*]}"
+            git fetch -q --no-tags --unshallow origin "${refs[@]}" || git fetch -q --no-tags origin "${refs[@]}" || true
+            bases_found && found="full history of ${names[*]}"
+          fi
+          echo "Diff base fetch: ${names[*]} at ${found}, in $(( $(date +%s) - started ))s."
+          # A base that cannot be resolved is left to the runner, which exits 99
+          # and names it, exactly as before this step existed.
 
       - name: Checkout conduction/hydra-gates
         uses: actions/checkout@v4
