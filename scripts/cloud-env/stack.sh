@@ -3,7 +3,7 @@
 # Run by setup.sh at session start, and safe to run again by hand: every step is idempotent.
 #   - installs /opt/nextcloud-35 on SQLite, admin password random and kept in /opt/stack/admin-pass (mode 600)
 #   - enables OpenRegister: the session's own checkout when it is built (vendor/ and js/), else the latest release tarball
-#   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080)
+#   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080 with /opt/stack/router.php, so pretty URLs work)
 #     and /opt/stack/occ.sh (occ as the web user's owner)
 #   - writes /opt/stack/signed-in.sh and /opt/stack/shot.sh: signed-in browser sessions and screenshots (.github#1231)
 # Never stops the session: every failure is a warning on stdout.
@@ -24,11 +24,34 @@ cat > "$ST/occ.sh" <<OCC
 exec php -d memory_limit=1G "$NC/occ" "\$@"
 OCC
 
+# Front controller for php -S (.github#1271): pretty URLs such as /apps/<app>/... go to index.php with
+# front_controller_active, the way Nextcloud's .htaccess rewrite does; existing files and the *.php entry
+# points (status.php, remote.php/..., ocs/v2.php/...) are served directly.
+cat > "$ST/router.php" <<'ROUTER'
+<?php
+$uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
+$root = $_SERVER['DOCUMENT_ROOT'];
+if (preg_match('#^(/.+?\.php)(/|$)#', $uri, $m) === 1 && is_file($root . $m[1])) {
+	return false;
+}
+if ($uri !== '/' && is_file($root . $uri)) {
+	return false;
+}
+$_SERVER['SCRIPT_NAME'] = '/index.php';
+$_SERVER['SCRIPT_FILENAME'] = $root . '/index.php';
+$_SERVER['PHP_SELF'] = '/index.php';
+$_SERVER['front_controller_active'] = 'true';
+putenv('front_controller_active=true');
+chdir($root);
+require $root . '/index.php';
+ROUTER
+
 cat > "$ST/serve.sh" <<SERVE
 #!/bin/sh
 # Starts the instance on http://127.0.0.1:$PORT unless it already answers; prints status.php.
+# The router sends pretty URLs (/apps/<app>/...) to index.php, so they answer as /index.php/apps/<app>/... does.
 if ! curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1; then
-	nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
+	nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" "$ST/router.php" >"$ST/serve.log" 2>&1 &
 	echo \$! >"$ST/serve.pid"
 	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 && break; sleep 1; done
 fi
