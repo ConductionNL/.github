@@ -1596,22 +1596,10 @@ jobs:
         if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
-      - name: Run ${{ matrix.tool }}
-        env:
-          SCOPE: ${{ needs.changes.outputs.scope }}
-          PHP_RUN: ${{ needs.changes.outputs.php_run }}
-          PHP_FILES: ${{ needs.changes.outputs.php_files }}
+      - name: Define the diff-scope helpers
+        if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: |
-          # Diff scope: each tool examines the changed files only. The static
-          # analysers read lib/, as the full run does; `*` means the whole tree
-          # because tool or CI configuration changed.
-          DIFF=false
-          if [ "${SCOPE:-full}" = "diff" ] && [ "${PHP_FILES:-}" != "*" ]; then
-            DIFF=true
-            mapfile -t CHANGED < <(printf '%s\n' "${PHP_FILES:-}" | grep -v '^$' || true)
-            mapfile -t LIB < <(printf '%s\n' "${CHANGED[@]}" | grep '^lib/' || true)
-            echo "Diff scope: ${#CHANGED[@]} changed PHP file(s), ${#LIB[@]} under lib/."
-          fi
+          cat > "$RUNNER_TEMP/diff-helpers.sh" <<'HELPERS_EOF'
           # Runs the app's own composer script with the given arguments: the
           # same ruleset, baseline and flags as the full run.
           run_script() {
@@ -1632,39 +1620,41 @@ jobs:
             fi
             run_script "$1" "${@:2}" "${LIB[@]}"
           }
-          # phpstan reads the whole of lib/ (a trait or parent class in an
-          # unchanged file is part of what it must see, or it reports false
-          # findings such as property.onlyWritten) and only the findings in the
-          # changed files decide the job. A changed set that phpstan has nothing
-          # to analyse, such as files in its excludePaths, is a pass.
+          # phpstan reads all of lib/ (a trait in an unchanged file must be seen);
+          # only findings in the changed files decide, and "No files found" passes.
           phpstan_diff() {
-            if [ "${#LIB[@]}" -eq 0 ]; then
-              echo "Diff scope: no changed file under lib/, so phpstan has nothing to examine."
-              return 0
-            fi
-            local out="$RUNNER_TEMP/phpstan-diff.json" rc=0 changed count
+            [ "${#LIB[@]}" -eq 0 ] && { echo "Diff scope: no changed file under lib/, so phpstan has nothing to examine."; return 0; }
+            local out="$RUNNER_TEMP/phpstan.json" rc=0 sel
             run_script phpstan --error-format=json --no-progress > "$out" || rc=$?
-            if [ "$rc" -eq 0 ]; then
-              return 0
-            fi
-            if grep -q 'No files found to analyse' "$out"; then
-              echo "Diff scope: phpstan found no file to analyse, so there is nothing to examine."
-              return 0
-            fi
-            if ! jq -e '.files' "$out" > /dev/null 2>&1; then
-              echo "::error::phpstan did not produce a report (exit $rc); its output follows."
-              cat "$out"
-              return "$rc"
-            fi
-            changed="$(printf '%s\n' "${LIB[@]}" | jq -R . | jq -s -c .)"
-            count="$(jq --argjson c "$changed" '[.files | to_entries[] | select(.key as $k | any($c[]; . as $f | $k == $f or ($k | endswith("/" + $f)))) | .value.messages[]] | length' "$out")"
-            if [ "$count" -eq 0 ]; then
-              echo "Diff scope: phpstan reported nothing in the ${#LIB[@]} changed file(s); findings in unchanged files do not count here."
-              return 0
-            fi
-            jq -r --argjson c "$changed" '.files | to_entries[] | select(.key as $k | any($c[]; . as $f | $k == $f or ($k | endswith("/" + $f)))) | .key as $k | .value.messages[] | "::error file=\($k),line=\(.line // 1)::\(.message)"' "$out"
+            [ "$rc" -eq 0 ] && return 0
+            grep -q 'No files found to analyse' "$out" && { echo "Diff scope: nothing for phpstan to analyse."; return 0; }
+            jq -e '.files' "$out" > /dev/null 2>&1 || { echo "::error::phpstan gave no report (exit $rc)"; cat "$out"; return "$rc"; }
+            sel='.files | to_entries[] | select(.key as $k | any($c[]; . as $f | $k | endswith($f))) | .key as $k | .value.messages[] | "::error file=\($k),line=\(.line // 1)::\(.message)"'
+            local found
+            found="$(jq -r --argjson c "$(printf '%s\n' "${LIB[@]}" | jq -R . | jq -sc .)" "$sel" "$out")"
+            [ -z "$found" ] && { echo "Diff scope: no phpstan finding in the changed files."; return 0; }
+            echo "$found"
             return 1
           }
+          HELPERS_EOF
+
+      - name: Run ${{ matrix.tool }}
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          PHP_RUN: ${{ needs.changes.outputs.php_run }}
+          PHP_FILES: ${{ needs.changes.outputs.php_files }}
+        run: |
+          # Diff scope: each tool examines the changed files only. The static
+          # analysers read lib/, as the full run does; `*` means the whole tree
+          # because tool or CI configuration changed.
+          DIFF=false
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${PHP_FILES:-}" != "*" ]; then
+            DIFF=true
+            mapfile -t CHANGED < <(printf '%s\n' "${PHP_FILES:-}" | grep -v '^$' || true)
+            mapfile -t LIB < <(printf '%s\n' "${CHANGED[@]}" | grep '^lib/' || true)
+            echo "Diff scope: ${#CHANGED[@]} changed PHP file(s), ${#LIB[@]} under lib/."
+          fi
+          . "$RUNNER_TEMP/diff-helpers.sh"
           # phpmd takes its paths in the middle of the command, so the `lib`
           # argument of the app's script is replaced by the changed files:
           # space-separated for phpmd 3 (`phpmd analyze`), comma-separated for 2.
