@@ -7029,6 +7029,24 @@ jobs:
             ENV_ARGS='--env-var "base_url=http://localhost:8080" --env-var "admin_user=admin" --env-var "admin_password=admin"'
           fi
 
+          # AN APP PASSWORD, NOT THE ACCOUNT PASSWORD. Nextcloud checks a Basic-auth
+          # account password with a password hash on every request, about 300 ms
+          # each, which the request budget then reads as a slow route. An app
+          # password skips that check, so the budget measures the route (measured
+          # on OpenRegister: 414 ms against 109 ms for the same read). It is
+          # fetched once per job and handed to every collection as `admin_password`,
+          # which overrides the value in an environment file. If the fetch fails
+          # the run keeps the account password, with a warning, so a broken
+          # endpoint cannot turn the job red for a reason the collections do not test.
+          APP_PASSWORD="$(curl -fsS -u admin:admin -H 'OCS-APIRequest: true' -H 'Accept: application/json' 'http://localhost:8080/ocs/v2.php/core/getapppassword' | python3 -c 'import json,sys; print(json.load(sys.stdin)["ocs"]["data"]["apppassword"])' 2>/dev/null || true)"
+          if [ -n "$APP_PASSWORD" ]; then
+            echo "::add-mask::$APP_PASSWORD"
+            ENV_ARGS="$ENV_ARGS --env-var \"admin_password=$APP_PASSWORD\""
+            echo "Newman authenticates as admin with an app password."
+          else
+            echo "::warning::Could not fetch an app password for admin; Newman keeps the account password, so request times include its password check."
+          fi
+
           # RUN EVERY COLLECTION UNDER THE PATH, NOT ONLY ITS TOP DIRECTORY.
           #
           # This loop was `for collection in *.postman_collection.json` — a
