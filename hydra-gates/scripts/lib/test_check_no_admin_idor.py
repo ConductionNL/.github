@@ -1518,6 +1518,7 @@ def _scan_app(controller_src: str, collaborators: dict) -> list[str]:
         cni._CLASS_INDEX_CACHE.clear()
         cni._COLLABORATOR_GUARD_CACHE.clear()
         cni._IMPLEMENTERS_CACHE.clear()
+        cni._LOCAL_GUARD_CACHE.clear()
         buf = io.StringIO()
         with redirect_stdout(buf):
             cni.scan_file(str(ctl))
@@ -4227,5 +4228,284 @@ class TestController extends Controller {{
 # is never even defined, let alone collected: the run reports OK on a smaller
 # suite, which reads exactly like a passing full one. (Adding two tests under a
 # trailing main block took the CI count from 169 to 169.)
+# openregister's ArchivalController shape (gate 7, 23 Dec 2026): the controller
+# holds a composite (`ArchivalDesks`) whose PUBLIC properties are the desks,
+# and every desk delegates to the shared `ArchivalAccess` guard.
+_ACCESS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class ArchivalAccess {
+    public function checkArchivistRole() {
+        if ($this->groupManager->isInGroup($this->uid, 'archivaris') === false) {
+            return new JSONResponse(['error' => 'Forbidden'], Http::STATUS_FORBIDDEN);
+        }
+        return null;
+    }
+
+    public function describe() {
+        return ['role' => 'archivaris'];
+    }
+}
+"""
+
+_ASSIGNMENTS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class ArchivalAssignments {
+    public function __construct(
+        private readonly ArchivalAccess $access,
+    ) {
+    }
+
+    public function assignFor(string $id, string $reviewer) {
+        $refusal = $this->access->checkArchivistRole();
+        if ($refusal !== null) {
+            return $refusal;
+        }
+        return $this->store->assign($id, $reviewer);
+    }
+
+    public function assignUnchecked(string $id, string $reviewer) {
+        return $this->store->assign($id, $reviewer);
+    }
+}
+"""
+
+_DESKS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class ArchivalDesks {
+    public readonly ArchivalAccess $access;
+    public readonly ArchivalAssignments $assignments;
+    private readonly ArchivalAccess $hidden;
+}
+"""
+
+_DESK_CLASSES = {
+    "ArchivalAccess": _ACCESS,
+    "ArchivalAssignments": _ASSIGNMENTS,
+    "ArchivalDesks": _DESKS,
+}
+
+
+def _desk_controller(body: str) -> str:
+    return """\
+<?php
+namespace OCA\\OpenRegister\\Controller;
+
+class TestController {
+    private readonly ArchivalDesks $desks;
+
+    /**
+     * @NoAdminRequired
+     */
+    public function act(string $id, string $reviewer) {
+%s
+    }
+}
+""" % body
+
+
+class NestedCollaboratorGuardTest(unittest.TestCase):
+    """A guard reached through a property chain or a collaborator's collaborator."""
+
+    def test_property_chain_to_a_guard_clears(self):
+        src = _desk_controller(
+            "        $refusal = $this->desks->access->checkArchivistRole();\n"
+            "        if ($refusal !== null) {\n"
+            "            return $refusal;\n"
+            "        }\n"
+            "        return $this->store->find($id);"
+        )
+        self.assertEqual(_scan_app(src, _DESK_CLASSES), [])
+
+    def test_collaborator_delegating_to_its_own_collaborator_guard_clears(self):
+        src = _desk_controller(
+            "        return $this->desks->assignments->assignFor($id, $reviewer);"
+        )
+        self.assertEqual(_scan_app(src, _DESK_CLASSES), [])
+
+    def test_property_chain_to_a_non_guard_method_stays_flagged(self):
+        src = _desk_controller(
+            "        $this->desks->access->describe();\n"
+            "        return $this->store->find($id);"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+        self.assertIn("method=act", out[0])
+
+    def test_nested_method_without_a_guard_stays_flagged(self):
+        """The negative fixture: same collaborator, the unguarded method."""
+        src = _desk_controller(
+            "        return $this->desks->assignments->assignUnchecked($id, $reviewer);"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+        self.assertIn("method=act", out[0])
+
+    def test_private_property_does_not_form_a_chain(self):
+        src = _desk_controller(
+            "        $refusal = $this->desks->hidden->checkArchivistRole();\n"
+            "        if ($refusal !== null) {\n"
+            "            return $refusal;\n"
+            "        }\n"
+            "        return $this->store->find($id);"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+
+    def test_guard_after_the_write_stays_flagged(self):
+        src = _desk_controller(
+            "        $this->store->delete($id);\n"
+            "        return $this->desks->access->checkArchivistRole();"
+        )
+        out = _scan_app(src, _DESK_CLASSES)
+        self.assertEqual(len(out), 1)
+
+
+# openregister's DeletedController / CredentialController shapes (gate 7,
+# 23 Dec 2026): the helper is built in the method body, not injected.
+_STATS = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class TrashStatistics {
+    public function counts() {
+        return $this->rows(scoped: $this->scoped);
+    }
+
+    private function rows(bool $scoped) {
+        return $this->objectEntityMapper->countDeleted(_rbac: $scoped);
+    }
+
+    public function everything() {
+        return $this->objectEntityMapper->countDeleted(_rbac: false);
+    }
+
+    public function label() {
+        return 'trash';
+    }
+}
+"""
+
+_BROKER = """\
+<?php
+namespace OCA\\OpenRegister\\Service;
+
+class BrokerCalls {
+    public function checked(string $id) {
+        if ($this->owner($id) !== $this->uid) {
+            return new JSONResponse(['message' => 'Forbidden'], Http::STATUS_FORBIDDEN);
+        }
+        return null;
+    }
+
+    public function raw(string $id) {
+        return $this->http->get($id);
+    }
+}
+"""
+
+_LOCAL_CLASSES = {"TrashStatistics": _STATS, "BrokerCalls": _BROKER}
+
+
+def _local_controller(body: str, extra: str = "") -> str:
+    return """\
+<?php
+namespace OCA\\OpenRegister\\Controller;
+
+class TestController {
+    /**
+     * @NoAdminRequired
+     */
+    public function act(string $id) {
+%s
+    }
+
+    private function calls(): BrokerCalls {
+        return new BrokerCalls();
+    }
+%s
+}
+""" % (body, extra)
+
+
+class LocalCollaboratorGuardTest(unittest.TestCase):
+    """A guard reached through a helper the method builds itself."""
+
+    def test_new_assigned_to_a_local_clears(self):
+        src = _local_controller(
+            "        $stats = new TrashStatistics(services: $this->services);\n"
+            "        return $stats->counts();"
+        )
+        self.assertEqual(_scan_app(src, _LOCAL_CLASSES), [])
+
+    def test_inline_new_clears(self):
+        src = _local_controller(
+            "        return (new TrashStatistics(services: $this->services))->counts();"
+        )
+        self.assertEqual(_scan_app(src, _LOCAL_CLASSES), [])
+
+    def test_typed_factory_clears(self):
+        src = _local_controller(
+            "        $calls = $this->calls();\n"
+            "        $refusal = $calls->checked($id);\n"
+            "        return $refusal ?? $calls->raw($id);"
+        )
+        self.assertEqual(_scan_app(src, _LOCAL_CLASSES), [])
+
+    def test_rbac_false_read_stays_flagged(self):
+        """The negative fixture: an OR read that switches RBAC off guards nothing."""
+        src = _local_controller(
+            "        $stats = new TrashStatistics(services: $this->services);\n"
+            "        return $stats->everything();"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_unguarded_local_method_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = $this->calls();\n"
+            "        return $calls->raw($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_reassigned_local_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = new BrokerCalls();\n"
+            "        $calls = $this->other;\n"
+            "        $calls->checked($id);\n"
+            "        return $calls->raw($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_unresolvable_type_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = new MissingCalls();\n"
+            "        $calls->checked($id);\n"
+            "        return $calls->raw($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_untyped_factory_stays_flagged(self):
+        src = _local_controller(
+            "        $calls = $this->loose();\n"
+            "        $calls->checked($id);\n"
+            "        return $calls->raw($id);",
+            "\n    private function loose() {\n        return new BrokerCalls();\n    }\n",
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+    def test_guard_after_the_write_stays_flagged(self):
+        src = _local_controller(
+            "        $this->store->delete($id);\n"
+            "        $calls = $this->calls();\n"
+            "        return $calls->checked($id);"
+        )
+        self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
