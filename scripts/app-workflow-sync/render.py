@@ -18,6 +18,7 @@ The config (the app's .github/workflow-sync.yml) holds facts only:
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import sys
@@ -44,10 +45,38 @@ def weekly_cron(app):
     return f'{h % 60} {1 + (h // 60) % 5} * * {(h // 300) % 7}'
 
 
-def nightly_cron(app):
-    """A stable nightly slot per app, in the evening so it never shares a run with the weekly slot."""
-    h = int(hashlib.sha1(app.encode()).hexdigest(), 16)
-    return f'{h % 60} {20 + (h // 60) % 4} * * *'
+FLEET_APPS = os.path.join(HERE, '..', '..', 'fleet-apps.json')
+# The nightly window: 17:00 to 23:59 UTC, clear of the weekly slots (01:00 to
+# 05:59), so a nightly never shares a run with the weekly one.
+NIGHTLY_START_HOUR = 17
+NIGHTLY_WINDOW_MINUTES = 7 * 60
+
+
+def fleet_apps(path=FLEET_APPS):
+    """The apps the sync renders for, sorted: the order that spaces their nightly slots."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            return sorted(set(json.load(fh).get('main-branch') or []))
+    except (OSError, ValueError):
+        return []
+
+
+def nightly_cron(app, fleet=None):
+    """A stable nightly slot per app, spaced evenly over the evening window.
+
+    A hash put 9 of the 20 apps between 21:05 and 21:37, so their nightly runs
+    shared slow runners and failed on the request budget (.github#1197). Each
+    app in fleet-apps.json now gets its own slot, the window divided by the
+    number of apps (21 minutes apart for 20). An app that is not listed falls
+    back to a hashed minute in the same window.
+    """
+    fleet = fleet_apps() if fleet is None else sorted(set(fleet))
+    if app in fleet:
+        offset = fleet.index(app) * (NIGHTLY_WINDOW_MINUTES // len(fleet))
+    else:
+        offset = int(hashlib.sha1(app.encode()).hexdigest(), 16) % NIGHTLY_WINDOW_MINUTES
+    hour, minute = divmod(offset, 60)
+    return f'{minute} {NIGHTLY_START_HOUR + hour} * * *'
 
 
 def render(config, pin):

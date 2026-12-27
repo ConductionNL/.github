@@ -247,6 +247,17 @@ jobs:
       - name: "Assert the WCAG audit runs on release builds only"
         run: python3 scripts/test-wcag-audit-step.py .github/workflows/quality.yml
 
+      # The scheduled nightly run warns on budget-only Newman failures; every
+      # other run keeps `newman-budget-blocking`, and a functional failure fails
+      # every run (.github#1197). The step's own verdict block is run in bash.
+      # Positive control first: without the schedule condition, the nightly
+      # budget-only case must fail.
+      - name: "Positive control, a nightly that blocks on the budget is caught"
+        run: python3 scripts/test-newman-budget-nightly.py --positive-control .github/workflows/quality.yml
+
+      - name: "Assert the nightly run does not block on the Newman budget"
+        run: python3 scripts/test-newman-budget-nightly.py .github/workflows/quality.yml
+
       # The PHPUnit job's install step fails a leg whose server is not on the
       # backend the leg is named for. Its script is run from quality.yml with a
       # stub `php`. Positive control first: with the comparison disabled, the
