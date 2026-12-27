@@ -1607,6 +1607,50 @@ jobs:
           ${{ toJSON(needs.changes.outputs.php_files) }}
           FILESEOF
 
+      # Inputs the diff-scoped psalm and phpstan runs need beyond the changed
+      # files, written to RUNNER_TEMP. A step of their own keeps the run step
+      # below under the size tripwire (scripts/assert-run-steps-resolvable.py).
+      - name: Prepare diff-scope inputs
+        if: ${{ needs.changes.outputs.php_run != 'false' && needs.changes.outputs.scope == 'diff' && needs.changes.outputs.php_files != '*' }}
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+        run: |
+          if [ "${SCOPE:-full}" = "diff" ]; then PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"; fi
+          mapfile -t LIB < <(printf '%s\n' "${PHP_FILES:-}" | grep '^lib/' || true)
+          [ "${#LIB[@]}" -gt 0 ] || exit 0
+          # PHPStan counts a trait's reads of a private property or constant
+          # only when the trait file is analysed, so its diff run adds every
+          # trait. A trait alone yields no findings: it is checked only in the
+          # context of a class.
+          grep -rlE --include='*.php' '^[[:space:]]*trait[[:space:]]+[A-Za-z_]' lib > "$RUNNER_TEMP/php-traits.txt" || true
+          # findUnusedBaselineEntry would call every baseline entry of an
+          # unanalysed file unused, so psalm's subset run gets the entries of
+          # its own files only. Psalm also turns dead-code detection off when
+          # it is given files, so those entries would read as unused: drop them.
+          base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
+          if [ -n "$base" ] && [ -f "$base" ]; then
+            python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' || rm -f "$RUNNER_TEMP/psalm-diff-baseline.xml"
+          import sys
+          import xml.etree.ElementTree as ET
+          tree = ET.parse(sys.argv[1])
+          keep = set(sys.argv[3:])
+          dead = {"UnusedClass", "UnusedMethod", "PossiblyUnusedMethod", "UnusedProperty",
+                  "PossiblyUnusedProperty", "UnusedReturnValue", "PossiblyUnusedReturnValue",
+                  "PossiblyUnusedParam"}
+          root = tree.getroot()
+          for f in list(root.findall("file")):
+              if f.get("src") not in keep:
+                  root.remove(f)
+                  continue
+              for issue in list(f):
+                  if issue.tag in dead:
+                      f.remove(issue)
+              if len(f) == 0:
+                  root.remove(f)
+          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
+          PYEOF
+          fi
+
       - name: Run ${{ matrix.tool }}
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
@@ -1833,23 +1877,10 @@ jobs:
               fi
               require_script psalm "the enable-psalm input" || return 1
               if [ "$DIFF" = true ]; then
-                # findUnusedBaselineEntry would call every baseline entry of an
-                # unanalysed file unused, so the subset run gets the baseline
-                # entries of its own files only.
-                local base extra=()
-                base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
-                if [ -n "$base" ] && [ -f "$base" ] && [ "${#LIB[@]}" -gt 0 ]; then
-                  python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' && extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
-          import sys
-          import xml.etree.ElementTree as ET
-          tree = ET.parse(sys.argv[1])
-          keep = set(sys.argv[3:])
-          root = tree.getroot()
-          for f in list(root.findall("file")):
-              if f.get("src") not in keep:
-                  root.remove(f)
-          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
-          PYEOF
+                # The subset baseline comes from "Prepare diff-scope inputs".
+                local extra=()
+                if [ -f "$RUNNER_TEMP/psalm-diff-baseline.xml" ]; then
+                  extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
                 fi
                 on_lib psalm "${extra[@]}" || return $?
                 return 0
@@ -1863,6 +1894,12 @@ jobs:
               fi
               require_script phpstan "the enable-phpstan input" || return 1
               if [ "$DIFF" = true ]; then
+                # The traits under lib/ come from "Prepare diff-scope inputs".
+                if [ "${#LIB[@]}" -gt 0 ] && [ -f "$RUNNER_TEMP/php-traits.txt" ]; then
+                  local -a CHANGED_LIB=("${LIB[@]}")
+                  local -a LIB
+                  mapfile -t LIB < <(sort -u <(printf '%s\n' "${CHANGED_LIB[@]}") "$RUNNER_TEMP/php-traits.txt")
+                fi
                 on_lib phpstan || return $?
                 return 0
               fi
@@ -10572,10 +10609,59 @@ jobs:
         with:
           path: app
           persist-credentials: false
-          # fetch-depth: 0 is REQUIRED, not an optimisation. The gates are
-          # diff-scoped; a shallow clone has no base branch to diff against, so
-          # the base would not resolve and the run would (correctly) exit 99.
-          fetch-depth: 0
+          # One commit only. `fetch-depth: 0` fetched every branch of the repo
+          # (10,465 new branches on ConductionNL/openregister, 16 minutes of a
+          # 20-minute limit, ConductionNL/.github#1225), so both attempts of
+          # the job were cancelled with no verdict. The branches the gates
+          # diff against are fetched by name in the next step instead.
+          fetch-depth: 1
+
+      # The gates are diff-scoped; a clone with no base branch has nothing to
+      # diff against, the base would not resolve and the run would (correctly)
+      # exit 99. So the base is fetched here, with full history for the merge
+      # base, and only the branches a gate can name: the PR's target, the
+      # mainline chain the package falls back on, and the release line a
+      # promotion is judged against. A branch the repo does not have is
+      # skipped; one the gates need and cannot find still fails the run in
+      # the gates, as before. The token is passed for this one command and
+      # never written to disk (the job keeps `persist-credentials: false`).
+      - name: Fetch the branches the gates diff against
+        env:
+          GIT_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -u
+          AUTH="$(printf 'x-access-token:%s' "${GIT_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${AUTH}"
+          git_fetch() {
+            git -C app -c "http.extraheader=AUTHORIZATION: basic ${AUTH}" fetch --no-tags --quiet "$@"
+          }
+          # The first branch fetched also completes the history of the
+          # checked-out commit (`--unshallow` with an explicit refspec fetches
+          # only that refspec), so the merge base of head and base can be found.
+          DEEPEN=""
+          if [ "$(git -C app rev-parse --is-shallow-repository)" = "true" ]; then DEEPEN="--unshallow"; fi
+          for b in "${BASE_REF:-}" development main master beta; do
+            [ -n "${b}" ] || continue
+            case "${b}" in
+              *[!A-Za-z0-9._/-]*) echo "::warning::skipping branch name with unexpected characters"; continue ;;
+            esac
+            if git_fetch ${DEEPEN} origin "+refs/heads/${b}:refs/remotes/origin/${b}"; then
+              DEEPEN=""
+            else
+              echo "origin has no branch ${b}, or it could not be fetched; continuing"
+            fi
+          done
+          if [ -n "${DEEPEN}" ]; then
+            git_fetch --unshallow origin "$(git -C app rev-parse HEAD)" || echo "::warning::could not complete the history"
+          fi
+          # A push is judged from the previous tip; it may no longer be on a branch.
+          if [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            git_fetch origin "${EVENT_BEFORE}" || echo "previous tip ${EVENT_BEFORE} could not be fetched; continuing"
+          fi
+          echo "Branches present for the gates:"
+          git -C app for-each-ref --format='  %(refname:short)' refs/remotes/origin
 
       - name: Checkout conduction/hydra-gates
         uses: actions/checkout@v4

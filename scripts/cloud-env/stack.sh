@@ -27,8 +27,19 @@ OCC
 cat > "$ST/serve.sh" <<SERVE
 #!/bin/sh
 # Starts the instance on http://127.0.0.1:$PORT unless it already answers; prints status.php.
+# With --restart it first stops the server this script started (by the PID in serve.pid, never by name),
+# waits for the port to free, and starts a fresh one, so in-process counters such as APCu rate limits reset.
+if [ "\$1" = "--restart" ] && [ -f "$ST/serve.pid" ]; then
+	PID=\$(cat "$ST/serve.pid")
+	if [ -n "\$PID" ] && kill -0 "\$PID" 2>/dev/null && tr '\\0' ' ' <"/proc/\$PID/cmdline" 2>/dev/null | grep -q "php.* -S 127.0.0.1:$PORT"; then
+		kill "\$PID" 2>/dev/null
+	fi
+	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 || break; sleep 1; done
+	rm -f "$ST/serve.pid"
+fi
 if ! curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1; then
-	nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
+	# Several workers: a request that calls back into this instance (a gateway to the portal API) must not wait for itself.
+	PHP_CLI_SERVER_WORKERS=\${STACK_WORKERS:-8} nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
 	echo \$! >"$ST/serve.pid"
 	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 && break; sleep 1; done
 fi
