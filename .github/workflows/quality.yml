@@ -1654,7 +1654,7 @@ jobs:
             mapfile -t LIB < <(printf '%s\n' "${CHANGED[@]}" | grep '^lib/' || true)
             echo "Diff scope: ${#CHANGED[@]} changed PHP file(s), ${#LIB[@]} under lib/."
           fi
-          . "$RUNNER_TEMP/diff-helpers.sh"
+          [ "$DIFF" = true ] && . "$RUNNER_TEMP/diff-helpers.sh"
           # phpmd takes its paths in the middle of the command, so the `lib`
           # argument of the app's script is replaced by the changed files:
           # space-separated for phpmd 3 (`phpmd analyze`), comma-separated for 2.
