@@ -1596,20 +1596,23 @@ jobs:
         if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
+      # The changed PHP files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed PHP files to a file
+        run: |
+          cat > "$RUNNER_TEMP/php-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.php_files) }}
+          FILESEOF
+
       - name: Run ${{ matrix.tool }}
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           PHP_RUN: ${{ needs.changes.outputs.php_run }}
         run: |
-          # The changed files arrive as a file, never through `env:`: a very
-          # large diff passes the kernel's 128 KiB limit for one environment
-          # string and the step would not start ("Argument list too long").
-          # toJSON writes the list as ONE quoted line, so no path can end the
-          # here-document and nothing in it is expanded.
-          cat > "$RUNNER_TEMP/php-files.json" <<'FILESEOF'
-          ${{ toJSON(needs.changes.outputs.php_files) }}
-          FILESEOF
-          PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"
+          if [ "${SCOPE:-full}" = "diff" ]; then PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"; fi
           # Diff scope: each tool examines the changed files only. The static
           # analysers read lib/, as the full run does; `*` means the whole tree
           # because tool or CI configuration changed.
@@ -1653,13 +1656,8 @@ jobs:
                   *"phpmd analyze"*) paths="${LIB[*]}" ;;
                   *) paths="$(IFS=,; echo "${LIB[*]}")" ;;
                 esac
-                # The narrowed command is ONE argument to bash, so it too must
-                # stay under the kernel's 128 KiB limit for one string.
-                if [ "${#paths}" -gt 100000 ]; then
-                  echo "Diff scope: ${#LIB[@]} changed lib/ files are too many to name on one command line; running phpmd on the whole tree."
-                  composer phpmd || return $?
-                  return 0
-                fi
+                # Over 128 KiB one bash argument cannot start.
+                [ "${#paths}" -le 100000 ] || { composer phpmd || return $?; return 0; }
                 PATH="$PWD/vendor/bin:$PATH" bash -c "${script// lib / $paths }" || return $?
                 ;;
               *)
@@ -2403,20 +2401,24 @@ jobs:
         if: ${{ needs.changes.outputs.frontend_run != 'false' }}
         run: npm ci
 
+      # The changed frontend files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed frontend files to a file
+        run: |
+          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.frontend_files) }}
+          FILESEOF
+
       - name: Run ${{ matrix.tool }}
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           FE_RUN: ${{ needs.changes.outputs.frontend_run }}
         run: |
-          # The changed files arrive as a file, never through `env:`: a very
-          # large diff passes the kernel's 128 KiB limit for one environment
-          # string and the step would not start ("Argument list too long").
-          # toJSON writes the list as ONE quoted line, so no path can end the
-          # here-document and nothing in it is expanded.
-          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
-          ${{ toJSON(needs.changes.outputs.frontend_files) }}
-          FILESEOF
-          FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"
+          # Diff scope: the changed files, from the file the step before wrote.
+          if [ "${SCOPE:-full}" = "diff" ]; then FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"; fi
           # Diff scope: the linters examine the changed files only (paths
           # relative to frontend-path), inside the directories the fleet's lint
           # scripts cover; `*` means the whole tree because tool or CI
@@ -3151,6 +3153,18 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: npm ci
 
+      # The changed frontend files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed frontend files to a file
+        if: steps.detect.outputs.run == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.frontend_files) }}
+          FILESEOF
+
       # Diff scope runs the tests related to the changed modules through the
       # runner's own related-file mode (vitest `related`, jest
       # `--findRelatedTests`); a script that uses neither runs in full.
@@ -3160,15 +3174,8 @@ jobs:
           SCRIPT: ${{ steps.detect.outputs.script }}
           SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
-          # The changed files arrive as a file, never through `env:`: a very
-          # large diff passes the kernel's 128 KiB limit for one environment
-          # string and the step would not start ("Argument list too long").
-          # toJSON writes the list as ONE quoted line, so no path can end the
-          # here-document and nothing in it is expanded.
-          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
-          ${{ toJSON(needs.changes.outputs.frontend_files) }}
-          FILESEOF
-          FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"
+          # Diff scope: the changed files, from the file the step before wrote.
+          if [ "${SCOPE:-full}" = "diff" ]; then FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"; fi
           if [ "${SCOPE:-full}" != "diff" ] || [ "${FE_FILES:-}" = "*" ]; then
             npm run "$SCRIPT"
             exit
