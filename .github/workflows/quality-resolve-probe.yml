@@ -171,6 +171,10 @@ jobs:
       - name: "Assert the stacks filter answers per stack only for pull requests into main"
         run: python3 scripts/test-stacks-filter.py .github/workflows/quality.yml
 
+      # ConductionNL/launchpad#4763: a package without a migration class must not be released.
+      - name: "Assert the release refuses a package that lacks a migration class"
+        run: python3 scripts/test-release-migration-check.py
+
   consolidated-tool-legs:
     name: "A consolidated tool family cannot swallow a failure"
     runs-on: ubuntu-latest
