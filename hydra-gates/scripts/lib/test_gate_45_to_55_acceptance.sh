@@ -989,6 +989,81 @@ _outG5="${_tmp}/g5.txt"
 _run "${_appG}" "${_outG5}"
 _expect "${_outG5}" 49 "FAIL" "a { inside a string literal does not derail the body walk"
 
+# G6 — A DECLARATION THAT THROWS NOTHING IS NOT A RISKY CALL. The property is
+# typed with an app-local interface that only composes two others; the method
+# is declared on the grandparent with a docblock and no `@throws`. The name
+# `getRegister` is on the risky list, and before the gate read the declaration
+# (following `extends`) this was a finding: openregister's main carried nine
+# of them, each an int getter or a lookup that returns null.
+mkdir -p "${_appG}/lib/Contracts"
+cat > "${_appG}/lib/Contracts/Ops.php" <<'PHP'
+<?php
+namespace OCA\Fx\Contracts;
+interface Ops extends
+    Reads,
+    Writes
+{
+}
+PHP
+cat > "${_appG}/lib/Contracts/Reads.php" <<'PHP'
+<?php
+namespace OCA\Fx\Contracts;
+interface Reads
+{
+    /**
+     * The register id in use.
+     *
+     * @return int
+     */
+    public function getRegister(): int;
+
+    /**
+     * One object by id.
+     *
+     * @throws \OCP\AppFramework\Db\DoesNotExistException When it is gone.
+     */
+    public function find(int $id): object;
+}
+PHP
+cat > "${_appG}/lib/Contracts/Writes.php" <<'PHP'
+<?php
+namespace OCA\Fx\Contracts;
+interface Writes
+{
+}
+PHP
+_write_controller '    public function __construct(private Ops $ops)
+    {
+    }
+
+    public function register()
+    {
+        return $this->ops->getRegister();
+    }'
+sed -i 's/^namespace OCA\\Fx\\Controller;$/&\nuse OCA\\Fx\\Contracts\\Ops;/' "${_appG}/lib/Controller/ThingController.php"
+_commit "${_appG}" "a risky-named call whose inherited declaration throws nothing"
+_outG6="${_tmp}/g6.txt"
+_run "${_appG}" "${_outG6}"
+_expect "${_outG6}" 49 "PASS" "an inherited declaration with no @throws is not a risky call"
+
+# G7 — ITS POSITIVE CONTROL. Same interface chain, a method whose declaration
+# DOES name a tracked throw, and no catch. Following `extends` must find that
+# declaration and keep the finding; a resolver that gave up and called every
+# composed interface safe would show up here as a PASS.
+_write_controller '    public function __construct(private Ops $ops)
+    {
+    }
+
+    public function show(int $id)
+    {
+        return $this->ops->find($id);
+    }'
+sed -i 's/^namespace OCA\\Fx\\Controller;$/&\nuse OCA\\Fx\\Contracts\\Ops;/' "${_appG}/lib/Controller/ThingController.php"
+_commit "${_appG}" "an inherited declaration that throws, left uncaught"
+_outG7="${_tmp}/g7.txt"
+_run "${_appG}" "${_outG7}"
+_expect "${_outG7}" 49 "FAIL" "an inherited @throws left uncaught is still a finding"
+
 # ===========================================================================
 # FAMILY H — gate-48: a comment is not a CSRF token (#415).
 #
