@@ -128,8 +128,9 @@ else
 fi
 
 # 9. A running Nextcloud with OpenRegister (ConductionNL/.github#1215): installs /opt/nextcloud-35 on SQLite, enables
-#    OpenRegister (the session's built checkout, else the latest release) and writes /opt/stack/enable-app.sh,
-#    serve.sh and occ.sh. Capped at 3 minutes; a failure only logs a warning. Measured 25 Dec 2026: about 35 seconds.
+#    OpenRegister (the session's built checkout, else the newest -dev release of openregister main, upgraded on every
+#    run) and writes /opt/stack/enable-app.sh, serve.sh and occ.sh. Capped at 3 minutes; a failure only logs a warning.
+#    Measured 25 Dec 2026: about 35 seconds.
 S=$(mktemp)
 if curl -fsSL https://raw.githubusercontent.com/ConductionNL/.github/main/scripts/cloud-env/stack.sh -o "$S"; then
 	timeout 180 bash "$S" || echo "setup: stack step stopped or failed (see above)"
