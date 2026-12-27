@@ -1628,6 +1628,42 @@ jobs:
             fi
             composer "$1" -- "${@:2}" "${LIB[@]}" || return $?
           }
+          # psalm runs on the whole tree, so it knows every class of the app,
+          # also one named only by string (a listener or notifier handed to the
+          # registration context), and its baseline is the app's own, whole.
+          # Only the issues in the changed lib/ files decide the result: the
+          # rest is the full run's business.
+          psalm_diff() {
+            if [ "${#LIB[@]}" -eq 0 ]; then
+              echo "Diff scope: no changed file under lib/, so psalm has nothing to examine."
+              return 0
+            fi
+            local report="$RUNNER_TEMP/psalm-diff-report.json" rc=0 sc re='^if \[ -f [^]]+ \]; then (.+); else .*; fi;?$'
+            rm -f "$report"
+            sc="$(jq -r '.scripts.psalm|strings' composer.json)"
+            if [[ "$sc" =~ $re ]]; then
+              PATH="$PWD/vendor/bin:$PATH" bash -c "${BASH_REMATCH[1]} \"\$@\"" _ --report="$report" > "$RUNNER_TEMP/psalm-diff-full.txt" 2>&1 || rc=$?
+            else
+              composer psalm -- --report="$report" > "$RUNNER_TEMP/psalm-diff-full.txt" 2>&1 || rc=$?
+            fi
+            # 0 = clean, 2 = issues found; anything else means psalm did not run.
+            if { [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; } || [ ! -s "$report" ]; then
+              tail -40 "$RUNNER_TEMP/psalm-diff-full.txt"
+              echo "::error::psalm did not finish its whole-tree run (exit $rc)."
+              return 1
+            fi
+            python3 - "$report" "${LIB[@]}" <<'PYEOF'
+          import json
+          import sys
+          issues = json.load(open(sys.argv[1]))
+          keep = set(sys.argv[2:])
+          own = [i for i in issues if i.get("severity") == "error" and i.get("file_name") in keep]
+          for i in own:
+              print(f"::error file={i['file_name']},line={i.get('line_from', 0)},col={i.get('column_from', 0)}::{i.get('type')}: {i.get('message')}")
+          print(f"Diff scope: psalm on the whole tree, {len(own)} error(s) in the {len(keep)} changed lib/ file(s).")
+          sys.exit(1 if own else 0)
+          PYEOF
+          }
           # phpmd takes its paths in the middle of the command, so the `lib`
           # argument of the app's script is replaced by the changed files:
           # space-separated for phpmd 3 (`phpmd analyze`), comma-separated for 2.
@@ -1820,25 +1856,7 @@ jobs:
               fi
               require_script psalm "the enable-psalm input" || return 1
               if [ "$DIFF" = true ]; then
-                # findUnusedBaselineEntry would call every baseline entry of an
-                # unanalysed file unused, so the subset run gets the baseline
-                # entries of its own files only.
-                local base extra=()
-                base="$(sed -n 's/.*errorBaseline="\([^"]*\)".*/\1/p' psalm.xml psalm.xml.dist 2>/dev/null | head -1)"
-                if [ -n "$base" ] && [ -f "$base" ] && [ "${#LIB[@]}" -gt 0 ]; then
-                  python3 - "$base" "$RUNNER_TEMP/psalm-diff-baseline.xml" "${LIB[@]}" <<'PYEOF' && extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
-          import sys
-          import xml.etree.ElementTree as ET
-          tree = ET.parse(sys.argv[1])
-          keep = set(sys.argv[3:])
-          root = tree.getroot()
-          for f in list(root.findall("file")):
-              if f.get("src") not in keep:
-                  root.remove(f)
-          tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
-          PYEOF
-                fi
-                on_lib psalm "${extra[@]}" || return $?
+                psalm_diff || return $?
                 return 0
               fi
               composer psalm || return $?
