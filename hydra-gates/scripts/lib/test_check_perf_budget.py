@@ -169,6 +169,38 @@ class ExceptionTest(unittest.TestCase):
         self.assertIn('exceptions[0] names page "Nope", which is not in "pages"', self.problems(page="Nope"))
 
 
+class ChangesNoDataTest(unittest.TestCase):
+    """A budget file marks a POST that changes no data, with a reason and nothing else."""
+    now = dt.date(2026, 11, 24)
+
+    def problems(self, **entry):
+        marked = {"request": "POST /index.php/apps/demo/api/validate", "reason": "Checks a config and stores nothing"}
+        marked.update(entry)
+        return perf.validate_budget({**BUDGET, "changesNoData": [marked]}, "demo", self.now)
+
+    def test_a_reasoned_marker_is_valid(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_a_marker_needs_a_request_and_a_reason(self):
+        problems = self.problems(request="", reason="")
+        self.assertIn('changesNoData[0] needs a "request"', problems)
+        self.assertIn('changesNoData[0] needs a "reason" that says why resending it changes no data', problems)
+
+    def test_a_marker_carries_no_limit_or_expiry(self):
+        self.assertIn("a slower limit belongs in \"exceptions\"", self.problems(budgetMs=600)[0])
+
+    def test_a_marker_on_a_read_is_refused(self):
+        self.assertIn("names a GET, which is measured again already", self.problems(request="GET /x")[0])
+
+    def test_inject_reads_the_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = Path(tmp) / "budget.json"
+            marked = {"request": "POST /api/x", "reason": "Checks a config and stores nothing"}
+            budget.write_text(json.dumps({**BUDGET, "changesNoData": [marked]}), encoding="utf-8")
+            self.assertEqual(perf._load_changes_no_data(str(budget)), [marked])
+        self.assertEqual(perf._load_changes_no_data(None), [])
+
+
 class InjectTest(unittest.TestCase):
     def test_inject_adds_one_budget_test_and_keeps_the_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,8 +278,8 @@ console.log(JSON.stringify(out));
 class MeasureAgainTest(unittest.TestCase):
     """A request over its limit is measured again; it fails only when both readings are over."""
 
-    def run_script(self, method="GET", code=200, first=120, second=50, cookies=()):
-        script = "\n".join(perf.build_test_script(300, []))
+    def run_script(self, method="GET", code=200, first=120, second=50, cookies=(), changes_no_data=()):
+        script = "\n".join(perf.build_test_script(300, [], list(changes_no_data)))
         arg = json.dumps({"script": script, "method": method, "code": code, "first": first,
                           "second": second, "cookies": list(cookies)})
         done = subprocess.run(["node", "-e", PM_HARNESS, arg], capture_output=True, text=True, check=True)
@@ -280,6 +312,24 @@ class MeasureAgainTest(unittest.TestCase):
                 [result] = out["tests"]
                 self.assertFalse(result["passed"])
                 self.assertIn(f"one reading: 420 ms (a {method} that answered {code} is not sent twice)", result["name"])
+
+    def test_a_post_marked_as_changing_no_data_is_measured_again(self):
+        marked = [{"request": "POST /api/*", "reason": "Checks a config and stores nothing"}]
+        for code, second, passed in ((200, 90, True), (201, 90, True), (200, 380, False)):
+            with self.subTest(code=code, second=second):
+                out = self.run_script(method="POST", code=code, first=420, second=second, changes_no_data=marked)
+                self.assertEqual(len(out["sent"]), 1)
+                [result] = out["tests"]
+                self.assertEqual(result["passed"], passed)
+                self.assertIn(f"first 420 ms, measured again {second} ms", result["name"])
+
+    def test_an_unmarked_post_keeps_one_reading(self):
+        other = [{"request": "POST /api/other", "reason": "Checks a config and stores nothing"}]
+        for marked in ((), other, [{"request": "DELETE /api/x", "reason": "Not this method at all"}]):
+            with self.subTest(marked=marked):
+                out = self.run_script(method="POST", code=200, first=420, second=10, changes_no_data=marked)
+                self.assertEqual(out["sent"], [])
+                self.assertIn("one reading: 420 ms (a POST that answered 200 is not sent twice)", out["tests"][0]["name"])
 
     def test_a_put_that_succeeded_is_measured_again(self):
         for code, second, passed in ((200, 90, True), (204, 90, True), (200, 380, False)):
