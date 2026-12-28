@@ -213,13 +213,12 @@ jobs:
       # is not green, naming the jobs that failed. It runs before anything is
       # built, signed or uploaded.
       #
-      # That run is judged like a pull request (quality.yml `scope: auto`):
-      # against the app's previous release tag, so only what changed since
-      # that release counts and inherited findings are reported, not
-      # blocking. A first release has no previous tag and runs in full. The
-      # nightly full run still names the inherited debt; it does not gate a
-      # release. The step prints the scope and base the run was judged on,
-      # read from its "Changed paths" job.
+      # A prerelease's run is judged on its diff against the app's previous
+      # release tag, per changed line: inherited findings are reported, not
+      # blocking. A stable release and a first release are judged on the
+      # whole tree. Both run the release tier (Playwright, Newman, the
+      # database matrix). The step prints the scope and base the run was
+      # judged on, read from its "Changed paths" job.
       #
       # The run is found by commit, event and workflow file (the fleet's
       # `.github/workflows/ci.yml`). A full run takes up to about two hours
@@ -227,7 +226,7 @@ jobs:
       # the job timeout leaves room for it. A re-run of a failed quality run
       # keeps its run id, so re-running this job after a green re-run passes.
       # Needs `actions: read`, which the caller grants (templates/app-workflows/release.yml).
-      - name: Wait for a green quality run on this commit, judged against the previous release
+      - name: Wait for a green quality run on this commit
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
