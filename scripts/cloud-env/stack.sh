@@ -211,7 +211,10 @@ if ! php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:'; th
 	fi
 	# Last resort: a shallow clone of main with its PHP dependencies. The API needs no js/ build.
 	if [ -z "$OR_SRC" ] && git clone -q --depth 1 --single-branch --branch main https://github.com/ConductionNL/openregister "$ST/openregister-main" 2>/dev/null; then
-		[ -n "$PAT" ] && [ -z "$COMPOSER_AUTH" ] && COMPOSER_AUTH="{\"github-oauth\":{\"github.com\":\"$PAT\"}}" && export COMPOSER_AUTH
+		if [ -n "$PAT" ] && [ -z "$COMPOSER_AUTH" ]; then
+			COMPOSER_AUTH=$(printf '{"github-oauth":{"github.com":"%s"}}' "$PAT")
+			export COMPOSER_AUTH
+		fi
 		if (cd "$ST/openregister-main" && composer install --no-dev --no-scripts --no-interaction -q); then
 			OR_SRC=$ST/openregister-main
 		fi
