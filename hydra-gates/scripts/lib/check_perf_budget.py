@@ -28,6 +28,9 @@ report <export.json>...
 
 A request over its limit is measured once more where resending it changes no
 data, and fails only when both readings are over (see ``build_test_script``).
+A budget file marks a POST that changes no data (a validation, preview or dry
+run) under ``changesNoData``: ``{"request": "POST /path/*", "reason": "..."}``,
+matched like an exception's ``request``.
 
 Exit codes for ``check``: 0 pass, 1 findings, 2 error, 4 not applicable.
 """
@@ -123,6 +126,11 @@ def validate_budget(budget, app_id: str | None, now: dt.date) -> list[str]:
         return problems + ['"exceptions" must be a list']
     for i, exc in enumerate(exceptions):
         problems.extend(_exception_problems(f"exceptions[{i}]", exc, names, now))
+    unchanged = budget.get("changesNoData", [])
+    if not isinstance(unchanged, list):
+        return problems + ['"changesNoData" must be a list']
+    for i, entry in enumerate(unchanged):
+        problems.extend(_changes_no_data_problems(f"changesNoData[{i}]", entry))
     return problems
 
 
@@ -161,6 +169,23 @@ def _exception_problems(where: str, exc, names: set[str], now: dt.date) -> list[
     if not _text(exc.get("reason")) or len(exc["reason"].strip()) < 10:
         problems.append(f'{where} needs a "reason" that says why')
     return problems + _expiry_problems(where, exc.get("expires"), now)
+
+
+def _changes_no_data_problems(where: str, entry) -> list[str]:
+    """Problems with one ``changesNoData`` entry: a request and why resending it changes nothing."""
+    if not isinstance(entry, dict):
+        return [f"{where} must be an object"]
+    problems = []
+    if not _text(entry.get("request")):
+        problems.append(f'{where} needs a "request"')
+    elif "budgetMs" in entry or "expires" in entry:
+        problems.append(f'{where} only marks a request as changing no data; a slower limit belongs in "exceptions"')
+    method = str(entry.get("request", "")).partition(" ")[0]
+    if method in ("GET", "HEAD", "OPTIONS"):
+        problems.append(f'{where} names a {method}, which is measured again already')
+    if not _text(entry.get("reason")) or len(entry["reason"].strip()) < 10:
+        problems.append(f'{where} needs a "reason" that says why resending it changes no data')
+    return problems
 
 
 def _target_problems(where: str, exc: dict, names: set[str]) -> list[str]:
@@ -297,6 +322,14 @@ def _load_exceptions(budget_file: str | None, now: dt.date) -> list[dict]:
     return live
 
 
+def _load_changes_no_data(budget_file: str | None) -> list[dict]:
+    """The requests a budget file marks as changing no data."""
+    if not budget_file or not Path(budget_file).is_file():
+        return []
+    budget = json.loads(Path(budget_file).read_text(encoding="utf-8"))
+    return [entry for entry in budget.get("changesNoData") or [] if isinstance(entry, dict) and _text(entry.get("request"))]
+
+
 def glob_to_regex(glob: str) -> str:
     """A path glob as an anchored regular expression both Python and JavaScript read.
 
@@ -317,7 +350,7 @@ def request_matcher(spec: str) -> dict:
     return {"name": spec}
 
 
-def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
+def build_test_script(budget_ms: int, exceptions: list[dict], changes_no_data: list[dict] | None = None) -> list[str]:
     """The collection-level Postman test, as script lines.
 
     A request over its limit is measured once more, and the assertion fails
@@ -328,8 +361,11 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
     write the server refused with a 4xx other than 401 and 429 (a refused
     write changed no data; those two feed Nextcloud's brute-force throttle).
     A POST, PATCH or DELETE that changed data keeps its single reading, and
-    its assertion says so (Ruben, 28 Dec 2026). This is hydra
-    ADR-124's re-measure rule, the same one first paint follows.
+    its assertion says so (Ruben, 28 Dec 2026). A request the budget file
+    lists under ``changesNoData`` (a validation, preview or dry run sent as a
+    POST) changes nothing whatever it answers, so it is measured again like a
+    GET. This is hydra ADR-124's re-measure rule, the same one first paint
+    follows.
     """
     scale = budget_ms / API_TARGET_MS
     rules = []
@@ -338,11 +374,13 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
         rule["limit"] = round(exc["budgetMs"] * scale)
         rule["note"] = f"exception until {exc['expires']}: {exc['reason']}"
         rules.append(rule)
+    unchanged = [request_matcher(entry["request"]) for entry in changes_no_data or []]
     return [
         "// Injected by the shared quality workflow: hydra ADR-124, the request budget.",
         "(function () {",
         f"    var budget = {budget_ms};",
         f"    var rules = {json.dumps(rules)};",
+        f"    var unchanged = {json.dumps(unchanged)};",
         "    var name = pm.info.requestName;",
         "    var method = pm.request.method;",
         "    var path = pm.request.url.getPath();",
@@ -364,7 +402,10 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
         "    var reads = ['GET', 'HEAD', 'OPTIONS'].indexOf(method) !== -1;",
         "    var refused = code >= 400 && code < 500 && code !== 401 && code !== 429;",
         "    var storedPut = method === 'PUT' && code >= 200 && code < 300;",
-        "    if (!reads && !refused && !storedPut) {",
+        "    var changesNoData = unchanged.some(function (r) {",
+        "        return r.name ? r.name === name : (r.method === method && new RegExp(r.path).test(path));",
+        "    });",
+        "    if (!reads && !refused && !storedPut && !changesNoData) {",
         "        pm.test(label + ', one reading: ' + first + ' ms (a ' + method + ' that answered ' + code + ' is not sent twice)' + note, function () {",
         "            pm.expect(first, name + ' took ' + first + ' ms').to.be.at.most(limit);",
         "        });",
@@ -410,13 +451,13 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
     ]
 
 
-def inject(collection: Path, out: Path, budget_ms: int, exceptions: list[dict]) -> None:
+def inject(collection: Path, out: Path, budget_ms: int, exceptions: list[dict], changes_no_data: list[dict] | None = None) -> None:
     """Write ``collection`` to ``out`` with the budget test added at collection level."""
     data = json.loads(collection.read_text(encoding="utf-8"))
     events = [e for e in data.get("event") or [] if (e.get("script") or {}).get("id") != "adr-124-budget"]
     events.append({
         "listen": "test",
-        "script": {"id": "adr-124-budget", "type": "text/javascript", "exec": build_test_script(budget_ms, exceptions)},
+        "script": {"id": "adr-124-budget", "type": "text/javascript", "exec": build_test_script(budget_ms, exceptions, changes_no_data)},
     })
     data["event"] = events
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +562,8 @@ def main(argv: list[str]) -> int:
         if args.cmd == "check":
             return check(Path(args.app_dir))
         if args.cmd == "inject":
-            inject(Path(args.collection), Path(args.out), budget_ms, _load_exceptions(args.budget_file, today()))
+            inject(Path(args.collection), Path(args.out), budget_ms, _load_exceptions(args.budget_file, today()),
+                   _load_changes_no_data(args.budget_file))
             return EXIT_PASS
         return report([Path(p) for p in args.exports], budget_ms)
     except (OSError, ValueError) as exc:
