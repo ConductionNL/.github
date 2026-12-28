@@ -959,5 +959,29 @@ class AccessRulesSurviveTheDemoImport(unittest.TestCase):
             self.assertEqual(len(mock["components"]["objects"]), 3)
 
 
+class PropertyNamesAreNotKeywords(unittest.TestCase):
+    """A property named like a keyword is still a property (openregister termRule)."""
+
+    def test_a_property_named_type_survives_normalisation(self):
+        schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "type": {"type": "string", "enum": ["exact", "prefix"]},
+                "nullable": {"type": "boolean"},
+                "value": {"type": "string"},
+            },
+        }
+        cleaned = gmr._drop_refs(schema)
+        self.assertEqual(set(cleaned["properties"]), {"type", "nullable", "value"})
+        self.assertEqual(cleaned["properties"]["type"]["enum"], ["exact", "prefix"])
+
+    def test_keywords_inside_a_property_are_still_normalised(self):
+        cleaned = gmr._drop_refs(
+            {"properties": {"type": {"type": "string", "nullable": True, "minLength": None}}}
+        )
+        self.assertEqual(cleaned["properties"]["type"], {"type": ["string", "null"]})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

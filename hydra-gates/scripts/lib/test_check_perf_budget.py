@@ -11,6 +11,8 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -205,6 +207,113 @@ class InjectTest(unittest.TestCase):
         self.assertIn("expired on 2026-01-01", out.getvalue())
 
 
+# Runs the injected budget script against a fake `pm`: the request as sent, a
+# first reading, and the reading a resend would get. Prints what happened.
+PM_HARNESS = r"""
+const input = JSON.parse(process.argv[1]);
+const out = { tests: [], sent: [], jar: [] };
+function expect(value, message) {
+    const fail = (ok) => { if (!ok) { throw new Error(message + ' (' + value + ')'); } };
+    return { to: { be: { at: { most: (n) => fail(value <= n) } }, not: { equal: (x) => fail(value !== x) } } };
+}
+let cookies = input.cookies.slice();
+const pm = {
+    info: { requestName: 'req' },
+    request: {
+        method: input.method,
+        url: { getPath: () => '/api/x', toString: () => 'http://h/api/x' },
+        clone: () => ({ method: input.method, auth: { type: 'basic' } }),
+    },
+    response: { responseTime: input.first, code: input.code },
+    test: (name, fn) => {
+        try { fn(); out.tests.push({ name, passed: true }); }
+        catch (e) { out.tests.push({ name, passed: false, message: e.message }); }
+    },
+    expect,
+    sendRequest: (req, cb) => { out.sent.push({ auth: req.auth === undefined ? null : req.auth, cookies: cookies.length }); cb(null, { responseTime: input.second }); },
+    cookies: { jar: () => ({
+        getAll: (url, cb) => { const kept = cookies.slice(); cb(null, { all: () => kept }); },
+        clear: (url, cb) => { out.jar.push('clear'); cookies = []; cb(null); },
+        set: (url, c, cb) => { out.jar.push(c); cookies.push(c); cb(null); },
+    }) },
+};
+new Function('pm', input.script)(pm);
+console.log(JSON.stringify(out));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "the budget script runs in Newman's JavaScript sandbox; node runs it here")
+class MeasureAgainTest(unittest.TestCase):
+    """A request over its limit is measured again; it fails only when both readings are over."""
+
+    def run_script(self, method="GET", code=200, first=120, second=50, cookies=()):
+        script = "\n".join(perf.build_test_script(300, []))
+        arg = json.dumps({"script": script, "method": method, "code": code, "first": first,
+                          "second": second, "cookies": list(cookies)})
+        done = subprocess.run(["node", "-e", PM_HARNESS, arg], capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_a_request_within_its_limit_is_measured_once(self):
+        out = self.run_script(first=120)
+        self.assertEqual(out["sent"], [])
+        self.assertEqual(out["tests"], [{"name": "[budget] GET /api/x answers within 300 ms", "passed": True}])
+
+    def test_a_read_over_its_limit_passes_when_the_second_reading_is_within_it(self):
+        out = self.run_script(first=420, second=90)
+        self.assertEqual(len(out["sent"]), 1)
+        self.assertIsNone(out["sent"][0]["auth"], "the Authorization header is already in the request as sent")
+        self.assertEqual(out["tests"], [{
+            "name": "[budget] GET /api/x answers within 300 ms, first 420 ms, measured again 90 ms", "passed": True}])
+
+    def test_a_read_fails_only_when_both_readings_are_over_and_names_both(self):
+        out = self.run_script(first=420, second=380)
+        [result] = out["tests"]
+        self.assertFalse(result["passed"])
+        self.assertIn("first 420 ms, measured again 380 ms", result["name"])
+        self.assertIn("req took 420 ms, and 380 ms measured again", result["message"])
+
+    def test_a_write_that_changed_data_is_not_sent_twice(self):
+        for method, code in (("POST", 201), ("DELETE", 204), ("PATCH", 200), ("POST", 500), ("PUT", 500)):
+            with self.subTest(method=method, code=code):
+                out = self.run_script(method=method, code=code, first=420, second=10)
+                self.assertEqual(out["sent"], [])
+                [result] = out["tests"]
+                self.assertFalse(result["passed"])
+                self.assertIn(f"one reading: 420 ms (a {method} that answered {code} is not sent twice)", result["name"])
+
+    def test_a_put_that_succeeded_is_measured_again(self):
+        for code, second, passed in ((200, 90, True), (204, 90, True), (200, 380, False)):
+            with self.subTest(code=code, second=second):
+                out = self.run_script(method="PUT", code=code, first=420, second=second)
+                self.assertEqual(len(out["sent"]), 1)
+                [result] = out["tests"]
+                self.assertEqual(result["passed"], passed)
+                self.assertIn(f"first 420 ms, measured again {second} ms", result["name"])
+
+    def test_a_refused_write_is_measured_again_except_401_and_429(self):
+        for code in (400, 403, 404, 409):
+            with self.subTest(code=code):
+                out = self.run_script(method="DELETE", code=code, first=420, second=10)
+                self.assertEqual(len(out["sent"]), 1)
+                self.assertTrue(out["tests"][0]["passed"])
+        for code in (401, 429):
+            with self.subTest(code=code):
+                out = self.run_script(method="POST", code=code, first=420, second=10)
+                self.assertEqual(out["sent"], [])
+                self.assertFalse(out["tests"][0]["passed"])
+
+    def test_the_resend_rides_no_jar_cookie_and_the_jar_is_put_back(self):
+        session = {"name": "oc_session", "value": "abc", "domain": "h", "path": "/", "maxAge": 0, "expires": None}
+        out = self.run_script(first=420, second=10, cookies=[session])
+        self.assertEqual(out["sent"][0]["cookies"], 0, "the jar is empty while the request is resent")
+        restored = [op for op in out["jar"] if op != "clear"]
+        self.assertEqual(len(restored), 1)
+        self.assertEqual((restored[0]["name"], restored[0]["value"]), ("oc_session", "abc"))
+        # A session cookie set back with maxAge 0 expires at once; with expires null it breaks the jar.
+        self.assertNotIn("maxAge", restored[0])
+        self.assertNotIn("expires", restored[0])
+
+
 class ReportTest(unittest.TestCase):
     def test_the_table_lists_every_request_slowest_first_when_one_is_over(self):
         export = {"run": {"executions": [
@@ -230,6 +339,27 @@ class ReportTest(unittest.TestCase):
             self.assertIn("2 request(s) timed against 300 ms; 1 over budget", text)
             self.assertLess(text.index("| 812 | OVER | 201 | POST /api/b | slow |"), text.index("| 40 | ok |"))
             self.assertIn("1 of 2 request(s) over 300 ms", summary.read_text(encoding="utf-8"))
+
+    def test_the_table_shows_the_second_reading_of_a_re_measured_request(self):
+        # As Newman exports a resend: the execution twice under one id, with
+        # the resend's response time in place of the first.
+        again_ok = {"id": "e1", "item": {"name": "again ok"}, "request": {"method": "GET", "url": {"path": ["api", "a"]}},
+                    "response": {"code": 200, "responseTime": 90},
+                    "assertions": [{"assertion": "[budget] GET /api/a answers within 300 ms, first 420 ms, measured again 90 ms"}]}
+        both_over = {"id": "e2", "item": {"name": "both over"}, "request": {"method": "GET", "url": {"path": ["api", "b"]}},
+                     "response": {"code": 200, "responseTime": 330},
+                     "assertions": [{"assertion": "[budget] GET /api/b answers within 300 ms, first 510 ms, measured again 330 ms",
+                                     "error": {"message": "x"}}]}
+        export = {"run": {"executions": [again_ok, again_ok, both_over, both_over]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "1.json"
+            path.write_text(json.dumps(export), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                perf.report([path], 300)
+        text = out.getvalue()
+        self.assertIn("2 request(s) timed against 300 ms; 1 over budget", text)
+        self.assertIn("| 510 | OVER (measured again: 330 ms) | 200 | GET /api/b | both over |", text)
+        self.assertIn("| 420 | ok (measured again: 90 ms) | 200 | GET /api/a | again ok |", text)
 
 
 if __name__ == "__main__":

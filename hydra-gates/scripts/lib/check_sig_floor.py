@@ -31,6 +31,14 @@ VERDICT, per floored check that the head misses
                                         forward; reported, not counted
 A change that removes a check from the committed floor file fails as well.
 
+A FULL-SCOPE run (no base ref, the release and nightly runs) judges the floor
+against the commit the floor file was written at (`measured_at`), measured
+with today's tools. A floored check that commit already misses was lost to a
+tool or limit change, not to any change since, so it is INHERITED, also when
+the head is worse; every pull request since was judged by its own ratchet. A
+check met at the floor commit and missed at the head fails. Without a
+`measured_at` commit in the clone, every floored check the head misses fails.
+
 A floored check the head no longer measures at all (its language left the
 measured scope) fails, unless the same change edits sigrid.yaml: an explicit
 scope change may take checks out of the floor, file included. A check that the
@@ -291,6 +299,15 @@ def floor_present(app, path, base_ref):
     return bool(base_ref) and git(app, "cat-file", "-e", f"{base_ref}:{path}")[0] == 0
 
 
+def floor_commit_of(app, doc):
+    """The commit a floor document was measured at, when this clone has it."""
+    sha = (doc or {}).get("measured_at")
+    if not isinstance(sha, str) or not sha:
+        return None
+    rc, out = git(app, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}")
+    return out.strip() if rc == 0 and out.strip() else None
+
+
 def sigrid_changed(app, mb):
     rc, out = git(app, "diff", "--name-only", mb, "HEAD", "--", "sigrid.yaml", "sigrid.yml")
     return rc == 0 and bool(out.strip())
@@ -315,12 +332,14 @@ def measure_base(app, mb, lizard, reader):
 # verdict
 # --------------------------------------------------------------------------
 
-def judge(floor, head4, base4, scope_changed=False):
+def judge(floor, head4, base4, scope_changed=False, floor_commit=False):
     """(new, inherited) breaches of `floor`: lists of (label, why).
 
     A floored check the head no longer measures may leave the floor only when
     the change edits sigrid.yaml (an explicit scope change), or when the base
-    did not measure it either (it left in an earlier change)."""
+    did not measure it either (it left in an earlier change). With
+    `floor_commit` the base is the floor's own commit, and a check it already
+    misses is inherited however the head compares."""
     new, inherited = [], []
     for label in sorted(floor):
         h = head4.get(label)
@@ -340,6 +359,9 @@ def judge(floor, head4, base4, scope_changed=False):
             new.append((label, f"{why}; met at the base ({sig.pct(b['share'])})"))
         elif base4 is None:
             new.append((label, why))
+        elif floor_commit:
+            inherited.append((label, f"{why}; already missed at the floor commit under the current tools "
+                                     f"({sig.pct(b['share']) if b else 'n/a'})"))
         elif worse(h, b):
             new.append((label, f"{why}; already missed at the base ({sig.pct(b['share'])}) and this change makes it worse"))
         else:
@@ -448,9 +470,19 @@ def check_app_floor(args, app, mb, reader, lizard):
             print(f"{GATE}: could not check out the merge base {mb[:12]} to measure it")
             return 3
         base4 = check_rows(base_report, "four-star")
+    floor_commit = None if mb else floor_commit_of(app, head_doc)
+    if floor_commit:
+        base_report = measure_base(app, floor_commit, lizard, reader)
+        if base_report is not None:
+            base4 = check_rows(base_report, "four-star")
+            print(f"  full scope: judged against the floor commit {floor_commit[:12]}")
+        else:
+            floor_commit = None
+    elif not mb and head_doc is not None:
+        print("  full scope: the floor's measured_at commit is not in this clone, so every miss counts")
 
-    floor = set(committed) | ({lbl for lbl, r in base4.items() if r["ok"]} if base4 else set())
-    new, inherited = judge(floor, head4, base4, scope_changed)
+    floor = set(committed) | ({lbl for lbl, r in base4.items() if r["ok"]} if base4 and mb else set())
+    new, inherited = judge(floor, head4, base4, scope_changed, floor_commit=bool(floor_commit))
     # A check may leave the file only when it also left the measurement, as judge() allows.
     gone = {lbl for lbl, _why in inherited if lbl not in head4}
     reread &= set(head4)

@@ -9419,26 +9419,56 @@ def _resolve_lib_file(src, short):
     return os.path.join('lib', *parts[2:]) + '.php'
 
 
+def _declared_doc(path, name, depth=0):
+    """Docblock of *name* as declared in *path* or a lib/ type it extends.
+
+    None when no declaration with a docblock is found: an interface that only
+    composes others (`interface A extends B, C {}`) declares nothing itself,
+    so its parents are read, through the target's own imports, up to four
+    levels deep.
+    """
+    if depth > 4 or not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding='utf-8', errors='replace') as tf:
+            tsrc = tf.read()
+    except OSError:
+        return None
+    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:(?:public|abstract|final)\s+)*(?:static\s+)?function\s+'
+                   + re.escape(name) + r'\s*\(', tsrc)
+    if dm:
+        return dm.group(1)
+    ext = re.search(r'\b(?:interface|class)\s+\w+\s+extends\s+([\\\w\s,]+?)\s*(?:implements\b|\{)', tsrc)
+    if not ext:
+        return None
+    for parent in ext.group(1).split(','):
+        parent = parent.strip()
+        if not parent:
+            continue
+        doc = _declared_doc(_resolve_lib_file(tsrc, parent), name, depth + 1)
+        if doc is not None:
+            return doc
+    return None
+
+
 def _declared_throws_caught(src, prop, name, body):
-    """True when *prop*'s type declares what *name* throws and *body* catches all of it."""
+    """True when *prop*'s type declares what *name* throws and *body* catches all of it.
+
+    A declaration whose docblock names no `@throws` at all is the dependency
+    saying it throws nothing, so the call is not risky whatever its name:
+    `ObjectOperationsInterface::getRegister()` returns an int and was reported
+    only because it is called `getRegister`. A dependency we cannot resolve,
+    or one without a docblock, keeps the finding.
+    """
     typ = re.search(r'([?\\\w]+)\s+\$' + re.escape(prop) + r'\b\s*[,)=;]', src)
     if not typ:
         return False
-    target = _resolve_lib_file(src, typ.group(1))
-    if not target or not os.path.isfile(target):
+    doc = _declared_doc(_resolve_lib_file(src, typ.group(1)), name)
+    if doc is None:
         return False
-    try:
-        with open(target, encoding='utf-8', errors='replace') as tf:
-            tsrc = tf.read()
-    except OSError:
-        return False
-    dm = re.search(r'(/\*\*(?:(?!\*/)[\s\S])*\*/)\s*(?:#\[[^\]]*\]\s*)*(?:public\s+)?(?:static\s+)?function\s+'
-                   + re.escape(name) + r'\s*\(', tsrc)
-    if not dm:
-        return False
-    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', dm.group(1)) for x in t.split('|') if x]
+    thrown = [x.split('\\')[-1] for t in re.findall(r'@throws\s+([\\\w|]+)', doc) for x in t.split('|') if x]
     if not thrown:
-        return False
+        return True
     caught = set()
     for c in re.findall(r'catch\s*\(([^)$]*)', body):
         caught.update(x.strip().split('\\')[-1] for x in c.split('|') if x.strip())
@@ -14092,7 +14122,7 @@ fi
 #
 # Two modes, chosen by whether a delta base exists:
 #   * delta base -> RATCHET. A unit the change adds or edits fails when it has
-#     NLOC > 60, McCabe > 10 or 5+ parameters, and so does a duplicated
+#     NLOC > 15, McCabe > 5 or 3+ parameters, and so does a duplicated
 #     fragment of 6+ lines the change introduces. A unit that was already over
 #     the bound and did not get worse is inherited, and so is everything the
 #     change did not touch.
@@ -14153,7 +14183,8 @@ else
                 && _helper_finished "${_sig_log}" '^\[gate-122\] sig-maintainability: FAIL: [0-9]+ finding'; then
                 grep -E '^  [^ ]' "${_sig_log}" 2>/dev/null
                 _sig_n=$(sed -n 's/^\[gate-122\] sig-maintainability: FAIL: \([0-9]*\) finding.*/\1/p' "${_sig_log}" | tail -1)
-                _sig_msg="${_sig_n:-1} unit(s) or duplicated fragment(s) this change adds or makes worse exceed the SIG ratchet (NLOC > 60, McCabe > 10, 5+ parameters, or a new 6+ line clone). Split the unit, pass a value object, or reuse the existing code. See ${_sig_log}"
+                _sig_limits=$(python3 "${_sig_helper}" limits 2>/dev/null)
+                _sig_msg="${_sig_n:-1} unit(s) or duplicated fragment(s) this change adds or makes worse exceed the maintainability ratchet (${_sig_limits:-NLOC > 15, McCabe > 5, 3 or more parameters, or a new 6+ line clone}). Split the unit, pass a value object, or reuse the existing code. See ${_sig_log}"
                 if [ "${HYDRA_GATE_SIG_MAINTAINABILITY_BLOCKING:-0}" = "1" ]; then
                     _fail 122 "sig-maintainability" "${_sig_msg}"
                 else
