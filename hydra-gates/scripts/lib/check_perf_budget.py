@@ -26,6 +26,9 @@ report <export.json>...
     Prints the per-request time table from Newman JSON exports, slowest first,
     and appends it to $GITHUB_STEP_SUMMARY when requests are over budget.
 
+A request over its limit is measured once more where resending it changes no
+data, and fails only when both readings are over (see ``build_test_script``).
+
 Exit codes for ``check``: 0 pass, 1 findings, 2 error, 4 not applicable.
 """
 from __future__ import annotations
@@ -64,6 +67,8 @@ _DIRECT_NEWMAN = re.compile(r"^(?!\s*#).*\bnewman\s+run\b", re.MULTILINE)
 # with this helper's `inject` holds its requests to the budget just the same.
 _INJECTS_BUDGET = re.compile(r"^(?!\s*#).*(?:check_perf_budget\.py|\$\{?PERF_HELPER\}?)\"?\s+inject\b", re.MULTILINE)
 _APP_ID = re.compile(r"<id>\s*([^<\s]+)\s*</id>")
+# The two readings a re-measured `[budget]` assertion names.
+_READINGS = re.compile(r"first (\d+) ms, measured again (\d+) ms")
 
 
 def today() -> dt.date:
@@ -313,7 +318,17 @@ def request_matcher(spec: str) -> dict:
 
 
 def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
-    """The collection-level Postman test, as script lines."""
+    """The collection-level Postman test, as script lines.
+
+    A request over its limit is measured once more, and the assertion fails
+    only when both readings are over; its message names both. The second
+    reading resends the request as it was sent, so it is only taken where
+    resending changes nothing: a GET, HEAD or OPTIONS, or a write the server
+    refused with a 4xx other than 401 and 429 (a refused write changed no
+    data; those two feed Nextcloud's brute-force throttle). Any other write
+    keeps its single reading, and its assertion says so. This is hydra
+    ADR-124's re-measure rule, the same one first paint follows.
+    """
     scale = budget_ms / API_TARGET_MS
     rules = []
     for exc in exceptions:
@@ -335,8 +350,58 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
         "        if (hit) { limit = r.limit; note = ' (' + r.note + ')'; }",
         "        return hit;",
         "    });",
-        "    pm.test('[budget] ' + method + ' ' + path + ' answers within ' + limit + ' ms' + note, function () {",
-        "        pm.expect(pm.response.responseTime, name + ' took ' + pm.response.responseTime + ' ms').to.be.at.most(limit);",
+        "    var label = '[budget] ' + method + ' ' + path + ' answers within ' + limit + ' ms';",
+        "    var first = pm.response.responseTime;",
+        "    var code = pm.response.code;",
+        "    if (first <= limit) {",
+        "        pm.test(label + note, function () {",
+        "            pm.expect(first, name + ' took ' + first + ' ms').to.be.at.most(limit);",
+        "        });",
+        "        return;",
+        "    }",
+        "    var reads = ['GET', 'HEAD', 'OPTIONS'].indexOf(method) !== -1;",
+        "    var refused = code >= 400 && code < 500 && code !== 401 && code !== 429;",
+        "    if (!reads && !refused) {",
+        "        pm.test(label + ', one reading: ' + first + ' ms (a ' + method + ' that answered ' + code + ' is not sent twice)' + note, function () {",
+        "            pm.expect(first, name + ' took ' + first + ' ms').to.be.at.most(limit);",
+        "        });",
+        "        return;",
+        "    }",
+        "    // pm.request holds the headers as sent, the Authorization and Cookie",
+        "    // headers included. pm.sendRequest always adds the cookie jar's cookies",
+        "    // and stores the cookies it is answered with, so the jar is emptied for",
+        "    // the resend and put back afterwards: the resend carries exactly the",
+        "    // original's cookies and leaves the jar as the next request expects it.",
+        "    var again = pm.request.clone();",
+        "    again.auth = undefined;",
+        "    var url = pm.request.url.toString();",
+        "    var jar = pm.cookies.jar();",
+        "    function verdict(err, res) {",
+        "        var second = err || !res ? null : res.responseTime;",
+        "        var readings = 'first ' + first + ' ms, measured again ' + (second === null ? 'without an answer' : second + ' ms');",
+        "        pm.test(label + ', ' + readings + note, function () {",
+        "            pm.expect(second, name + ' took ' + first + ' ms and could not be measured again: ' + err).to.not.equal(null);",
+        "            pm.expect(second, name + ' took ' + first + ' ms, and ' + second + ' ms measured again').to.be.at.most(limit);",
+        "        });",
+        "    }",
+        "    jar.getAll(url, function (getErr, kept) {",
+        "        if (getErr) { pm.sendRequest(again, verdict); return; }",
+        "        var cookies = kept && typeof kept.all === 'function' ? kept.all() : [];",
+        "        jar.clear(url, function () {",
+        "            pm.sendRequest(again, function (err, res) {",
+        "                jar.clear(url, function () {",
+        "                    cookies.forEach(function (c) {",
+        "                        // The jar reports a session cookie with maxAge 0 and expires null; set",
+        "                        // back as such it would expire at once, or break the jar.",
+        "                        var back = { name: c.name, value: c.value, domain: c.domain, path: c.path,",
+        "                            secure: c.secure, httpOnly: c.httpOnly, hostOnly: c.hostOnly, extensions: c.extensions };",
+        "                        if (c.expires) { back.expires = c.expires; }",
+        "                        jar.set(url, back, function () {});",
+        "                    });",
+        "                    verdict(err, res);",
+        "                });",
+        "            });",
+        "        });",
         "    });",
         "})();",
     ]
@@ -371,14 +436,34 @@ def _execution_row(ex: dict) -> dict | None:
         return None
     request = ex.get("request") or {}
     budget = [a for a in ex.get("assertions") or [] if str(a.get("assertion", "")).startswith("[budget]")]
+    # Newman's JSON export overwrites a re-measured request's response with
+    # the resend's, so its first reading is read back from the assertion.
+    readings = [m for a in budget if (m := _READINGS.search(str(a.get("assertion", ""))))]
     return {
         "name": (ex.get("item") or {}).get("name", "?"),
         "method": request.get("method", "?"),
         "path": _url_path(request.get("url")),
         "status": response.get("code"),
-        "ms": int(response.get("responseTime") or 0),
+        "ms": int(readings[0].group(1)) if readings else int(response.get("responseTime") or 0),
         "over": any(a.get("error") for a in budget),
+        "again": int(readings[0].group(2)) if readings else None,
     }
+
+
+def unique_executions(run: dict) -> list[dict]:
+    """A run's executions, each once.
+
+    Newman's JSON export lists an execution again for every pm.sendRequest its
+    scripts make, under the same id.
+    """
+    seen, unique = set(), []
+    for ex in run.get("executions") or []:
+        key = ex.get("id") if isinstance(ex, dict) else None
+        if key is not None and key in seen:
+            continue
+        seen.add(key)
+        unique.append(ex)
+    return unique
 
 
 def read_exports(paths: list[Path]) -> list[dict]:
@@ -389,7 +474,7 @@ def read_exports(paths: list[Path]) -> list[dict]:
             run = json.loads(path.read_text(encoding="utf-8"))["run"]
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        rows.extend(r for r in map(_execution_row, run.get("executions") or []) if r is not None)
+        rows.extend(r for r in map(_execution_row, unique_executions(run)) if r is not None)
     return sorted(rows, key=lambda r: r["ms"], reverse=True)
 
 
@@ -404,6 +489,8 @@ def report(paths: list[Path], budget_ms: int) -> int:
     lines = ["| ms | verdict | status | request | name |", "|---:|---|---:|---|---|"]
     for r in shown:
         verdict = "OVER" if r["over"] else "ok"
+        if r.get("again") is not None:
+            verdict += f" (measured again: {r['again']} ms)"
         lines.append(f"| {r['ms']} | {verdict} | {r['status']} | {r['method']} {r['path']} | {r['name']} |")
     print("\n".join(lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
