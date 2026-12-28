@@ -11,7 +11,7 @@ on:
         # The shared runners are the bottleneck: pull requests into main ran
         # the full suite on every push and every update from main. Diff scope
         # keeps every required check present and runs the light variant.
-        description: "What this run checks. `auto` (default): `diff` for a pull request into main, a push to main (base: the previous tip; findings counted per changed line) and a published prerelease (-alpha, -beta, -rc; base: the app's previous release tag; per changed line), `full` for everything else (a stable release, a first release, schedule, workflow_dispatch, and the release path beta and stable*). Independently of the scope, the release tier (Playwright, Newman, journeydoc, the PHPUnit database matrix and full product, coverage guard, maintainability floor, SBOM) runs on a release, a full-scope pull request and a manual full run only. `diff`: static analysis, lint and the frontend linters on the changed files only, PHPUnit for the tests that cover the touched classes on one sqlite leg, the Hydra gates scoped to the diff, the audits only when a lockfile changed; no database matrix, shards, Newman, Playwright, coverage guard, maintainability floor or SBOM. `full`: everything, as before this input existed."
+        description: "What this run checks. `auto` (default): `diff` for a pull request into main (findings counted per changed line), a push to main (base: the previous tip; per changed line) and a published prerelease (-alpha, -beta, -rc; base: the app's previous release tag; per changed line), `full` for everything else (a stable release, a first release, schedule, workflow_dispatch, and the release path beta and stable*). Independently of the scope, the release tier (Playwright, Newman, journeydoc, the PHPUnit database matrix and full product, coverage guard, maintainability floor, SBOM) runs on a release event and a full-scope pull request (beta, stable*) only; not on a push, a schedule or a manual run. `diff`: static analysis, lint and the frontend linters on the changed files only, PHPUnit for the tests that cover the touched classes on one sqlite leg, the Hydra gates scoped to the diff, the audits only when a lockfile changed; no database matrix, shards, Newman, Playwright, coverage guard, maintainability floor or SBOM. `full`: everything, as before this input existed."
         required: false
         type: string
         default: "auto"
@@ -1331,10 +1331,10 @@ jobs:
             TESTS="*"
             SHARDS_OUT="${SHARDS_INPUT:-1}"
           fi
-          # A prerelease and a push to main count only findings on the lines
-          # the range changed; a pull request keeps its file-level verdict.
+          # A pull request into main, a push to main and a prerelease count
+          # only findings on the lines the range changed.
           PER_LINE=false
-          case "${EVENT:-}" in release|push) PER_LINE=true ;; esac
+          case "${EVENT:-}" in release|push|pull_request) PER_LINE=true ;; esac
 
           if [ "${CONSOLIDATE:-false}" = "true" ]; then
             PHP_TOOLS='["all"]'
@@ -1409,7 +1409,9 @@ jobs:
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/changed-lines"
           OUT="$RUNNER_TEMP/changed-lines/changed-lines.json"
-          if ! python3 .diff-lines-pkg/hydra-gates/scripts/lib/diff_lines.py lines "$BASE" "$HEAD_SHA" > "$OUT"; then
+          # From the merge base: a pull request's base may have moved on.
+          MB="$(git merge-base "$BASE" "$HEAD_SHA" 2>/dev/null || echo "$BASE")"
+          if ! python3 .diff-lines-pkg/hydra-gates/scripts/lib/diff_lines.py lines "$MB" "$HEAD_SHA" > "$OUT"; then
             echo "::warning::The changed lines over ${BASE:0:12}..${HEAD_SHA:0:12} could not be read, so this run counts every finding in the changed files, as a pull request does."
             echo "per_line=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -1432,9 +1434,8 @@ jobs:
       # and full PHP x Nextcloud product, the coverage guard, the
       # maintainability floor and SBOM run on a published release, every
       # prerelease and every stable one, and nowhere else on a schedule or a
-      # push (Ruben, 28 Dec 2026). Two shapes keep it as before: a pull
-      # request into beta or stable* (the release path, full scope) and a
-      # manual run with scope full, the deliberate ask.
+      # push or a manual run (Ruben, 28 Dec 2026). A pull request into beta
+      # or stable* (the release path, full scope) keeps it as before.
       - name: Does the release tier run?
         id: tier
         env:
@@ -1444,11 +1445,11 @@ jobs:
           set -u
           case "${EVENT:-}" in
             release) T=true; WHY="a published release runs the release tier." ;;
-            pull_request|workflow_dispatch)
+            pull_request)
               if [ "${SCOPE:-full}" = "full" ]; then
-                T=true; WHY="a full-scope ${EVENT} (a pull request on the release path, or a manual run) runs the release tier."
+                T=true; WHY="a full-scope pull request (into beta or stable*, the release path) runs the release tier."
               else
-                T=false; WHY="the release tier runs on a release; this ${EVENT} checks the diff."
+                T=false; WHY="the release tier runs on a release; this pull request checks the diff."
               fi
               ;;
             *) T=false; WHY="the release tier runs on a release only, not on a ${EVENT:-run of this kind}." ;;
@@ -1655,7 +1656,7 @@ jobs:
                   emit_e2e true "this pull request targets \`${BASE_REF}\`, which is on the release path (ADR-145)."
                   ;;
                 *)
-                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This pull request targets \`${BASE_REF:-an unnamed branch}\`, so they run on the way into \`beta\` and \`stable*\`. Run them locally (npx playwright test, npm run test:newman) or dispatch Code Quality from the Actions tab."
+                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This pull request targets \`${BASE_REF:-an unnamed branch}\`, so they run on the way into \`beta\` and \`stable*\`. Run them locally (npx playwright test, npm run test:newman)."
                   ;;
               esac
               ;;
@@ -1665,7 +1666,7 @@ jobs:
                   emit_e2e true "this push is to \`${REF#refs/*/}\`, which is on the release path (ADR-145)."
                   ;;
                 *)
-                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This is a push to \`${REF#refs/heads/}\`, which is development traffic, so they run on the way into \`beta\` and \`stable*\`. Run them locally or dispatch Code Quality from the Actions tab."
+                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This is a push to \`${REF#refs/heads/}\`, which is development traffic, so they run on the way into \`beta\` and \`stable*\`. Run them locally."
                   ;;
               esac
               ;;

@@ -3,9 +3,9 @@
 """Self-test for the release tier in quality.yml.
 
 Runs the shipped `run:` script of the `changes` job's `tier` step per event:
-a release runs the release tier; a schedule, a push and a pull request into
-main do not; a full-scope pull request (the beta and stable* release path)
-and a manual full run keep it. Then reads every heavy job and step and
+a release runs the release tier; a schedule, a push, a manual run and a
+pull request into main do not; a full-scope pull request (the beta and
+stable* release path) keeps it. Then reads every heavy job and step and
 asserts each one keys on `release_tier`, and that the census and the
 PHPUnit database matrix do too, so a heavy leg cannot drift back onto the
 scope.
@@ -52,7 +52,7 @@ for event, scope, want in [
     ("push", "full", "false"),          # push to stable*
     ("pull_request", "diff", "false"),  # pull request into main
     ("pull_request", "full", "true"),   # pull request into beta or stable*, as before
-    ("workflow_dispatch", "full", "true"),
+    ("workflow_dispatch", "full", "false"),  # a manual run: only a release event runs it
     ("workflow_dispatch", "diff", "false"),
 ]:
     got = tier(event, scope)
