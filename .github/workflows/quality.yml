@@ -7098,6 +7098,22 @@ jobs:
           # printed a count it did not honour.
           echo "NEWMAN_EXPECTED=$COLLECTIONS" >> "$GITHUB_ENV"
 
+      # SIGN IN WITH A TOKEN, NOT THE LOGIN PASSWORD (.github#1314). Basic auth
+      # with the login password makes Nextcloud hash it on every request, so the
+      # ADR-124 request budget measured the hash. This mints an app password for
+      # admin and for every account the seed created, masks each one and hands
+      # them to Newman as `admin_app_password` and `<uid>_app_password`
+      # (and to later steps as ADMIN_APP_PASSWORD / <UID>_APP_PASSWORD).
+      # Collections move to them app by app; `admin_password` stays set, for the
+      # core endpoints in hydra-gates/scripts/lib/real_password_endpoints.json.
+      # Not fatal while no collection depends on it: a failure is a warning.
+      - name: Mint app passwords for the tests
+        run: |
+          python3 gates/hydra-gates/scripts/lib/mint_app_passwords.py \
+            --server "$GITHUB_WORKSPACE/server" \
+            --newman-args "$RUNNER_TEMP/newman-app-passwords" \
+            || echo "::warning::Could not mint every app password; Newman runs with the variables it could get."
+
       - name: Run Newman tests
         run: |
           cd server/apps/${{ inputs.app-name }}/${{ inputs.newman-collection-path }}
@@ -7129,6 +7145,12 @@ jobs:
             fi
           else
             ENV_ARGS='--env-var "base_url=http://localhost:8080" --env-var "admin_user=admin" --env-var "admin_password=admin"'
+          fi
+          # The app passwords minted above; --env-var wins over an environment file.
+          if [ -f "$RUNNER_TEMP/newman-app-passwords" ]; then
+            while IFS= read -r pair; do
+              [ -n "$pair" ] && ENV_ARGS="$ENV_ARGS --env-var \"$pair\""
+            done < "$RUNNER_TEMP/newman-app-passwords"
           fi
 
           # RUN EVERY COLLECTION UNDER THE PATH, NOT ONLY ITS TOP DIRECTORY.
