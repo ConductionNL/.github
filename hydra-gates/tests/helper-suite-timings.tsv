@@ -32,6 +32,7 @@ test_check_js_call_sites.py	0
 test_check_license_triangle.py	0
 test_check_link_text.py	1
 test_check_listener_placement.py	0
+test_check_login_password_use.py	0
 test_check_manifest.sh	5
 test_check_manifest_ajv_collapse.js	1
 test_check_manifest_copy_style.py	1
