@@ -273,13 +273,22 @@ class MeasureAgainTest(unittest.TestCase):
         self.assertIn("req took 420 ms, and 380 ms measured again", result["message"])
 
     def test_a_write_that_changed_data_is_not_sent_twice(self):
-        for method, code in (("POST", 201), ("PUT", 200), ("DELETE", 204), ("PATCH", 200), ("POST", 500)):
+        for method, code in (("POST", 201), ("DELETE", 204), ("PATCH", 200), ("POST", 500), ("PUT", 500)):
             with self.subTest(method=method, code=code):
                 out = self.run_script(method=method, code=code, first=420, second=10)
                 self.assertEqual(out["sent"], [])
                 [result] = out["tests"]
                 self.assertFalse(result["passed"])
                 self.assertIn(f"one reading: 420 ms (a {method} that answered {code} is not sent twice)", result["name"])
+
+    def test_a_put_that_succeeded_is_measured_again(self):
+        for code, second, passed in ((200, 90, True), (204, 90, True), (200, 380, False)):
+            with self.subTest(code=code, second=second):
+                out = self.run_script(method="PUT", code=code, first=420, second=second)
+                self.assertEqual(len(out["sent"]), 1)
+                [result] = out["tests"]
+                self.assertEqual(result["passed"], passed)
+                self.assertIn(f"first 420 ms, measured again {second} ms", result["name"])
 
     def test_a_refused_write_is_measured_again_except_401_and_429(self):
         for code in (400, 403, 404, 409):

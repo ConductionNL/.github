@@ -7198,7 +7198,9 @@ jobs:
               except (OSError, ValueError, KeyError, TypeError):
                   continue
               read += 1
-              for ex in run.get("executions") or []:
+              # A request the budget measured again is listed twice under one id.
+              unique = {ex.get("id", i): ex for i, ex in enumerate(run.get("executions") or [])}.values()
+              for ex in unique:
                   for a in ex.get("assertions") or []:
                       if not a.get("error") or a.get("skipped"):
                           continue
@@ -7280,7 +7282,9 @@ jobs:
                   run_data = json.loads(path.read_text(encoding="utf-8"))["run"]
                   stats = run_data["stats"]
                   assertions = stats["assertions"]
-                  skipped_here = sum(bool(a.get("skipped")) for ex in run_data.get("executions") or []
+                  # A request the budget measured again is listed twice under one id.
+                  unique = {ex.get("id", i): ex for i, ex in enumerate(run_data.get("executions") or [])}.values()
+                  skipped_here = sum(bool(a.get("skipped")) for ex in unique
                                      for a in ex.get("assertions") or [])
               except (OSError, ValueError, KeyError, TypeError, AttributeError):
                   continue

@@ -323,10 +323,12 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
     A request over its limit is measured once more, and the assertion fails
     only when both readings are over; its message names both. The second
     reading resends the request as it was sent, so it is only taken where
-    resending changes nothing: a GET, HEAD or OPTIONS, or a write the server
-    refused with a 4xx other than 401 and 429 (a refused write changed no
-    data; those two feed Nextcloud's brute-force throttle). Any other write
-    keeps its single reading, and its assertion says so. This is hydra
+    resending changes nothing: a GET, HEAD or OPTIONS; a PUT that succeeded
+    (HTTP PUT is idempotent: the same PUT again stores the same state); or a
+    write the server refused with a 4xx other than 401 and 429 (a refused
+    write changed no data; those two feed Nextcloud's brute-force throttle).
+    A POST, PATCH or DELETE that changed data keeps its single reading, and
+    its assertion says so (Ruben, 28 Dec 2026). This is hydra
     ADR-124's re-measure rule, the same one first paint follows.
     """
     scale = budget_ms / API_TARGET_MS
@@ -361,7 +363,8 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
         "    }",
         "    var reads = ['GET', 'HEAD', 'OPTIONS'].indexOf(method) !== -1;",
         "    var refused = code >= 400 && code < 500 && code !== 401 && code !== 429;",
-        "    if (!reads && !refused) {",
+        "    var storedPut = method === 'PUT' && code >= 200 && code < 300;",
+        "    if (!reads && !refused && !storedPut) {",
         "        pm.test(label + ', one reading: ' + first + ' ms (a ' + method + ' that answered ' + code + ' is not sent twice)' + note, function () {",
         "            pm.expect(first, name + ' took ' + first + ' ms').to.be.at.most(limit);",
         "        });",
