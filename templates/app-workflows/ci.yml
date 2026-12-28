@@ -11,9 +11,11 @@ on:
     # ready_for_review: leaving draft starts the full run (ADR-144). A draft
     # itself runs no CI.
     types: [opened, synchronize, reopened, ready_for_review]
-  # The nightly run and a manual run check everything. Pull requests into
-  # main, pushes to main and a published release check only what changed
-  # against their base; a release's base is the previous release tag
+  # A stable release, the nightly run and a manual run check the whole tree.
+  # Pull requests into main, pushes to main and a published prerelease check
+  # only what changed against their base (a prerelease's base is the previous
+  # release tag); pushes and prereleases count findings per changed line. The
+  # release tier (Playwright, Newman, the database matrix) runs on releases
   # (quality.yml `scope: auto`).
   release:
     types: [published]
