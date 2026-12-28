@@ -2091,7 +2091,12 @@ jobs:
                   mapfile -t LIB < <(sort -u <(printf '%s\n' "${CHANGED_LIB[@]}") "$RUNNER_TEMP/php-traits.txt")
                 fi
                 [ "$PL" = true ] && { pl phpstan on_lib phpstan --error-format=json --no-progress; return $?; }
-                on_lib phpstan || return $?
+                # Changed files that all sit in phpstan's excludePaths leave it
+                # nothing to analyse: that is nothing to examine, not a failure.
+                local prc=0
+                on_lib phpstan > "$RUNNER_TEMP/phpstan-diff.log" 2>&1 || prc=$?
+                cat "$RUNNER_TEMP/phpstan-diff.log"
+                [ "$prc" -eq 0 ] || grep -q 'No files found to analyse' "$RUNNER_TEMP/phpstan-diff.log" || return "$prc"
                 return 0
               fi
               composer phpstan || return $?
