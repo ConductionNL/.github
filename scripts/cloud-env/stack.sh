@@ -194,6 +194,16 @@ if ! php "$NC/occ" status --output=json 2>/dev/null | grep -q '"installed":true'
 	php "$NC/occ" config:system:set memcache.local --value='\OC\Memcache\APCu' >/dev/null 2>&1
 fi
 
+# 1b. No first-run wizard: its dialog covers every page and swallows the clicks of a browser test. Also no
+#     update notifications: its job waits about 140 seconds on the update server and, next to the cron loop that flow
+#     tests need, keeps SQLite locked ("database is locked" on writes). Disabling an app that is already disabled (or
+#     not shipped) changes nothing, so this runs on every setup.
+for wizard_app in firstrunwizard recommendations updatenotification; do
+	if php "$NC/occ" app:list --enabled 2>/dev/null | grep -q " $wizard_app:"; then
+		php "$NC/occ" app:disable "$wizard_app" >/dev/null 2>&1 || warn "$wizard_app not disabled"
+	fi
+done
+
 # 2. OpenRegister: the session's own checkout when it is built, else the latest release tarball.
 if ! php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:'; then
 	OR_SRC=""
