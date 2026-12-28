@@ -14418,6 +14418,66 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-126: login-password-use
+# GATE 126 — login-password-use  (WARNING FIRST, .github#1314)
+#
+# Nextcloud hashes the login password on every request that sends it, so a
+# Newman request or a Playwright API call signed with it measures the hash and
+# not the app (ADR-124 budgets). quality.yml mints an app password for every
+# test account; a test signs in with it everywhere except the core endpoints
+# listed in lib/real_password_endpoints.json. The browser signs in once in
+# global setup. See scripts/lib/check_login_password_use.py.
+#
+# FULL-TREE: the subject is how the committed tests authenticate, not the diff.
+# Reports as a warning until an app opts in with
+# HYDRA_GATE_LOGIN_PASSWORD_USE_BLOCKING=1, because every fleet app still signs
+# in with the login password until its own migration PR lands.
+# ---------------------------------------------------------------------------
+_lp_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-login-password-use.log
+: > "${_lp_log}"
+_lp_helper="${SCRIPT_DIR}/lib/check_login_password_use.py"
+if [ ! -f "${_lp_helper}" ]; then
+    _skip 126 "login-password-use" wiring "check_login_password_use.py not found at ${_lp_helper}, so no test's sign-in was checked by this run."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 126 "login-password-use" wiring "python3 is not on PATH, so no test's sign-in was checked by this run."
+else
+    set +e
+    python3 "${_lp_helper}" . > "${_lp_log}" 2>&1
+    _lp_rc=$?
+    set +e
+    _lp_why=$(tail -3 "${_lp_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_lp_rc}" in
+        0)
+            if _helper_finished "${_lp_log}" '^\[gate-126\] login-password-use: checked [0-9]+ request'; then
+                grep -E '^\[gate-126\] login-password-use: checked' "${_lp_log}"
+                _pass 126 "login-password-use"
+            else
+                _skip 126 "login-password-use" wiring "check_login_password_use.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_lp_why:-<empty>}. See ${_lp_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_lp_log}" '^\[gate-126\] login-password-use: FAIL: [0-9]+ finding'; then
+                grep -E '^  [A-Z][0-9]' "${_lp_log}" 2>/dev/null
+                _lp_n=$(sed -n 's/^\[gate-126\] login-password-use: FAIL: \([0-9]*\) finding.*/\1/p' "${_lp_log}" | tail -1)
+                if [ "${HYDRA_GATE_LOGIN_PASSWORD_USE_BLOCKING:-0}" = "1" ]; then
+                    _fail 126 "login-password-use" "${_lp_n:-1} test sign-in(s) use the login password instead of the app password. Each is named above. See ${_lp_log}"
+                else
+                    _warn 126 "login-password-use" "${_lp_n:-1} test sign-in(s) use the login password instead of the app password. Report-only: set HYDRA_GATE_LOGIN_PASSWORD_USE_BLOCKING=1 for this repo once it is migrated. See ${_lp_log}"
+                fi
+            else
+                _skip 126 "login-password-use" wiring "check_login_password_use.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_lp_why:-<empty>}. See ${_lp_log}."
+            fi
+            ;;
+        4)
+            _skip 126 "login-password-use" na "this repo commits no Postman collection and no Playwright test, so no test signs in."
+            ;;
+        *)
+            _skip 126 "login-password-use" wiring "check_login_password_use.py exited ${_lp_rc} without a verdict, so nothing is verified by this run. Checker output: ${_lp_why:-<empty>}. See ${_lp_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # GATE 117 — l10n-source-coverage  (WARNING ONLY, launch 2026-09-19)
 #
 # A user-visible string with no key in l10n/en.json renders its source text to
