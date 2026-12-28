@@ -44,6 +44,8 @@ if ! curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1; then
 	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 && break; sleep 1; done
 fi
 curl -s "http://127.0.0.1:$PORT/status.php"; echo
+# Say so when OpenRegister is missing: every app built on it answers 404 on its routes then.
+php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:' || echo "serve: openregister is not enabled; run $ST/enable-app.sh openregister <checkout>"
 SERVE
 
 cat > "$ST/enable-app.sh" <<'ENABLE'
@@ -205,10 +207,17 @@ if ! php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:'; th
 		if [ -n "$TAG" ] && [ "$TAG" != null ] &&
 			curl -sfL "https://github.com/ConductionNL/openregister/releases/download/$TAG/openregister-${TAG#v}.tar.gz" | tar xz -C "$ST"; then
 			OR_SRC=$ST/openregister
-		else
-			warn "no built openregister checkout and the release download failed"
 		fi
 	fi
+	# Last resort: a shallow clone of main with its PHP dependencies. The API needs no js/ build.
+	if [ -z "$OR_SRC" ] && git clone -q --depth 1 --single-branch --branch main https://github.com/ConductionNL/openregister "$ST/openregister-main" 2>/dev/null; then
+		[ -n "$PAT" ] && [ -z "$COMPOSER_AUTH" ] && COMPOSER_AUTH="{\"github-oauth\":{\"github.com\":\"$PAT\"}}" && export COMPOSER_AUTH
+		if (cd "$ST/openregister-main" && composer install --no-dev --no-scripts --no-interaction -q); then
+			OR_SRC=$ST/openregister-main
+		fi
+	fi
+	[ -n "$OR_SRC" ] || warn "no built openregister checkout, the release download failed and so did a clone of main"
+
 	if [ -z "$OR_SRC" ] || ! "$ST/enable-app.sh" openregister "$OR_SRC" >/dev/null 2>&1; then
 		warn "openregister not enabled"
 	fi
