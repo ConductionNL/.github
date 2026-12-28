@@ -119,8 +119,8 @@ check("  ... prerelease: whole PHPUnit suite, 4 shards, per line",
       {"scope": "diff" if (kv.get("phpunit_tests"), kv.get("shards"), kv.get("per_line")) == ("*", "4", "true")
        else "got %r" % ((kv.get("phpunit_tests"), kv.get("shards"), kv.get("per_line")),), "diff_base": s[0]}, "diff", s[0])
 kv = run(d, EVENT="pull_request", BASE_REF="main", BASE_SHA=s[0], HEAD_SHA=s[1])
-check("  ... pull request into main: file-level, one shard",
-      {"scope": "diff" if (kv.get("per_line"), kv.get("shards")) == ("false", "1") else "got %r" % ((kv.get("per_line"), kv.get("shards")),),
+check("  ... pull request into main: per line, one shard",
+      {"scope": "diff" if (kv.get("per_line"), kv.get("shards")) == ("true", "1") else "got %r" % ((kv.get("per_line"), kv.get("shards")),),
        "diff_base": kv.get("diff_base")}, "diff", s[0])
 kv = run(d, EVENT="push", REF="refs/heads/main", BEFORE=s[0], HEAD_SHA=s[1])
 check("  ... push to main: per line",
@@ -169,6 +169,37 @@ check("  ... a push with the same change widens to the whole tree",
       {"scope": "diff" if kv.get("php_files") == "*" else "php_files=%r" % kv.get("php_files"),
        "diff_base": kv.get("diff_base")}, "diff", s[0])
 shutil.rmtree(d, ignore_errors=True)
+
+# A pull request whose target moved on after it branched: the changed lines
+# come from the merge base, so the target's own change is not the PR's.
+d = tempfile.mkdtemp()
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True, text=True).stdout.strip()
+g("init", "-q", "-b", "main")
+os.makedirs(os.path.join(d, "lib"))
+open(os.path.join(d, "lib/A.php"), "w").write("1\n2\n3\n4\n")
+g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+g("checkout", "-q", "-b", "feature")
+open(os.path.join(d, "lib/A.php"), "w").write("1\n2\nTHREE\n4\n")
+g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "pr")
+pr_head = g("rev-parse", "HEAD")
+g("checkout", "-q", "main")
+open(os.path.join(d, "lib/A.php"), "w").write("ONE\n2\n3\n4\n")
+g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "main moved")
+main_tip = g("rev-parse", "HEAD")
+g("checkout", "-q", pr_head)
+pkg = os.path.join(d, ".diff-lines-pkg/hydra-gates/scripts/lib")
+os.makedirs(pkg)
+shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../hydra-gates/scripts/lib/diff_lines.py"), pkg)
+lines_script = next(s["run"] for s in steps if s.get("id") == "lines")
+tmp = tempfile.mkdtemp()
+subprocess.run(["bash", "-c", lines_script], cwd=d, capture_output=True, text=True,
+               env=dict(os.environ, BASE=main_tip, HEAD_SHA=pr_head, RUNNER_TEMP=tmp,
+                        GITHUB_OUTPUT=os.path.join(tmp, "out"), GITHUB_STEP_SUMMARY=os.devnull))
+import json as _json
+got = _json.load(open(os.path.join(tmp, "changed-lines", "changed-lines.json")))
+check("pull request into a moved main: changed lines from the merge base",
+      {"scope": "diff" if got == {"lib/A.php": [[3, 3]]} else "lines=%r" % got, "diff_base": "x"}, "diff", "x")
+shutil.rmtree(d, ignore_errors=True); shutil.rmtree(tmp, ignore_errors=True)
 
 if control:
     if fails:
