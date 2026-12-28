@@ -8801,6 +8801,30 @@ jobs:
       # spec-coverage threshold, skip discipline, the installs) still fails
       # the job and still blocks. A suite that hangs to `timeout-minutes` ends
       # the job `cancelled`, and that blocks too: a hang is not a test result.
+      # SIGN IN WITH A TOKEN, NOT THE LOGIN PASSWORD (.github#1314): the same
+      # helper the Newman job runs. It exports ADMIN_APP_PASSWORD and one
+      # <UID>_APP_PASSWORD per seeded account, masked, so a suite's API calls
+      # (`request`, httpCredentials) can use a token and stop paying the
+      # password hash on every request. ADMIN_PASSWORD stays exported for the
+      # browser login and the core endpoints in real_password_endpoints.json.
+      # Not fatal while no suite depends on it: a failure is a warning.
+      - name: Checkout the app-password helper
+        if: ${{ inputs.e2e-server != 'none' }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: token-helper
+          sparse-checkout: hydra-gates/scripts/lib
+
+      - name: Mint app passwords for the tests
+        if: ${{ inputs.e2e-server != 'none' }}
+        run: |
+          python3 token-helper/hydra-gates/scripts/lib/mint_app_passwords.py \
+            --server "$GITHUB_WORKSPACE/server" \
+            || echo "::warning::Could not mint every app password; the suite runs with the variables it could get."
+
       - name: Run Playwright tests
         id: suite
         continue-on-error: ${{ !inputs.e2e-blocking }}
