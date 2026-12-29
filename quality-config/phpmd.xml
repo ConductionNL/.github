@@ -66,7 +66,12 @@
     </rule>
     <rule ref="rulesets/cleancode.xml/IfStatementAssignment"/>
     <rule ref="rulesets/cleancode.xml/DuplicatedArrayKey"/>
-    <rule ref="rulesets/cleancode.xml/MissingImport"/>
+    <!-- A global class such as #[\Override] or \DateTime needs no use statement: a namespaced class without one is still reported. -->
+    <rule ref="rulesets/cleancode.xml/MissingImport">
+        <properties>
+            <property name="ignore-global" value="true"/>
+        </properties>
+    </rule>
     <rule ref="rulesets/cleancode.xml/UndefinedVariable"/>
     <rule ref="rulesets/cleancode.xml/ErrorControlOperator"/>
 
