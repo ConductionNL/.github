@@ -64,7 +64,13 @@ class RenderTest(unittest.TestCase):
         doc = yaml.safe_load(self.files['release.yml'])
         self.assertEqual(doc[True]['release'], {'types': ['published']})
         job = doc['jobs']['release']
-        self.assertEqual(job['if'], "github.event_name == 'release'")
+        # A dev prerelease is published with the organisation token so its
+        # release event starts ci.yml's release tier (.github#1330); it is not
+        # a release to cut again, so the job skips `-dev.` tags.
+        self.assertEqual(
+            job['if'],
+            "github.event_name == 'release' && !contains(github.event.release.tag_name, '-dev.')",
+        )
         self.assertIn("'-beta.') && 'beta'", job['with']['release-type'])
         self.assertIn("'-rc.') && 'rc'", job['with']['release-type'])
 
