@@ -1772,14 +1772,26 @@ jobs:
         if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
+      # The changed PHP files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed PHP files to a file
+        run: |
+          cat > "$RUNNER_TEMP/php-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.php_files) }}
+          FILESEOF
+
       # Inputs the diff-scoped psalm and phpstan runs need beyond the changed
       # files, written to RUNNER_TEMP. A step of their own keeps the run step
       # below under the size tripwire (scripts/assert-run-steps-resolvable.py).
       - name: Prepare diff-scope inputs
         if: ${{ needs.changes.outputs.php_run != 'false' && needs.changes.outputs.scope == 'diff' && needs.changes.outputs.php_files != '*' }}
         env:
-          PHP_FILES: ${{ needs.changes.outputs.php_files }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
+          if [ "${SCOPE:-full}" = "diff" ]; then PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"; fi
           mapfile -t LIB < <(printf '%s\n' "${PHP_FILES:-}" | grep '^lib/' || true)
           [ "${#LIB[@]}" -gt 0 ] || exit 0
           # PHPStan counts a trait's reads of a private property or constant
@@ -1849,9 +1861,9 @@ jobs:
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           PHP_RUN: ${{ needs.changes.outputs.php_run }}
-          PHP_FILES: ${{ needs.changes.outputs.php_files }}
           PER_LINE: ${{ needs.changes.outputs.per_line }}
         run: |
+          if [ "${SCOPE:-full}" = "diff" ]; then PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"; fi
           # Diff scope: each tool examines the changed files only. The static
           # analysers read lib/, as the full run does; `*` means the whole tree
           # because tool or CI configuration changed.
@@ -1898,6 +1910,8 @@ jobs:
                   *"phpmd analyze"*) paths="${LIB[*]}" ;;
                   *) paths="$(IFS=,; echo "${LIB[*]}")" ;;
                 esac
+                # Over 128 KiB one bash argument cannot start.
+                [ "${#paths}" -le 100000 ] || { composer phpmd || return $?; return 0; }
                 PATH="$PWD/vendor/bin:$PATH" bash -c "${script// lib / $paths }" || return $?
                 ;;
               *)
@@ -2629,6 +2643,17 @@ jobs:
         if: ${{ needs.changes.outputs.frontend_run != 'false' }}
         run: npm ci
 
+      # The changed frontend files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed frontend files to a file
+        run: |
+          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.frontend_files) }}
+          FILESEOF
+
       # A prerelease and a push to main count only findings on the lines
       # the range changed (the `changes` job's per_line and changed-lines).
       - name: Fetch the diff-line classifier
@@ -2652,9 +2677,10 @@ jobs:
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           FE_RUN: ${{ needs.changes.outputs.frontend_run }}
-          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
           PER_LINE: ${{ needs.changes.outputs.per_line }}
         run: |
+          # Diff scope: the changed files, from the file the step before wrote.
+          if [ "${SCOPE:-full}" = "diff" ]; then FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"; fi
           # Diff scope: the linters examine the changed files only (paths
           # relative to frontend-path), inside the directories the fleet's lint
           # scripts cover; `*` means the whole tree because tool or CI
@@ -3394,6 +3420,18 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: npm ci
 
+      # The changed frontend files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed frontend files to a file
+        if: steps.detect.outputs.run == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.frontend_files) }}
+          FILESEOF
+
       # Diff scope runs the tests related to the changed modules through the
       # runner's own related-file mode (vitest `related`, jest
       # `--findRelatedTests`); a script that uses neither runs in full.
@@ -3402,8 +3440,9 @@ jobs:
         env:
           SCRIPT: ${{ steps.detect.outputs.script }}
           SCOPE: ${{ needs.changes.outputs.scope }}
-          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
         run: |
+          # Diff scope: the changed files, from the file the step before wrote.
+          if [ "${SCOPE:-full}" = "diff" ]; then FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"; fi
           if [ "${SCOPE:-full}" != "diff" ] || [ "${FE_FILES:-}" = "*" ]; then
             npm run "$SCRIPT"
             exit

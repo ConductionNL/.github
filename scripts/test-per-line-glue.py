@@ -96,7 +96,10 @@ def run(job, tool, files_var, files, per_line, line):
     try:
         env = dict(os.environ, SCOPE="diff", PER_LINE=per_line, FINDING_LINE=str(line), RUNNER_TEMP=tmp,
                    GITHUB_WORKSPACE=d, PATH=os.path.join(d, ".bin") + os.pathsep + os.environ["PATH"])
-        env[files_var] = files
+        # As the "Write the changed ... files to a file" step leaves them.
+        name = "php-files.json" if files_var == "PHP_FILES" else "frontend-files.json"
+        with open(os.path.join(tmp, name), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(files) + "\n")
         env["PHP_RUN" if job == "php-quality" else "FE_RUN"] = "true"
         p = subprocess.run(["bash", "-e", "-c", fill(step(job), tool)], cwd=d, env=env, capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
