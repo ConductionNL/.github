@@ -11226,9 +11226,9 @@ jobs:
             # base was simply wrong.
             #
             # So for a promotion the base is the branch being promoted FROM.
-            # That keeps the gates real rather than skipping them: a hotfix
+            # That keeps the gates real rather than skipping them: a promotion
             # carrying genuinely new code still shows that code in the diff
-            # against beta, and is still judged on it. What disappears is only
+            # against its source, and is still judged on it. What disappears is only
             # the re-litigation of commits that already passed.
             IS_PROMOTION=no
             case "${PR_HEAD_REF:-}" in
@@ -11249,8 +11249,15 @@ jobs:
               # commits, is NOT matched. That targets development as ordinary
               # work and must keep being judged against it.
               development|beta|release/beta-to-main-*) IS_PROMOTION=yes ;;
-              # A hotfix into `main` is cut from `beta` (the release line) and
-              # is a promotion of that line plus the fix, so `beta` is its base.
+              # A hotfix into `main` is NOT a promotion either. Since
+              # 24 Dec 2026 `beta` and `development` are read-only and a
+              # hotfix is cut from `main` itself, so it carries only the fix
+              # and `main` is its base. Judging it against `beta` asks what
+              # main gained since beta froze, which is every merge since.
+              # Measured 2026-12-26 on portaliq#5251 (hotfix/... -> main, a
+              # one-line test change): 6806 changed files against beta,
+              # gate-16 reported 338 methods missing @spec and gate-122
+              # 2753 maintainability units, none of them in the pull request.
               #
               # A hotfix into `beta` is NOT a promotion: it is cut from `beta`
               # itself and carries only the fix. Judging it against
@@ -11264,11 +11271,6 @@ jobs:
               # beta had already cleared and the pull request did not touch.
               # The same branch judged against `beta` reports one changed
               # file and passes both gates. So the target stays the base.
-              hotfix/*)
-                case "${BASE_REF:-}" in
-                  main) IS_PROMOTION=yes ;;
-                esac
-                ;;
             esac
 
             if [ "$IS_PROMOTION" = yes ]; then
