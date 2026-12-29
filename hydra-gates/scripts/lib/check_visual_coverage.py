@@ -378,7 +378,12 @@ def discover_new_pages(app_dir: Path, added: set[str]) -> list[dict]:
             if _is_child_component(rel, manifest_pages, imported_non_router,
                                    referenced_by_router):
                 continue
-            pages[rel] = {"path": rel, "id": Path(rel).stem, "source": "dir"}
+            # A page the manifest ALSO declares is reached by its manifest
+            # id (`/apps/<app>/<id>`), so that id is the needle an e2e test
+            # carries; the stem stays a needle in is_covered() either way.
+            pages[rel] = {"path": rel,
+                          "id": manifest_pages.get(rel, Path(rel).stem),
+                          "source": "dir"}
     # 2. Manifest type:"page" entries whose component file was ADDED. A manifest
     #    page is ALWAYS in scope — it is routable by declaration.
     for rel, page_id in manifest_pages.items():

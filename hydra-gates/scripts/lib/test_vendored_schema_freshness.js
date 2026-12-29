@@ -48,6 +48,11 @@ try {
 	console.log('== the vendored copy declares a version ==')
 	check(`vendored schema has a version (${vendored})`, typeof vendored === 'string')
 
+	console.log('== the vendored copy is not older than the library the apps pin ==')
+	const pinned = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'test-fixtures', 'pinned-library', 'schema-version.json'), 'utf8'))
+	const pinnedRun = run(['--published', schemaFile('pinned.json', pinned.schemaVersion), '--strict'])
+	check(`vendored ${vendored} is at least ${pinned.schemaVersion}, the schema ${pinned.package} ${pinned.packageVersion} ships`, pinnedRun.status === 0)
+
 	console.log('== CLI ==')
 	const newer = schemaFile('newer.json', '999.0.0')
 	let r = run(['--published', newer])

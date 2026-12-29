@@ -1159,6 +1159,10 @@ def _strip_code_refs(node: Any) -> Any:
     return node
 
 
+# Keywords whose value maps a NAME to a schema, so its keys are not keywords.
+_NAME_MAPS = ("properties", "patternProperties", "definitions", "$defs")
+
+
 def _drop_refs(node: Any) -> Any:
     """Normalise an OpenAPI-flavoured schema into something jsonschema can judge.
 
@@ -1180,7 +1184,20 @@ def _drop_refs(node: Any) -> Any:
     Translated to `type: [T, "null"]`, which is what the keyword means.
     """
     if isinstance(node, dict):
-        out = {k: _drop_refs(v) for k, v in node.items() if k != "$ref"}
+        # 🔴 THE KEYS OF `properties` ARE NAMES, NOT KEYWORDS. A property named
+        # `type`, `nullable` or `required` is a schema like any other, but the
+        # keyword clean-up below dropped it as builder noise, so an object with
+        # `additionalProperties: false` was then refused for carrying it
+        # ("'type' was unexpected" on openregister's termRule.matchRules).
+        # Only the values of a name map are schemas; the map itself is not.
+        out = {}
+        for k, v in node.items():
+            if k == "$ref":
+                continue
+            if k in _NAME_MAPS and isinstance(v, dict):
+                out[k] = {name: _drop_refs(sub) for name, sub in v.items()}
+            else:
+                out[k] = _drop_refs(v)
 
         # 🔴 `required: true` ON A PROPERTY IS OPENAPI 2.0, NOT JSON SCHEMA,
         # where `required` is an ARRAY on the parent object. jsonschema reports

@@ -26,6 +26,14 @@ report <export.json>...
     Prints the per-request time table from Newman JSON exports, slowest first,
     and appends it to $GITHUB_STEP_SUMMARY when requests are over budget.
 
+A request over its limit is measured once more where resending it changes no
+data, and fails only when both readings are over (see ``build_test_script``).
+A budget file marks a POST that changes no data (a validation, preview or dry
+run) under ``changesNoData``: ``{"request": "POST /path/*", "reason": "..."}``,
+matched like an exception's ``request``. It marks a read whose resend does
+change something (a gateway call that is logged, paced or counted) under
+``changesData``, the same shape, and that read keeps its single reading.
+
 Exit codes for ``check``: 0 pass, 1 findings, 2 error, 4 not applicable.
 """
 from __future__ import annotations
@@ -64,6 +72,8 @@ _DIRECT_NEWMAN = re.compile(r"^(?!\s*#).*\bnewman\s+run\b", re.MULTILINE)
 # with this helper's `inject` holds its requests to the budget just the same.
 _INJECTS_BUDGET = re.compile(r"^(?!\s*#).*(?:check_perf_budget\.py|\$\{?PERF_HELPER\}?)\"?\s+inject\b", re.MULTILINE)
 _APP_ID = re.compile(r"<id>\s*([^<\s]+)\s*</id>")
+# The two readings a re-measured `[budget]` assertion names.
+_READINGS = re.compile(r"first (\d+) ms, measured again (\d+) ms")
 
 
 def today() -> dt.date:
@@ -118,6 +128,16 @@ def validate_budget(budget, app_id: str | None, now: dt.date) -> list[str]:
         return problems + ['"exceptions" must be a list']
     for i, exc in enumerate(exceptions):
         problems.extend(_exception_problems(f"exceptions[{i}]", exc, names, now))
+    unchanged = budget.get("changesNoData", [])
+    if not isinstance(unchanged, list):
+        return problems + ['"changesNoData" must be a list']
+    for i, entry in enumerate(unchanged):
+        problems.extend(_changes_no_data_problems(f"changesNoData[{i}]", entry))
+    changed = budget.get("changesData", [])
+    if not isinstance(changed, list):
+        return problems + ['"changesData" must be a list']
+    for i, entry in enumerate(changed):
+        problems.extend(_changes_data_problems(f"changesData[{i}]", entry))
     return problems
 
 
@@ -156,6 +176,40 @@ def _exception_problems(where: str, exc, names: set[str], now: dt.date) -> list[
     if not _text(exc.get("reason")) or len(exc["reason"].strip()) < 10:
         problems.append(f'{where} needs a "reason" that says why')
     return problems + _expiry_problems(where, exc.get("expires"), now)
+
+
+def _changes_no_data_problems(where: str, entry) -> list[str]:
+    """Problems with one ``changesNoData`` entry: a request and why resending it changes nothing."""
+    if not isinstance(entry, dict):
+        return [f"{where} must be an object"]
+    problems = []
+    if not _text(entry.get("request")):
+        problems.append(f'{where} needs a "request"')
+    elif "budgetMs" in entry or "expires" in entry:
+        problems.append(f'{where} only marks a request as changing no data; a slower limit belongs in "exceptions"')
+    method = str(entry.get("request", "")).partition(" ")[0]
+    if method in ("GET", "HEAD", "OPTIONS"):
+        problems.append(f'{where} names a {method}, which is measured again already')
+    if not _text(entry.get("reason")) or len(entry["reason"].strip()) < 10:
+        problems.append(f'{where} needs a "reason" that says why resending it changes no data')
+    return problems
+
+
+def _changes_data_problems(where: str, entry) -> list[str]:
+    """Problems with one ``changesData`` entry: a read and why resending it changes data."""
+    if not isinstance(entry, dict):
+        return [f"{where} must be an object"]
+    problems = []
+    if not _text(entry.get("request")):
+        problems.append(f'{where} needs a "request"')
+    elif "budgetMs" in entry or "expires" in entry:
+        problems.append(f'{where} only marks a request as changing data; a slower limit belongs in "exceptions"')
+    method = str(entry.get("request", "")).partition(" ")[0]
+    if method in ("POST", "PATCH", "DELETE"):
+        problems.append(f'{where} names a {method}, which keeps its single reading already')
+    if not _text(entry.get("reason")) or len(entry["reason"].strip()) < 10:
+        problems.append(f'{where} needs a "reason" that says why resending it changes data')
+    return problems
 
 
 def _target_problems(where: str, exc: dict, names: set[str]) -> list[str]:
@@ -292,6 +346,24 @@ def _load_exceptions(budget_file: str | None, now: dt.date) -> list[dict]:
     return live
 
 
+def _load_marked(budget_file: str | None, key: str) -> list[dict]:
+    """The requests a budget file lists under ``key``."""
+    if not budget_file or not Path(budget_file).is_file():
+        return []
+    budget = json.loads(Path(budget_file).read_text(encoding="utf-8"))
+    return [entry for entry in budget.get(key) or [] if isinstance(entry, dict) and _text(entry.get("request"))]
+
+
+def _load_changes_no_data(budget_file: str | None) -> list[dict]:
+    """The requests a budget file marks as changing no data."""
+    return _load_marked(budget_file, "changesNoData")
+
+
+def _load_changes_data(budget_file: str | None) -> list[dict]:
+    """The reads a budget file marks as changing data when resent."""
+    return _load_marked(budget_file, "changesData")
+
+
 def glob_to_regex(glob: str) -> str:
     """A path glob as an anchored regular expression both Python and JavaScript read.
 
@@ -312,8 +384,26 @@ def request_matcher(spec: str) -> dict:
     return {"name": spec}
 
 
-def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
-    """The collection-level Postman test, as script lines."""
+def build_test_script(budget_ms: int, exceptions: list[dict], changes_no_data: list[dict] | None = None,
+                      changes_data: list[dict] | None = None) -> list[str]:
+    """The collection-level Postman test, as script lines.
+
+    A request over its limit is measured once more, and the assertion fails
+    only when both readings are over; its message names both. The second
+    reading resends the request as it was sent, so it is only taken where
+    resending changes nothing: a GET, HEAD or OPTIONS; a PUT that succeeded
+    (HTTP PUT is idempotent: the same PUT again stores the same state); or a
+    write the server refused with a 4xx other than 401 and 429 (a refused
+    write changed no data; those two feed Nextcloud's brute-force throttle).
+    A POST, PATCH or DELETE that changed data keeps its single reading, and
+    its assertion says so (Ruben, 28 Dec 2026). A request the budget file
+    lists under ``changesNoData`` (a validation, preview or dry run sent as a
+    POST) changes nothing whatever it answers, so it is measured again like a
+    GET. A read the budget file lists under ``changesData`` (a gateway call
+    that is logged, paced or counted upstream) keeps its single reading,
+    whatever it answers. This is hydra ADR-124's re-measure rule, the same one
+    first paint follows.
+    """
     scale = budget_ms / API_TARGET_MS
     rules = []
     for exc in exceptions:
@@ -321,11 +411,15 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
         rule["limit"] = round(exc["budgetMs"] * scale)
         rule["note"] = f"exception until {exc['expires']}: {exc['reason']}"
         rules.append(rule)
+    unchanged = [request_matcher(entry["request"]) for entry in changes_no_data or []]
+    changed = [request_matcher(entry["request"]) for entry in changes_data or []]
     return [
         "// Injected by the shared quality workflow: hydra ADR-124, the request budget.",
         "(function () {",
         f"    var budget = {budget_ms};",
         f"    var rules = {json.dumps(rules)};",
+        f"    var unchanged = {json.dumps(unchanged)};",
+        f"    var changed = {json.dumps(changed)};",
         "    var name = pm.info.requestName;",
         "    var method = pm.request.method;",
         "    var path = pm.request.url.getPath();",
@@ -335,20 +429,81 @@ def build_test_script(budget_ms: int, exceptions: list[dict]) -> list[str]:
         "        if (hit) { limit = r.limit; note = ' (' + r.note + ')'; }",
         "        return hit;",
         "    });",
-        "    pm.test('[budget] ' + method + ' ' + path + ' answers within ' + limit + ' ms' + note, function () {",
-        "        pm.expect(pm.response.responseTime, name + ' took ' + pm.response.responseTime + ' ms').to.be.at.most(limit);",
+        "    var label = '[budget] ' + method + ' ' + path + ' answers within ' + limit + ' ms';",
+        "    var first = pm.response.responseTime;",
+        "    var code = pm.response.code;",
+        "    if (first <= limit) {",
+        "        pm.test(label + note, function () {",
+        "            pm.expect(first, name + ' took ' + first + ' ms').to.be.at.most(limit);",
+        "        });",
+        "        return;",
+        "    }",
+        "    var reads = ['GET', 'HEAD', 'OPTIONS'].indexOf(method) !== -1;",
+        "    var refused = code >= 400 && code < 500 && code !== 401 && code !== 429;",
+        "    var storedPut = method === 'PUT' && code >= 200 && code < 300;",
+        "    function marks(r) {",
+        "        return r.name ? r.name === name : (r.method === method && new RegExp(r.path).test(path));",
+        "    }",
+        "    if (changed.some(marks)) {",
+        "        pm.test(label + ', one reading: ' + first + ' ms (resending this ' + method + ' changes data)' + note, function () {",
+        "            pm.expect(first, name + ' took ' + first + ' ms').to.be.at.most(limit);",
+        "        });",
+        "        return;",
+        "    }",
+        "    if (!reads && !refused && !storedPut && !unchanged.some(marks)) {",
+        "        pm.test(label + ', one reading: ' + first + ' ms (a ' + method + ' that answered ' + code + ' is not sent twice)' + note, function () {",
+        "            pm.expect(first, name + ' took ' + first + ' ms').to.be.at.most(limit);",
+        "        });",
+        "        return;",
+        "    }",
+        "    // pm.request holds the headers as sent, the Authorization and Cookie",
+        "    // headers included. pm.sendRequest always adds the cookie jar's cookies",
+        "    // and stores the cookies it is answered with, so the jar is emptied for",
+        "    // the resend and put back afterwards: the resend carries exactly the",
+        "    // original's cookies and leaves the jar as the next request expects it.",
+        "    var again = pm.request.clone();",
+        "    again.auth = undefined;",
+        "    var url = pm.request.url.toString();",
+        "    var jar = pm.cookies.jar();",
+        "    function verdict(err, res) {",
+        "        var second = err || !res ? null : res.responseTime;",
+        "        var readings = 'first ' + first + ' ms, measured again ' + (second === null ? 'without an answer' : second + ' ms');",
+        "        pm.test(label + ', ' + readings + note, function () {",
+        "            pm.expect(second, name + ' took ' + first + ' ms and could not be measured again: ' + err).to.not.equal(null);",
+        "            pm.expect(second, name + ' took ' + first + ' ms, and ' + second + ' ms measured again').to.be.at.most(limit);",
+        "        });",
+        "    }",
+        "    jar.getAll(url, function (getErr, kept) {",
+        "        if (getErr) { pm.sendRequest(again, verdict); return; }",
+        "        var cookies = kept && typeof kept.all === 'function' ? kept.all() : [];",
+        "        jar.clear(url, function () {",
+        "            pm.sendRequest(again, function (err, res) {",
+        "                jar.clear(url, function () {",
+        "                    cookies.forEach(function (c) {",
+        "                        // The jar reports a session cookie with maxAge 0 and expires null; set",
+        "                        // back as such it would expire at once, or break the jar.",
+        "                        var back = { name: c.name, value: c.value, domain: c.domain, path: c.path,",
+        "                            secure: c.secure, httpOnly: c.httpOnly, hostOnly: c.hostOnly, extensions: c.extensions };",
+        "                        if (c.expires) { back.expires = c.expires; }",
+        "                        jar.set(url, back, function () {});",
+        "                    });",
+        "                    verdict(err, res);",
+        "                });",
+        "            });",
+        "        });",
         "    });",
         "})();",
     ]
 
 
-def inject(collection: Path, out: Path, budget_ms: int, exceptions: list[dict]) -> None:
+def inject(collection: Path, out: Path, budget_ms: int, exceptions: list[dict], changes_no_data: list[dict] | None = None,
+           changes_data: list[dict] | None = None) -> None:
     """Write ``collection`` to ``out`` with the budget test added at collection level."""
     data = json.loads(collection.read_text(encoding="utf-8"))
     events = [e for e in data.get("event") or [] if (e.get("script") or {}).get("id") != "adr-124-budget"]
     events.append({
         "listen": "test",
-        "script": {"id": "adr-124-budget", "type": "text/javascript", "exec": build_test_script(budget_ms, exceptions)},
+        "script": {"id": "adr-124-budget", "type": "text/javascript", "exec": build_test_script(budget_ms, exceptions, changes_no_data, changes_data)},
     })
     data["event"] = events
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -371,14 +526,34 @@ def _execution_row(ex: dict) -> dict | None:
         return None
     request = ex.get("request") or {}
     budget = [a for a in ex.get("assertions") or [] if str(a.get("assertion", "")).startswith("[budget]")]
+    # Newman's JSON export overwrites a re-measured request's response with
+    # the resend's, so its first reading is read back from the assertion.
+    readings = [m for a in budget if (m := _READINGS.search(str(a.get("assertion", ""))))]
     return {
         "name": (ex.get("item") or {}).get("name", "?"),
         "method": request.get("method", "?"),
         "path": _url_path(request.get("url")),
         "status": response.get("code"),
-        "ms": int(response.get("responseTime") or 0),
+        "ms": int(readings[0].group(1)) if readings else int(response.get("responseTime") or 0),
         "over": any(a.get("error") for a in budget),
+        "again": int(readings[0].group(2)) if readings else None,
     }
+
+
+def unique_executions(run: dict) -> list[dict]:
+    """A run's executions, each once.
+
+    Newman's JSON export lists an execution again for every pm.sendRequest its
+    scripts make, under the same id.
+    """
+    seen, unique = set(), []
+    for ex in run.get("executions") or []:
+        key = ex.get("id") if isinstance(ex, dict) else None
+        if key is not None and key in seen:
+            continue
+        seen.add(key)
+        unique.append(ex)
+    return unique
 
 
 def read_exports(paths: list[Path]) -> list[dict]:
@@ -389,7 +564,7 @@ def read_exports(paths: list[Path]) -> list[dict]:
             run = json.loads(path.read_text(encoding="utf-8"))["run"]
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        rows.extend(r for r in map(_execution_row, run.get("executions") or []) if r is not None)
+        rows.extend(r for r in map(_execution_row, unique_executions(run)) if r is not None)
     return sorted(rows, key=lambda r: r["ms"], reverse=True)
 
 
@@ -404,6 +579,8 @@ def report(paths: list[Path], budget_ms: int) -> int:
     lines = ["| ms | verdict | status | request | name |", "|---:|---|---:|---|---|"]
     for r in shown:
         verdict = "OVER" if r["over"] else "ok"
+        if r.get("again") is not None:
+            verdict += f" (measured again: {r['again']} ms)"
         lines.append(f"| {r['ms']} | {verdict} | {r['status']} | {r['method']} {r['path']} | {r['name']} |")
     print("\n".join(lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -431,7 +608,8 @@ def main(argv: list[str]) -> int:
         if args.cmd == "check":
             return check(Path(args.app_dir))
         if args.cmd == "inject":
-            inject(Path(args.collection), Path(args.out), budget_ms, _load_exceptions(args.budget_file, today()))
+            inject(Path(args.collection), Path(args.out), budget_ms, _load_exceptions(args.budget_file, today()),
+                   _load_changes_no_data(args.budget_file), _load_changes_data(args.budget_file))
             return EXIT_PASS
         return report([Path(p) for p in args.exports], budget_ms)
     except (OSError, ValueError) as exc:
