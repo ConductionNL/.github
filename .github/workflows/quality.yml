@@ -5542,9 +5542,16 @@ jobs:
           path: ${{ runner.temp }}/phpunit-shard-plan
 
       # In diff scope the same planner writes the configuration for the
-      # tests that cover the change (SELECT): one shard, the configured suites
-      # intersected with the selected files, so a selected file outside the
-      # suites is never run. Exit 3 is "none of them is in a suite".
+      # tests that cover the change (SELECT_FILE): one shard, the configured
+      # suites intersected with the selected files, so a selected file outside
+      # the suites is never run. Exit 3 is "none of them is in a suite".
+      #
+      # The selection reaches the planner as a file, never through `env:`: a
+      # pull request that touches widely used classes selects 2,000 test files
+      # or more, past the kernel's 128 KiB limit for one environment string,
+      # and then the step cannot even start ("Argument list too long").
+      # toJSON writes the list as ONE quoted line, so no path can end the
+      # here-document and nothing in it is expanded.
       - name: Plan this shard
         id: phpunit-shard-plan
         if: ${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) != 1 || (needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*')) && matrix.extra-database != true }}
@@ -5553,9 +5560,15 @@ jobs:
           SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
-          SELECT: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' && needs.changes.outputs.phpunit_tests || '' }}
+          SELECTING: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '' && needs.changes.outputs.phpunit_tests != '*' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
+          if [ "${SELECTING:-}" = "true" ]; then
+            cat > "$RUNNER_TEMP/phpunit-select.json" <<'SELECTEOF'
+          ${{ toJSON(needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' && needs.changes.outputs.phpunit_tests || '') }}
+          SELECTEOF
+            export SELECT_FILE="$RUNNER_TEMP/phpunit-select.json"
+          fi
           cat > "$RUNNER_TEMP/phpunit-shard-plan.py" <<'PYEOF'
           import hashlib, json, os, re, statistics, subprocess, sys
           from pathlib import Path
@@ -5564,7 +5577,20 @@ jobs:
 
           raw = os.environ.get("SHARDS", "")
           shards = int(raw) if raw.isdigit() else 0
-          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in os.environ.get("SELECT", "").splitlines() if l.strip()}
+          select_file = os.environ.get("SELECT_FILE") or ""
+          listed = ""
+          if select_file:
+              # The tests that cover the change, one path a line, written as a
+              # JSON string by the step (a file: see the comment on the step).
+              try:
+                  listed = json.loads(Path(select_file).read_text(encoding="utf-8"))
+              except (OSError, ValueError) as err:
+                  print(f"::error::Cannot read the selected tests from {select_file}: {err}")
+                  sys.exit(1)
+              if not isinstance(listed, str):
+                  print(f"::error::{select_file} holds no list of test files.")
+                  sys.exit(1)
+          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in listed.splitlines() if l.strip()}
           if not (2 <= shards <= 8 or (select and shards == 1)):
               print(f"::error::phpunit-shards is '{raw}'. It must be a whole number from 1 to 8. This leg runs no tests, so the value you set is not in effect.")
               sys.exit(1)
@@ -5691,7 +5717,7 @@ jobs:
           text = re.sub(r'(<phpunit\b[^>]*?)\s+defaultTestSuite="[^"]*"', r"\1", text, count=1, flags=re.S)
           out.write_text(text, encoding="utf-8")
           PYEOF
-          if [ -n "${SELECT:-}" ]; then
+          if [ -n "${SELECT_FILE:-}" ]; then
             RC=0
             python3 "$RUNNER_TEMP/phpunit-shard-plan.py" || RC=$?
             if [ "$RC" -eq 3 ]; then
@@ -5713,13 +5739,15 @@ jobs:
           SHARD: ${{ matrix.shard }}
           COVERAGE_LEG: ${{ matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
           SCOPE: ${{ needs.changes.outputs.scope }}
-          SELECTED: ${{ needs.changes.outputs.phpunit_tests }}
+          # Only whether the selection is the whole suite: the list itself can
+          # be too long for an environment string.
+          SELECTED_ALL: ${{ needs.changes.outputs.phpunit_tests == '*' }}
           NO_SELECTED_IN_SUITE: ${{ steps.phpunit-shard-plan.outputs.none }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           # Diff scope: the tests that cover the change, from the configuration
           # the planner wrote; `*` runs the whole suite on this one leg.
-          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED:-}" != "*" ]; then
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED_ALL:-}" != "true" ]; then
             if [ "${NO_SELECTED_IN_SUITE:-}" = "true" ]; then
               echo "Diff scope: no configured suite holds a test that covers this change, so PHPUnit has nothing to run."
               exit 0
