@@ -11,11 +11,20 @@ on:
     # ready_for_review: leaving draft starts the full run (ADR-144). A draft
     # itself runs no CI.
     types: [opened, synchronize, reopened, ready_for_review]
-  # A published release, the nightly run and a manual run check everything;
-  # pull requests into main and pushes to main check only what changed
+  # A stable release, the nightly run and a manual run check the whole tree.
+  # Pull requests into main, pushes to main and a published prerelease check
+  # only what changed against their base (a prerelease's base is the previous
+  # release tag); pushes and prereleases count findings per changed line. The
+  # release tier (Playwright, Newman, the database matrix) runs on releases
   # (quality.yml `scope: auto`).
   release:
     types: [published]
+  # @@TRIAGE_BEGIN@@
+  # Issue triage lives here behind its own event types (ADR-141 Decision 1):
+  # an `issues` event runs the triage job and nothing else.
+  issues:
+    types: [opened, labeled]
+  # @@TRIAGE_END@@
   workflow_dispatch:
     inputs:
       scope:
@@ -23,16 +32,21 @@ on:
         type: choice
         options: [full, diff]
         default: full
+      # @@TRIAGE_BEGIN@@
+      backlog-existing:
+        description: "Also triage every existing untriaged open issue."
+        type: boolean
+        default: false
+      # @@TRIAGE_END@@
   schedule:
     - cron: '@@CRON@@'
     - cron: '@@NIGHTLY_CRON@@'
-  # Event-only leg routed by the orchestrator (issue triage); it checks out no code.
-  issues:
-    types: [opened, labeled]
 
+# An `issues` run is a group of its own, as in the standalone issue-triage.yml
+# it replaces: no triage run ever cancels another.
 concurrency:
-  group: ci-${{ github.event.issue.number && format('issue-{0}', github.event.issue.number) || github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}
-  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'issues' }}
+  group: ci-${{ github.head_ref || github.ref_name }}${{ github.event_name != 'pull_request' && format('-{0}', github.event_name) || '' }}${{ github.event_name == 'issues' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -79,13 +93,12 @@ jobs:
     # The ceiling for the orchestrator's legs; each leg asks for less where it
     # can. contents/packages write is for the docs deploy, id-token for Scorecard.
     # A draft pull request runs no CI (ADR-144).
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name != 'issues' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     permissions:
       contents: write
       packages: write
       security-events: write
       id-token: write
-      issues: write
       actions: read
     uses: ConductionNL/.github/.github/workflows/ci.yml@@@PIN@@
     with:
@@ -93,3 +106,19 @@ jobs:
     secrets:
       CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
       CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+
+  # @@TRIAGE_BEGIN@@
+  # Issue triage: a new or relabelled issue, or a manual run that asks for the
+  # backlog. Assigns nobody: the pool refines triage issues into stories.
+  triage:
+    if: github.event_name == 'issues' || (github.event_name == 'workflow_dispatch' && inputs.backlog-existing)
+    permissions:
+      issues: write
+      contents: read
+    uses: ConductionNL/.github/.github/workflows/issue-triage.yml@@@PIN@@
+    with:
+@@TRIAGE_WITH@@
+      backlog-existing: ${{ github.event_name == 'workflow_dispatch' && inputs.backlog-existing || false }}
+    secrets:
+      PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+  # @@TRIAGE_END@@

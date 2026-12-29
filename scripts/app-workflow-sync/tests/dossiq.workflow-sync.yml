@@ -1,4 +1,5 @@
 # Fixture: dossiq's facts as of 15 Dec 2026 (its code-quality.yml `with:`).
+# issue-triage.yml is no longer kept: triage comes from the rendered ci.yml.
 quality:
   app-name: dossiq
   php-version: "8.3"
@@ -24,5 +25,4 @@ keep:
   - container-image.yml
   - documentation.yml
   - openspec-sync.yml
-  - issue-triage.yml
   - backport.yml
