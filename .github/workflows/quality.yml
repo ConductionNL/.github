@@ -5541,18 +5541,8 @@ jobs:
           name: phpunit-shard-plan-durations
           path: ${{ runner.temp }}/phpunit-shard-plan
 
-      # The selected test files reach the planner as a file, never through
-      # `env:`: a list over 128 KiB in one environment string stops the step
-      # before it starts ("Argument list too long").
-      - name: Write the selected PHPUnit tests to a file
-        if: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' && matrix.extra-database != true }}
-        run: |
-          cat > "$RUNNER_TEMP/phpunit-tests.json" <<'FILESEOF'
-          ${{ toJSON(needs.changes.outputs.phpunit_tests) }}
-          FILESEOF
-
       # In diff scope the same planner writes the configuration for the
-      # tests that cover the change (SELECT_FILE): one shard, the configured suites
+      # tests that cover the change (SELECT): one shard, the configured suites
       # intersected with the selected files, so a selected file outside the
       # suites is never run. Exit 3 is "none of them is in a suite".
       - name: Plan this shard
@@ -5563,13 +5553,9 @@ jobs:
           SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
-          SELECTING: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' }}
+          SELECT: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' && needs.changes.outputs.phpunit_tests || '' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
-          if [ "${SELECTING:-}" = true ]; then
-            jq -r . "$RUNNER_TEMP/phpunit-tests.json" > "$RUNNER_TEMP/phpunit-select.txt"
-            if grep -q . "$RUNNER_TEMP/phpunit-select.txt"; then export SELECT_FILE="$RUNNER_TEMP/phpunit-select.txt"; fi
-          fi
           cat > "$RUNNER_TEMP/phpunit-shard-plan.py" <<'PYEOF'
           import hashlib, json, os, re, statistics, subprocess, sys
           from pathlib import Path
@@ -5578,8 +5564,7 @@ jobs:
 
           raw = os.environ.get("SHARDS", "")
           shards = int(raw) if raw.isdigit() else 0
-          raw_select = Path(os.environ["SELECT_FILE"]).read_text(encoding="utf-8") if os.environ.get("SELECT_FILE") else ""
-          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in raw_select.splitlines() if l.strip()}
+          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in os.environ.get("SELECT", "").splitlines() if l.strip()}
           if not (2 <= shards <= 8 or (select and shards == 1)):
               print(f"::error::phpunit-shards is '{raw}'. It must be a whole number from 1 to 8. This leg runs no tests, so the value you set is not in effect.")
               sys.exit(1)
@@ -5706,7 +5691,7 @@ jobs:
           text = re.sub(r'(<phpunit\b[^>]*?)\s+defaultTestSuite="[^"]*"', r"\1", text, count=1, flags=re.S)
           out.write_text(text, encoding="utf-8")
           PYEOF
-          if [ -n "${SELECT_FILE:-}" ]; then
+          if [ -n "${SELECT:-}" ]; then
             RC=0
             python3 "$RUNNER_TEMP/phpunit-shard-plan.py" || RC=$?
             if [ "$RC" -eq 3 ]; then
@@ -5728,13 +5713,13 @@ jobs:
           SHARD: ${{ matrix.shard }}
           COVERAGE_LEG: ${{ matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
           SCOPE: ${{ needs.changes.outputs.scope }}
-          SELECTED_ALL: ${{ needs.changes.outputs.phpunit_tests == '*' }}
+          SELECTED: ${{ needs.changes.outputs.phpunit_tests }}
           NO_SELECTED_IN_SUITE: ${{ steps.phpunit-shard-plan.outputs.none }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           # Diff scope: the tests that cover the change, from the configuration
           # the planner wrote; `*` runs the whole suite on this one leg.
-          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED_ALL:-}" != "true" ]; then
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED:-}" != "*" ]; then
             if [ "${NO_SELECTED_IN_SUITE:-}" = "true" ]; then
               echo "Diff scope: no configured suite holds a test that covers this change, so PHPUnit has nothing to run."
               exit 0

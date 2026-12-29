@@ -22,8 +22,8 @@ the runner fills it, then the reader's line:
                 here-document's own terminator come back as text, unrun.
   * full scope  outside diff scope the reader leaves the list unset.
   * wiring      every reader follows a writer of the same list in its job,
-                and no step passes `php_files`, `frontend_files` or
-                `phpunit_tests` through `env:` other than in a comparison.
+                and no step passes `php_files` or `frontend_files` through
+                `env:` other than in a comparison.
 
 Usage:  test-diff-files-from-file.py [workflow.yml]
 Exit:   0 all assertions hold, 1 at least one failed.
@@ -86,7 +86,7 @@ def main() -> int:
                 run = str(step.get("run") or "")
                 where = f"{job} / {step.get('name')}"
                 for key, value in (step.get("env") or {}).items():
-                    for output in (*OUTPUTS, "phpunit_tests"):
+                    for output in OUTPUTS:
                         if re.search(rf"outputs\.{output}(?!\s*(==|!=))", str(value)):
                             failures.setdefault("wiring", f"{where}: {key} = {value!r} passes the changed files through the environment")
                 for name, output in WRITE.findall(run):

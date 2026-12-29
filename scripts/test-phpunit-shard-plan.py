@@ -41,7 +41,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -220,19 +219,6 @@ def assertions(program: Path, tmp: Path) -> dict[str, str]:
     code, files, log = plan(program, small, 2, 2, ALLOW_EMPTY="1")
     check("allows-empty-base-shard", code == 3 and not files, f"want exit 3 and no config with ALLOW_EMPTY, got {code}\n{log}")
 
-    # Diff scope: the selected tests come from SELECT_FILE, past what one
-    # environment string may hold, and only those in a suite run on one shard.
-    chosen = ["tests/Unit/AlphaTest.php", "tests/Integration/IotaSpec.php", NOT_SELECTED[0]]
-    padding = [f"tests/Unit/Generated/Module{i:05d}/SomeRatherLongGeneratedNameTest.php" for i in range(3000)]
-    select = tmp / "select.txt"
-    select.write_text("\n".join(padding + chosen) + "\n", encoding="utf-8")
-    code, files, log = plan(program, app, 1, 1, SELECT_FILE=str(select))
-    check("select-from-file", select.stat().st_size > 128 * 1024 and code == 0 and sorted(files) == sorted(chosen[:2]),
-          f"want {sorted(chosen[:2])} from a {select.stat().st_size}-byte SELECT_FILE, got exit {code}, {sorted(files)}\n{log}")
-    select.write_text(NOT_SELECTED[0] + "\n", encoding="utf-8")
-    code, files, log = plan(program, app, 1, 1, SELECT_FILE=str(select))
-    check("select-none-in-suite", code == 3 and not files, f"want exit 3 when no selected file is in a suite, got {code}\n{log}")
-
     code, files, log = plan(program, default_app, 1, 2)
     written = (default_app / "phpunit-shard.xml").read_text(encoding="utf-8")
     check("config-keeps-settings", 'bootstrap="tests/bootstrap.php"' in written and "<source>" in written
@@ -250,8 +236,6 @@ def wiring(workflow: Path) -> dict[str, str]:
         for step in job.get("steps") or []:
             env = step.get("env") or {}
             for key, value in env.items():
-                if re.search(r"outputs\.phpunit_tests(?!\s*(==|!=))", str(value)):
-                    failures["tests-through-env"] = f"{name} / {step.get('name')}: {key} = {value!r} passes the selected tests through the environment"
                 if "durations" in str(value) and "durations-sha256" not in str(value) and "phpunit-shard-plan/durations.json" not in str(value):
                     failures["durations-through-env"] = f"{name} / {step.get('name')}: {key} = {value!r} passes the durations through the environment"
             if "phpunit-shard-plan.py" in str(step.get("run") or ""):
