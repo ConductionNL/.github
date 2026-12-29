@@ -57,6 +57,11 @@ on:
         required: false
         type: string
         default: ""
+      keep-source-maps:
+        description: "Keep the *.map source maps in the release package. Off by default: they are most of an unpacked app (320 of 423 MB for portaliq), and Nextcloud's installer reads the whole tarball into memory, so a package with them can run `occ upgrade` out of memory."
+        required: false
+        type: boolean
+        default: false
       branch-model:
         # `development`: the dev -> beta -> main promotion flow.
         # `main`: ADR-122. Work lands on main, which carries the next line in
@@ -1667,8 +1672,15 @@ jobs:
           echo "OK: packaging ${RELEASE_REF}@${RELEASE_HEAD}."
 
       - name: Copy files into package directory
+        env:
+          KEEP_SOURCE_MAPS: ${{ inputs.keep-source-maps }}
         run: |
           mkdir -p package/${{ inputs.app-name }}
+          # Source maps stay out unless the app opts in (keep-source-maps): the
+          # scripts only name them in a trailing comment, which browsers ignore
+          # when the file is missing, and they were 320 of portaliq's 423 MB.
+          MAP_EXCLUDE="--exclude=*.map"
+          if [ "$KEEP_SOURCE_MAPS" = "true" ]; then MAP_EXCLUDE=""; fi
           # src/ stays out except src/manifest.json: OpenRegister reads it on
           # the server (deep links, health, schedules, public pages, store).
           # openapi.json ships: apps serve it at /api/openapi.json (NL API
@@ -1750,8 +1762,20 @@ jobs:
             --exclude='/*_GUIDE.md' \
             --exclude='/CHANGELOG.md' \
             --exclude='/CONTRIBUTING.md' \
+            $MAP_EXCLUDE \
             ${{ inputs.extra-rsync-excludes }} \
             ./ package/${{ inputs.app-name }}/
+
+      - name: Verify the package carries no source maps
+        if: ${{ !inputs.keep-source-maps }}
+        run: |
+          maps=$(find "package/${{ inputs.app-name }}" -name '*.map' | head -20)
+          if [ -n "$maps" ]; then
+            echo "::error title=Source maps in the release package::The package holds *.map files, which make it too big for occ upgrade. Remove them from the build output, or set keep-source-maps: true for this app."
+            echo "$maps"
+            exit 1
+          fi
+          echo "✓ Package carries no source maps"
 
       - name: Inject version into package info.xml
         run: |
