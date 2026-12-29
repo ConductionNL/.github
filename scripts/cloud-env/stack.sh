@@ -2,7 +2,8 @@
 # A running Nextcloud with OpenRegister in the cloud sandbox (ConductionNL/.github#1215).
 # Run by setup.sh at session start, and safe to run again by hand: every step is idempotent.
 #   - installs /opt/nextcloud-35 on SQLite, admin password random and kept in /opt/stack/admin-pass (mode 600)
-#   - enables OpenRegister: the session's own checkout when it is built (vendor/ and js/), else the latest release tarball
+#   - enables OpenRegister: the session's own checkout when it is built (vendor/ and js/), else the newest unstable
+#     release, built from openregister main on every push; a cached instance is upgraded to it on every run
 #   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080)
 #     and /opt/stack/occ.sh (occ as the web user's owner)
 #   - writes /opt/stack/signed-in.sh and /opt/stack/shot.sh: signed-in browser sessions and screenshots (.github#1231)
@@ -11,7 +12,7 @@
 # config/stack.config.php and data/ from the copy.
 
 NC=${NC_ROOT:-/opt/nextcloud-35}
-ST=/opt/stack
+ST=${STACK_DIR:-/opt/stack}
 PORT=${STACK_PORT:-8080}
 warn() { echo "stack: $*"; }
 
@@ -27,8 +28,19 @@ OCC
 cat > "$ST/serve.sh" <<SERVE
 #!/bin/sh
 # Starts the instance on http://127.0.0.1:$PORT unless it already answers; prints status.php.
+# With --restart it first stops the server this script started (by the PID in serve.pid, never by name),
+# waits for the port to free, and starts a fresh one, so in-process counters such as APCu rate limits reset.
+if [ "\$1" = "--restart" ] && [ -f "$ST/serve.pid" ]; then
+	PID=\$(cat "$ST/serve.pid")
+	if [ -n "\$PID" ] && kill -0 "\$PID" 2>/dev/null && tr '\\0' ' ' <"/proc/\$PID/cmdline" 2>/dev/null | grep -q "php.* -S 127.0.0.1:$PORT"; then
+		kill "\$PID" 2>/dev/null
+	fi
+	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 || break; sleep 1; done
+	rm -f "$ST/serve.pid"
+fi
 if ! curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1; then
-	nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
+	# Several workers: a request that calls back into this instance (a gateway to the portal API) must not wait for itself.
+	PHP_CLI_SERVER_WORKERS=\${STACK_WORKERS:-8} nohup php -d memory_limit=1G -S 127.0.0.1:$PORT -t "$NC" >"$ST/serve.log" 2>&1 &
 	echo \$! >"$ST/serve.pid"
 	for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/status.php" >/dev/null 2>&1 && break; sleep 1; done
 fi
@@ -183,24 +195,52 @@ if ! php "$NC/occ" status --output=json 2>/dev/null | grep -q '"installed":true'
 	php "$NC/occ" config:system:set memcache.local --value='\OC\Memcache\APCu' >/dev/null 2>&1
 fi
 
-# 2. OpenRegister: the session's own checkout when it is built, else the latest release tarball.
-if ! php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:'; then
-	OR_SRC=""
-	for d in "$HOME/openregister" /home/user/openregister "$PWD/openregister"; do
-		[ -f "$d/vendor/autoload.php" ] && [ -d "$d/js" ] && { OR_SRC=$d; break; }
-	done
-	if [ -z "$OR_SRC" ]; then
-		TAG=$(curl -sf https://api.github.com/repos/ConductionNL/openregister/releases?per_page=1 | jq -r '.[0].tag_name' 2>/dev/null)
-		if [ -n "$TAG" ] && [ "$TAG" != null ] &&
-			curl -sfL "https://github.com/ConductionNL/openregister/releases/download/$TAG/openregister-${TAG#v}.tar.gz" | tar xz -C "$ST"; then
+# 2. OpenRegister: the session's own checkout when it is built, else the newest unstable release. openregister's
+#    release workflow publishes one on every push to main, tagged v<version>-dev.<UTC timestamp>. This step runs on
+#    every session, not only the first: the environment is cached, so an instance an earlier session enabled is moved
+#    to the newest release here and its migrations run. The tags come from git ls-remote, because the REST API allows
+#    only 60 unauthenticated calls an hour per address and a refused call left sandboxes without OpenRegister.
+#    A release whose tarball is not uploaded yet is skipped for the one before it.
+OR_REPO=https://github.com/ConductionNL/openregister
+OR_SRC=""
+for d in "$HOME/openregister" /home/user/openregister "$PWD/openregister"; do
+	[ -f "$d/vendor/autoload.php" ] && [ -d "$d/js" ] && { OR_SRC=$(cd "$d" && pwd); break; }
+done
+if [ -z "$OR_SRC" ]; then
+	HAVE=$(cat "$ST/openregister.tag" 2>/dev/null)
+	for TAG in $(git ls-remote --tags --refs "$OR_REPO" 'v*-dev.*' 2>/dev/null | sed 's#.*refs/tags/##' |
+		awk -F. '{print $NF, $0}' | sort -rn | head -3 | cut -d' ' -f2); do
+		if [ "$TAG" = "$HAVE" ] && [ -f "$ST/openregister/appinfo/info.xml" ]; then
 			OR_SRC=$ST/openregister
-		else
-			warn "no built openregister checkout and the release download failed"
+			break
 		fi
+		rm -rf "$ST/openregister.new" && mkdir -p "$ST/openregister.new"
+		if curl -sfL "$OR_REPO/releases/download/$TAG/openregister-${TAG#v}.tar.gz" | tar xz -C "$ST/openregister.new" 2>/dev/null &&
+			[ -f "$ST/openregister.new/openregister/appinfo/info.xml" ]; then
+			rm -rf "$ST/openregister" && mv "$ST/openregister.new/openregister" "$ST/openregister"
+			echo "$TAG" >"$ST/openregister.tag"
+			OR_SRC=$ST/openregister
+		fi
+		rm -rf "$ST/openregister.new"
+		[ -n "$OR_SRC" ] && break
+	done
+	if [ -z "$OR_SRC" ] && [ -f "$ST/openregister/appinfo/info.xml" ]; then
+		OR_SRC=$ST/openregister
+		warn "newest openregister release not downloaded; keeping ${HAVE:-the one already here}"
 	fi
-	if [ -z "$OR_SRC" ] || ! "$ST/enable-app.sh" openregister "$OR_SRC" >/dev/null 2>&1; then
+	[ -n "$OR_SRC" ] || warn "no built openregister checkout and no openregister release could be downloaded"
+fi
+if [ -n "$OR_SRC" ]; then
+	if php "$NC/occ" app:list --enabled 2>/dev/null | grep -q ' openregister:'; then
+		[ "$(readlink "$NC/custom_apps/openregister")" = "$OR_SRC" ] ||
+			{ rm -rf "$NC/custom_apps/openregister" && ln -sfn "$OR_SRC" "$NC/custom_apps/openregister"; }
+		if php "$NC/occ" status --output=json 2>/dev/null | grep -q '"needsDbUpgrade":true'; then
+			php -d memory_limit=1G "$NC/occ" upgrade >/dev/null 2>&1 || warn "occ upgrade for the new openregister failed"
+			php -d memory_limit=1G "$NC/occ" maintenance:repair >/dev/null 2>&1 || warn "openregister repair step reported errors"
+		fi
+	elif ! "$ST/enable-app.sh" openregister "$OR_SRC" >/dev/null 2>&1; then
 		warn "openregister not enabled"
 	fi
 fi
 
-warn "$(php "$NC/occ" status --output=json 2>/dev/null | jq -c '{installed,version:.versionstring}' 2>/dev/null), openregister $(php "$NC/occ" app:list --enabled 2>/dev/null | grep -o ' openregister: [0-9.a-z-]*' || echo 'not enabled'); admin password in $ST/admin-pass; start it with $ST/serve.sh"
+warn "$(php "$NC/occ" status --output=json 2>/dev/null | jq -c '{installed,version:.versionstring}' 2>/dev/null), openregister $(php "$NC/occ" app:list --enabled 2>/dev/null | grep -o ' openregister: [0-9.a-z-]*' || echo 'not enabled') from ${OR_SRC:-nowhere}; admin password in $ST/admin-pass; start it with $ST/serve.sh"

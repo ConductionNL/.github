@@ -142,14 +142,14 @@ jobs:
       # The version bump is routed through a pull request rather than pushed
       # straight at a protected branch, so the job needs to open one.
       pull-requests: write
-      # Reads the full-scope quality run a published release waits for.
+      # Reads the quality run a published release waits for.
       actions: read
     # Observed across 73 executions of the shared release jobs: median 1.3 min,
     # p95 3.0 min, max 4.0 min (nextcloud-vue). A release is expensive to fail
     # spuriously — it builds the frontend (measured at 211 s under load),
     # installs composer deps, packages and signs a tarball and uploads it — so
     # this is bounded at 45 min, ~11x the worst run, purely as a hang stop.
-    # A published release also waits up to 240 min for its full-scope quality
+    # A published release also waits up to 240 min for its quality
     # run (the step after "Validate release type"), so the bound is 300 min.
     timeout-minutes: 300
     # Serialize releases per repository AND per branch, here rather than only
@@ -205,14 +205,20 @@ jobs:
           fi
           echo "Release type: ${{ inputs.release-type }}"
 
-      # ── A release ships only after a green full-scope quality run ──
-      # Pull requests and pushes into main check only the diff (quality.yml
-      # `scope: auto`); the full suite runs on the `release: published` event,
-      # in the app's CI workflow, at the same moment as this one. Nothing tied
-      # the two together, so a release whose full run went red still reached
-      # the App Store. This step waits for that run on the same commit and
-      # stops the release when it is not green, naming the jobs that failed.
-      # It runs before anything is built, signed or uploaded.
+      # ── A release ships only after a green quality run on its commit ──
+      # The `release: published` event starts the app's CI workflow at the
+      # same moment as this one. Nothing tied the two together, so a release
+      # whose quality run went red still reached the App Store. This step
+      # waits for that run on the same commit and stops the release when it
+      # is not green, naming the jobs that failed. It runs before anything is
+      # built, signed or uploaded.
+      #
+      # A prerelease's run is judged on its diff against the app's previous
+      # release tag, per changed line: inherited findings are reported, not
+      # blocking. A stable release and a first release are judged on the
+      # whole tree. Both run the release tier (Playwright, Newman, the
+      # database matrix). The step prints the scope and base the run was
+      # judged on, read from its "Changed paths" job.
       #
       # The run is found by commit, event and workflow file (the fleet's
       # `.github/workflows/ci.yml`). A full run takes up to about two hours
@@ -220,7 +226,7 @@ jobs:
       # the job timeout leaves room for it. A re-run of a failed quality run
       # keeps its run id, so re-running this job after a green re-run passes.
       # Needs `actions: read`, which the caller grants (templates/app-workflows/release.yml).
-      - name: Wait for a green full-scope quality run on this commit
+      - name: Wait for a green quality run on this commit
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -241,6 +247,20 @@ jobs:
                   sys.exit("::error::GitHub API %s failed: %s" % (path, out.stderr.strip()))
               return json.loads(out.stdout)
 
+          def scope_of(jobs):
+              """The `changes` job's scope notice, which names the base the run was judged against."""
+              for j in jobs:
+                  if not j["name"].endswith("Changed paths"):
+                      continue
+                  out = subprocess.run(["gh", "api", "repos/%s/check-runs/%s/annotations" % (repo, j["id"])], capture_output=True, text=True)
+                  if out.returncode != 0:
+                      return None
+                  for a in json.loads(out.stdout or "[]"):
+                      msg = a.get("message", "")
+                      if msg.startswith(("Diff scope", "Full scope")):
+                          return msg
+              return None
+
           run = None
           while True:
               runs = api("repos/%s/actions/workflows/%s/runs?event=release&head_sha=%s&per_page=10" % (repo, wf, sha))["workflow_runs"]
@@ -253,22 +273,29 @@ jobs:
                   print("No %s run for release event on %s yet; waiting." % (wf, sha[:12]))
               if time.time() > deadline:
                   where = run["html_url"] if run else "no run found"
-                  sys.exit("::error::No completed full-scope quality run on %s after %s minutes (%s). The release is not published." % (sha[:12], os.environ["WAIT_MINUTES"], where))
+                  sys.exit("::error::No completed quality run on %s after %s minutes (%s). The release is not published." % (sha[:12], os.environ["WAIT_MINUTES"], where))
               time.sleep(60)
 
-          if run["conclusion"] == "success":
-              print("Full-scope quality run is green: %s" % run["html_url"])
-              sys.exit(0)
-
-          failed, page = [], 1
+          jobs, page = [], 1
           while True:
-              jobs = api("repos/%s/actions/runs/%s/jobs?filter=latest&per_page=100&page=%d" % (repo, run["id"], page))["jobs"]
-              failed += [j["name"] for j in jobs if j["conclusion"] in ("failure", "timed_out", "cancelled", "startup_failure")]
-              if len(jobs) < 100:
+              batch = api("repos/%s/actions/runs/%s/jobs?filter=latest&per_page=100&page=%d" % (repo, run["id"], page))["jobs"]
+              jobs += batch
+              if len(batch) < 100:
                   break
               page += 1
+          scope = scope_of(jobs)
+          if scope:
+              print("::notice::The quality run was judged on: %s" % scope)
+          else:
+              print("::warning::Could not read the scope and base of %s from its Changed paths job." % run["html_url"])
+
+          if run["conclusion"] == "success":
+              print("Quality run is green: %s" % run["html_url"])
+              sys.exit(0)
+
+          failed = [j["name"] for j in jobs if j["conclusion"] in ("failure", "timed_out", "cancelled", "startup_failure")]
           names = ", ".join(failed) if failed else "no single job; the run concluded %s" % run["conclusion"]
-          print("::error::The full-scope quality run on %s is %s, so the release is not published. Failed: %s. Run: %s" % (sha[:12], run["conclusion"], names, run["html_url"]))
+          print("::error::The quality run on %s is %s, so the release is not published. Failed: %s. Run: %s" % (sha[:12], run["conclusion"], names, run["html_url"]))
           sys.exit(1)
           PY
 

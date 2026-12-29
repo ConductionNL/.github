@@ -25,7 +25,7 @@ The cost is not the file count. It is that a fleet rule lives in 20 places, each
 
 | Caller | Triggers | Calls |
 | --- | --- | --- |
-| `ci.yml` | `pull_request` to `main`/`stable*`, `push` to `main`/`stable*`, `workflow_dispatch`, one weekly `schedule` | the orchestrator (Decision 2) |
+| `ci.yml` | `pull_request` to `main`/`stable*`, `push` to `main`/`stable*`, `workflow_dispatch`, one weekly `schedule`; `issues` (opened, labeled) for triage only | the orchestrator (Decision 2); `issue-triage.yml` here for issues |
 | `release.yml` | `push` to `main`, `release` | `release.yml` here |
 | `mirror.yml` | `push` to `main`/`stable*`, tags | `mirror-to-codeberg.yml` here |
 | `resolve-review-threads.yml` | `pull_request_review_comment` (created), `pull_request_review` (submitted) | `resolve-review-threads.yml` here |
@@ -33,6 +33,7 @@ The cost is not the file count. It is that a fleet rule lives in 20 places, each
 - `resolve-review-threads.yml` was added on 26 Dec 2026 as a fourth caller. Its review events cannot live in `ci.yml`: that file's concurrency group cancels the pull request's CI run on every new event, so each review comment would cancel CI. It resolves review threads for the reviewer who opened them (a `/resolve` reply or an approval), because cloud agent sessions cannot call GraphQL.
 - No other branch triggers CI. A `feature/*` branch is tested through its pull request, never by its own push.
 - `issue-triage` and `backport` move to this repository as organisation-level automation, or into `ci.yml` behind their own event types; they are not a reason for a fourth file.
+- Issue triage is in `ci.yml` since 26 Dec 2026 (.github#1233). The template listens for `issues` (`opened`, `labeled`) and has a `triage` job that calls `issue-triage.yml` at the same pin as the orchestrator, with `app-name` and `PROJECT_TOKEN`. It runs on an `issues` event, and on a manual run whose `backlog-existing` input is true; every other job is guarded with `github.event_name != 'issues'`, so an issue starts nothing else, and an `issues` run has a concurrency group of its own, so one triage never cancels another. `app-name` is the app's `quality.app-name` unless the app's `workflow-sync.yml` sets `triage: {app-name: ...}` (versioniq keeps its frozen `app-versions`). The template passes no `triage-assignee`, so triage assigns nobody. The sync deletes an app's old `issue-triage.yml` like any other file not on `keep:`. An app that still lists `issue-triage.yml` under `keep:` gets no triage job, no `issues` trigger and no `backlog-existing` input in its `ci.yml`, so it never triages twice; dropping the file from `keep:` is what moves its triage into `ci.yml`.
 - An app-specific check (openregister's `object-write-budget`, `richdocuments-contract`, integriq's `connector-extension-kit`) becomes an orchestrator leg switched on by an input, not an extra caller. An app that cannot express its check that way records why in its own repository, and the sync (Decision 4) leaves that file alone only if it is listed in the app's `.github/workflow-sync.yml` `keep:` list.
 
 ### 2. One reusable orchestrator decides what runs
