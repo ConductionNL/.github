@@ -7,6 +7,7 @@
 #   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080)
 #     and /opt/stack/occ.sh (occ as the web user's owner)
 #   - writes /opt/stack/signed-in.sh and /opt/stack/shot.sh: signed-in browser sessions and screenshots (.github#1231)
+#   - writes /opt/stack/stub-antivirus.sh: opt-in stub malware scanner, so uploads can be stored (.github#1352)
 # Never stops the session: every failure is a warning on stdout.
 # A copy of /opt/nextcloud-35 (cp -a) is now an installed instance; for a clean tree remove config/config.php,
 # config/stack.config.php and data/ from the copy.
@@ -172,8 +173,43 @@ S=$("$ST/signed-in.sh" "${3:-admin}") || exit 1
 node "$ST/browser.cjs" shot "$BASE" "$S" "$1" "$2" || exit 1
 echo "$2"
 SHOT
+
+# Stub malware scanner (ConductionNL/.github#1352). OpenRegister refuses every upload with 503
+# malware-scan-unavailable until files_antivirus has a working scanner (REQ-UMS-001), and the sandbox has none.
+# Opt-in: nothing runs this at setup time, so a fresh stack still shows the fail-closed default.
+#   /opt/stack/stub-antivirus.sh        installs and enables files_antivirus in executable mode with a stub that
+#                                       reports every file clean
+#   /opt/stack/stub-antivirus.sh --off  disables files_antivirus again, so uploads are refused as before
+cat > "$ST/stub-antivirus.sh" <<'STUBAV'
+#!/bin/bash
+# Usage: /opt/stack/stub-antivirus.sh [--off]
+# A stub for measurement and tests in the sandbox only: it scans nothing. Never copy it to a real instance.
+ST=__ST__
+echo "stub-antivirus: STUB scanner for the sandbox only, every file is reported clean"
+# A running server keeps the enabled apps in its cache, so it is restarted after every change.
+restart() { [ -f "$ST/serve.pid" ] && "$ST/serve.sh" --restart >/dev/null 2>&1; return 0; }
+if [ "${1:-}" = "--off" ]; then
+	"$ST/occ.sh" app:disable files_antivirus >/dev/null 2>&1
+	restart
+	echo "stub-antivirus: files_antivirus disabled, uploads are refused again"
+	exit 0
+fi
+mkdir -p "$ST/bin"
+printf '#!/bin/sh\n# Sandbox stub: reads the bytes and reports them clean.\ncat >/dev/null\nexit 0\n' > "$ST/bin/stub-clamscan"
+chmod 755 "$ST/bin/stub-clamscan"
+if ! "$ST/occ.sh" app:list --shipped=false 2>/dev/null | grep -q ' files_antivirus:'; then
+	"$ST/occ.sh" app:install files_antivirus >/dev/null 2>&1 || { echo "stub-antivirus: app:install files_antivirus failed"; exit 1; }
+fi
+"$ST/occ.sh" app:enable files_antivirus >/dev/null 2>&1 || { echo "stub-antivirus: app:enable files_antivirus failed"; exit 1; }
+"$ST/occ.sh" config:app:set files_antivirus av_mode --value=executable >/dev/null
+"$ST/occ.sh" config:app:set files_antivirus av_path --value="$ST/bin/stub-clamscan" >/dev/null
+"$ST/occ.sh" config:app:set files_antivirus av_infected_action --value=only_log >/dev/null
+restart
+echo "stub-antivirus: files_antivirus enabled with $ST/bin/stub-clamscan"
+STUBAV
+sed -i "s#__ST__#$ST#" "$ST/stub-antivirus.sh"
 sed -i "s#__ST__#$ST#; s#__PORT__#$PORT#" "$ST/signed-in.sh" "$ST/shot.sh"
-chmod 755 "$ST/occ.sh" "$ST/serve.sh" "$ST/enable-app.sh" "$ST/signed-in.sh" "$ST/shot.sh"
+chmod 755 "$ST/occ.sh" "$ST/serve.sh" "$ST/enable-app.sh" "$ST/signed-in.sh" "$ST/shot.sh" "$ST/stub-antivirus.sh"
 
 # 1. Install Nextcloud on SQLite. custom_apps holds the linked app checkouts; a merged config file keeps it out of
 #    config.php, which lanes copying /opt/nextcloud-35 may rewrite.
