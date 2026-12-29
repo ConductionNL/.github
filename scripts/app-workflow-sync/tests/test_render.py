@@ -75,6 +75,15 @@ class RenderTest(unittest.TestCase):
             self.assertEqual(w['branch-model'], 'main')
             self.assertEqual(w['previous-app-id'], 'procest')
 
+    def test_release_passes_only_the_secrets_it_reads(self):
+        # The shared release.yml declares these four; `secrets: inherit` would hand
+        # the release jobs every secret of the app repository.
+        self.assertNotIn('secrets: inherit', self.files['release.yml'])
+        rel = yaml.safe_load(self.files['release.yml'])['jobs']
+        names = ('FLEET_DISPATCH_TOKEN', 'NEXTCLOUD_SIGNING_KEY', 'NEXTCLOUD_SIGNING_CERT', 'NEXTCLOUD_APPSTORE_TOKEN')
+        for job in ('unstable', 'release'):
+            self.assertEqual(rel[job]['secrets'], {n: '${{ secrets.%s }}' % n for n in names})
+
     def test_rejects_a_short_pin_and_a_missing_app(self):
         with self.assertRaises(ValueError):
             render.render(load('dossiq.workflow-sync.yml'), 'main')
