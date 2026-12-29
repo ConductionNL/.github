@@ -1323,9 +1323,14 @@ jobs:
           [ "$PHP_ALL" = true ] && PHP_FILES="*"
           [ "$FE_ALL" = true ] && FE_FILES="*"
           [ "$PHPUNIT_ALL" = true ] && TESTS="*"
+          # A selection of every test (a dependency or test configuration
+          # change) runs the whole suite, so it takes the shards a full run
+          # takes; one leg would hit its time limit with no verdict. A
+          # partial selection stays on its single leg.
+          SHARDS_OUT=1
+          [ "$TESTS" = "*" ] && SHARDS_OUT="${SHARDS_INPUT:-1}"
           # A release runs the whole PHPUnit suite with the release tier
           # (database matrix and shards); only the static tools are diffed.
-          SHARDS_OUT=1
           if [ "${EVENT:-}" = "release" ]; then
             PHPUNIT=true
             TESTS="*"
