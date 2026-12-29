@@ -201,9 +201,12 @@ if ! "$ST/occ.sh" app:list --shipped=false 2>/dev/null | grep -q ' files_antivir
 	"$ST/occ.sh" app:install files_antivirus >/dev/null 2>&1 || { echo "stub-antivirus: app:install files_antivirus failed"; exit 1; }
 fi
 "$ST/occ.sh" app:enable files_antivirus >/dev/null 2>&1 || { echo "stub-antivirus: app:enable files_antivirus failed"; exit 1; }
-"$ST/occ.sh" config:app:set files_antivirus av_mode --value=executable >/dev/null
-"$ST/occ.sh" config:app:set files_antivirus av_path --value="$ST/bin/stub-clamscan" >/dev/null
-"$ST/occ.sh" config:app:set files_antivirus av_infected_action --value=only_log >/dev/null
+# Delete first: enabling the app stores its defaults, and setting over a stored default asks for a confirmation
+# that a script cannot give, so a plain set is silently skipped and the scanner stays at /usr/bin/clamscan.
+for KV in "av_mode=executable" "av_path=$ST/bin/stub-clamscan" "av_infected_action=only_log"; do
+	"$ST/occ.sh" config:app:delete files_antivirus "${KV%%=*}" >/dev/null 2>&1
+	"$ST/occ.sh" config:app:set files_antivirus "${KV%%=*}" --value="${KV#*=}" >/dev/null 2>&1 || { echo "stub-antivirus: could not set ${KV%%=*}"; exit 1; }
+done
 restart
 echo "stub-antivirus: files_antivirus enabled with $ST/bin/stub-clamscan"
 STUBAV
