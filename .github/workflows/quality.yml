@@ -1715,7 +1715,13 @@ jobs:
     # Observed across 1497 executions fleet-wide: median 0.5 min, p95 1.5 min,
     # max 4.0 min (launchpad). 20 min is a wide margin over the worst leg while
     # still turning a hang into a failure instead of a 6-hour runner burn.
-    timeout-minutes: 20
+    #
+    # The phpmd leg gets 45: a PR that changes the phpmd baseline widens diff
+    # scope to the whole tree, and openregister's full phpmd run takes about 17
+    # minutes on a quiet runner (openregister#21476: passed in 17 min on one head,
+    # cancelled at 20 min twice on the next). The consolidated "all" leg runs phpmd
+    # too, so it gets the same limit. The other legs stay at 20.
+    timeout-minutes: ${{ (matrix.tool == 'phpmd' || matrix.tool == 'all') && 45 || 20 }}
     strategy:
       matrix:
         # ONE LEG ("all") when consolidated, six when not. `fromJSON` on both
