@@ -7265,6 +7265,22 @@ jobs:
           # printed a count it did not honour.
           echo "NEWMAN_EXPECTED=$COLLECTIONS" >> "$GITHUB_ENV"
 
+      # SIGN IN WITH A TOKEN, NOT THE LOGIN PASSWORD (.github#1314). Basic auth
+      # with the login password makes Nextcloud hash it on every request, so the
+      # ADR-124 request budget measured the hash. This mints an app password for
+      # admin and for every account the seed created, masks each one and hands
+      # them to Newman as `admin_app_password` and `<uid>_app_password`
+      # (and to later steps as ADMIN_APP_PASSWORD / <UID>_APP_PASSWORD).
+      # Collections move to them app by app; `admin_password` stays set, for the
+      # core endpoints in hydra-gates/scripts/lib/real_password_endpoints.json.
+      # Not fatal while no collection depends on it: a failure is a warning.
+      - name: Mint app passwords for the tests
+        run: |
+          python3 gates/hydra-gates/scripts/lib/mint_app_passwords.py \
+            --server "$GITHUB_WORKSPACE/server" \
+            --newman-args "$RUNNER_TEMP/newman-app-passwords" \
+            || echo "::warning::Could not mint every app password; Newman runs with the variables it could get."
+
       - name: Run Newman tests
         run: |
           cd server/apps/${{ inputs.app-name }}/${{ inputs.newman-collection-path }}
@@ -7296,6 +7312,12 @@ jobs:
             fi
           else
             ENV_ARGS='--env-var "base_url=http://localhost:8080" --env-var "admin_user=admin" --env-var "admin_password=admin"'
+          fi
+          # The app passwords minted above; --env-var wins over an environment file.
+          if [ -f "$RUNNER_TEMP/newman-app-passwords" ]; then
+            while IFS= read -r pair; do
+              [ -n "$pair" ] && ENV_ARGS="$ENV_ARGS --env-var \"$pair\""
+            done < "$RUNNER_TEMP/newman-app-passwords"
           fi
 
           # RUN EVERY COLLECTION UNDER THE PATH, NOT ONLY ITS TOP DIRECTORY.
@@ -8946,6 +8968,30 @@ jobs:
       # spec-coverage threshold, skip discipline, the installs) still fails
       # the job and still blocks. A suite that hangs to `timeout-minutes` ends
       # the job `cancelled`, and that blocks too: a hang is not a test result.
+      # SIGN IN WITH A TOKEN, NOT THE LOGIN PASSWORD (.github#1314): the same
+      # helper the Newman job runs. It exports ADMIN_APP_PASSWORD and one
+      # <UID>_APP_PASSWORD per seeded account, masked, so a suite's API calls
+      # (`request`, httpCredentials) can use a token and stop paying the
+      # password hash on every request. ADMIN_PASSWORD stays exported for the
+      # browser login and the core endpoints in real_password_endpoints.json.
+      # Not fatal while no suite depends on it: a failure is a warning.
+      - name: Checkout the app-password helper
+        if: ${{ inputs.e2e-server != 'none' }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: token-helper
+          sparse-checkout: hydra-gates/scripts/lib
+
+      - name: Mint app passwords for the tests
+        if: ${{ inputs.e2e-server != 'none' }}
+        run: |
+          python3 token-helper/hydra-gates/scripts/lib/mint_app_passwords.py \
+            --server "$GITHUB_WORKSPACE/server" \
+            || echo "::warning::Could not mint every app password; the suite runs with the variables it could get."
+
       - name: Run Playwright tests
         id: suite
         continue-on-error: ${{ !inputs.e2e-blocking }}

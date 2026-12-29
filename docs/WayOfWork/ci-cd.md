@@ -292,6 +292,27 @@ Four things to fix, in order of how quietly they fail:
    it tells Prettier to use 2-space indentation and double quotes for `.ts` files
    — both of which `@nextcloud/eslint-config` then flags. Delete it or wire it up.
 
+## How tests sign in
+
+Newman and Playwright sign in with an app password, not with the login password. A request signed with the login password makes Nextcloud hash that password every time, and the speed budget (ADR-124, 300 ms per API request on pull requests and pushes) then measures the hash instead of the app.
+
+After the app and its seed are installed, `quality.yml` mints one app password per account on the test server with `hydra-gates/scripts/lib/mint_app_passwords.py`, and masks each one in the log:
+
+| Account | Newman variable | Environment variable (Playwright, later steps) |
+|---|---|---|
+| `admin` | `admin_app_password` | `ADMIN_APP_PASSWORD` |
+| a seeded account `<uid>` | `<uid>_app_password` | `<UID>_APP_PASSWORD` |
+
+In the names, every character that is not a letter or a digit becomes `_`. Admin's token is minted with its login password, so it can do everything. A seeded account's password is unknown to CI, so its token covers every API call but not a password confirmation.
+
+Use them like this:
+
+- **Newman.** Basic auth with `{{admin_user}}` and `{{admin_app_password}}` on every request.
+- **Playwright.** API calls through `request` or `httpCredentials` use `process.env.ADMIN_APP_PASSWORD`. The browser signs in once, in global setup, and every test reuses that session through `storageState`; no test fills in the login form.
+- **The login password** (`admin_password`, `ADMIN_PASSWORD`) only goes to the core endpoints in `hydra-gates/scripts/lib/real_password_endpoints.json`, each listed with its reason. Add an endpoint there, with its reason, when core turns out to need the real password for it.
+
+Locally, mint a token with `php occ user:auth-tokens:add admin` (it asks for the password) and export it as `ADMIN_APP_PASSWORD`.
+
 ## Consuming OpenRegister (ADR-083, ADR-084)
 
 Almost every app depends on OpenRegister, and for a long time almost none of them
