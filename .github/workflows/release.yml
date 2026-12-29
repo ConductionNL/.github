@@ -2009,10 +2009,47 @@ jobs:
               fh.write(body)
           PY
 
+      # A release published with GITHUB_TOKEN starts no workflow, so the
+      # callers' `release: published` runs (ci.yml's release tier with the
+      # WCAG audit, .github#1330) never started for a dev prerelease. Publish
+      # the dev line (`unstable` on branch model `main`, tags X.Y.0-dev.<ts>)
+      # with FLEET_DISPATCH_TOKEN instead. Only that line: a beta published
+      # from a push on another branch model would start the caller's own
+      # `release` job for the same tag, and the app template's `release` job
+      # skips `-dev.` tags for the same reason. The token is probed first and
+      # degrades to GITHUB_TOKEN as the bump pull request does, so an expired
+      # secret costs the release tier, never the release.
+      - name: Pick the token that publishes the release
+        id: publish-token
+        if: github.event_name != 'release'
+        env:
+          GH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+          HAVE_PAT: ${{ secrets.FLEET_DISPATCH_TOKEN != '' }}
+          DEV_LINE: ${{ inputs.release-type == 'unstable' && inputs.branch-model == 'main' }}
+        run: |
+          set -u
+          USE=false
+          if [ "${DEV_LINE}" != "true" ]; then
+            WHY="only the dev line is published with the organisation token."
+          elif [ "${HAVE_PAT}" != "true" ]; then
+            WHY="FLEET_DISPATCH_TOKEN is not set here."
+          elif ! gh api "repos/${{ github.repository }}" --jq .full_name >/dev/null 2>&1; then
+            WHY="FLEET_DISPATCH_TOKEN is set but does not authenticate; rotate the organisation secret."
+          else
+            USE=true
+            WHY="published with FLEET_DISPATCH_TOKEN, so the callers' release: published workflows run."
+          fi
+          echo "use_pat=${USE}" >> "$GITHUB_OUTPUT"
+          if [ "${USE}" != "true" ] && [ "${DEV_LINE}" = "true" ]; then
+            echo "::warning::Publishing this dev prerelease with GITHUB_TOKEN: ${WHY} The release tier (WCAG audit, Playwright, Newman) will not run for it."
+          fi
+          echo "::notice::Release token: ${WHY}"
+
       - name: Create GitHub release
         if: github.event_name != 'release'
         uses: ncipollo/release-action@v1
         with:
+          token: ${{ steps.publish-token.outputs.use_pat == 'true' && secrets.FLEET_DISPATCH_TOKEN || github.token }}
           tag: v${{ env.NEW_VERSION }}
           # Tag the BUMP commit, not the branch head — that is the tree whose
           # info.xml says ${{ env.NEW_VERSION }}. Falls back to the triggering
