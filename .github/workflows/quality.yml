@@ -9327,8 +9327,10 @@ jobs:
 
       # ── The app's own WCAG 2.1 AA audit (input wcag-audit-command) ─────────
       #
-      # Release builds only (a tag or a push to main): the report is evidence
-      # for a release, not a per-PR gate. Not on a manual dispatch: there the
+      # Release builds only (a published release, whose github.ref is
+      # refs/tags/<tag>): the report is evidence for a release, not a per-PR
+      # gate. A push to main no longer runs the release tier, so it is not
+      # accepted here either (.github#1330). Not on a manual dispatch: there the
       # hydra-gates-ref input is dispatcher-controlled and checked out earlier
       # in this job, and CodeQL counts running code after it as cache poisoning.
       # Shard 1 only, for the same reason as axe: it scans a sample, not the
@@ -9336,7 +9338,7 @@ jobs:
       # the upload below still runs, so the report of a red run is readable.
       - name: Run the app's WCAG audit
         id: wcag-audit
-        if: ${{ inputs.wcag-audit-command != '' && matrix.shard == 1 && !cancelled() && (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main') }}
+        if: ${{ inputs.wcag-audit-command != '' && matrix.shard == 1 && !cancelled() && startsWith(github.ref, 'refs/tags/') }}
         env:
           WCAG_AUDIT_COMMAND: ${{ inputs.wcag-audit-command }}
           BASE_URL: http://localhost:8080
@@ -9351,7 +9353,7 @@ jobs:
           bash -c "${WCAG_AUDIT_COMMAND}"
 
       - name: Upload the WCAG audit report
-        if: ${{ inputs.wcag-audit-command != '' && matrix.shard == 1 && !cancelled() && (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main') }}
+        if: ${{ inputs.wcag-audit-command != '' && matrix.shard == 1 && !cancelled() && startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
         with:
           name: wcag-audit-report
@@ -9360,6 +9362,34 @@ jobs:
             server/apps/${{ inputs.app-name }}/docs/compliance/wcag-2.1-aa-audit.md
           retention-days: 90
           if-no-files-found: warn
+
+      # A release build of an app that asked for the audit must say so when it
+      # has no report, instead of ending green without the artefact
+      # (.github#1330): the audit step was skipped (not a release tag, a later
+      # shard), or it ran and left one of the two report files missing.
+      - name: Say when the WCAG audit left no report
+        if: ${{ inputs.wcag-audit-command != '' && matrix.shard == 1 && !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.wcag-audit.outcome }}
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          APP_DIR: server/apps/${{ inputs.app-name }}
+        run: |
+          set -u
+          WHY=""
+          if [ "${OUTCOME:-skipped}" = "skipped" ]; then
+            WHY="the audit step was skipped: it runs on a release tag only, and this ${EVENT} run is on ${REF}."
+          else
+            for f in tests/axe/report.json docs/compliance/wcag-2.1-aa-audit.md; do
+              [ -s "${APP_DIR}/${f}" ] || WHY="${WHY}${f} is missing after the audit (outcome ${OUTCOME}). "
+            done
+          fi
+          if [ -n "$WHY" ]; then
+            echo "::warning::No complete WCAG audit report for this run: ${WHY}"
+            { echo "### WCAG audit"; echo ""; echo "- **NO REPORT**: ${WHY}"; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "### WCAG audit"; echo ""; echo "- **REPORT UPLOADED** as wcag-audit-report (outcome ${OUTCOME})."; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # ══ Spec-to-test coverage (#189) ═══════════════════════════════════════
       #
