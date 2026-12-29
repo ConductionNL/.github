@@ -247,6 +247,27 @@ def wiring(workflow: Path) -> dict[str, str]:
     return failures
 
 
+def scope_shards(workflow: Path) -> dict[str, str]:
+    """A diff-scope selection of every test takes the configured shards; a partial selection stays on one leg."""
+    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    failures = {}
+    run = ""
+    for step in doc["jobs"]["changes"]["steps"]:
+        if step.get("id") == "stacks":
+            run = step.get("run") or ""
+    start = run.find("SHARDS_OUT=1")
+    end = run.find('if [ "${EVENT:-}" = "release" ]', start)
+    if start < 0 or end < 0:
+        return {"scope-shards": "found no SHARDS_OUT assignment in the scope step"}
+    snippet = run[start:end]
+    for tests, shards, want in (("*", "4", "4"), ("tests/Unit/ATest.php\n", "4", "1"), ("*", "", "1")):
+        script = f'TESTS=$(printf "{tests}"); SHARDS_INPUT="{shards}"\n{snippet}\necho "$SHARDS_OUT"'
+        got = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.strip()
+        if got != want:
+            failures["scope-shards"] = f"selection {tests!r} with phpunit-shards {shards!r} gave {got!r} shards, want {want!r}"
+    return failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("workflow", nargs="?", default=str(ROOT / ".github" / "workflows" / "quality.yml"))
@@ -271,6 +292,7 @@ def main() -> int:
         program.write_text(source, encoding="utf-8")
         failures = assertions(program, tmp / "run")
     failures.update(wiring(Path(args.workflow)))
+    failures.update(scope_shards(Path(args.workflow)))
     for case, detail in failures.items():
         print(f"::error::{case}: {detail}")
     if failures:
