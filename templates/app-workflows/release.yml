@@ -30,7 +30,11 @@ jobs:
     with:
       release-type: unstable
 @@RELEASE_WITH@@
-    secrets: inherit
+    secrets:
+      FLEET_DISPATCH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+      NEXTCLOUD_SIGNING_KEY: ${{ secrets.NEXTCLOUD_SIGNING_KEY }}
+      NEXTCLOUD_SIGNING_CERT: ${{ secrets.NEXTCLOUD_SIGNING_CERT }}
+      NEXTCLOUD_APPSTORE_TOKEN: ${{ secrets.NEXTCLOUD_APPSTORE_TOKEN }}
 
   release:
     if: github.event_name == 'release'
@@ -45,4 +49,8 @@ jobs:
         || contains(github.event.release.tag_name, '-rc.') && 'rc'
         || 'stable' }}
 @@RELEASE_WITH@@
-    secrets: inherit
+    secrets:
+      FLEET_DISPATCH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
+      NEXTCLOUD_SIGNING_KEY: ${{ secrets.NEXTCLOUD_SIGNING_KEY }}
+      NEXTCLOUD_SIGNING_CERT: ${{ secrets.NEXTCLOUD_SIGNING_CERT }}
+      NEXTCLOUD_APPSTORE_TOKEN: ${{ secrets.NEXTCLOUD_APPSTORE_TOKEN }}

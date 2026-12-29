@@ -16,6 +16,9 @@
        is read from the base, so the change cannot lower its own;
        no floor file is exit 4, an unrelated base is exit 3;
        sigrid.yaml excludes are honoured, as in gate 122.
+  2b. FULL SCOPE (no base ref): a floored check the floor's own measured_at
+     commit already misses is INHERITED, also when the head is worse; one met
+     there and missed at the head FAILS.
   3. FIVE STAR: a share between half the limit and the limit passes and is
      listed as a 5-star finding, never as a failure.
   4. RAISE: a head that meets checks the floor does not list writes the
@@ -257,6 +260,47 @@ class Check(FloorCase):
         self.repo.write("lib/Generated/Big.php", php_class("Big", [php_method("huge", lines=70, tag="h")]))
         rc, out = self.check()
         self.assertEqual(rc, 0, out)
+
+
+class FullScope(FloorCase):
+    """No base ref: the floor is judged against its own `measured_at` commit."""
+
+    def full(self):
+        self.repo.commit("head")
+        return run("check", self.repo.dir)
+
+    def test_a_check_the_floor_commit_already_misses_is_inherited(self):
+        self.repo.write("lib/Service/Big.php", php_class("Big", [php_method("huge", lines=70, tag="h")]))
+        self.repo.commit("missed at the floor commit")
+        doc = self.repo.floor_file()
+        doc["measured_at"] = self.repo.git("rev-parse", "HEAD").strip()
+        self.assertIn("php unit_size >60", doc["checks"])
+        self.repo.write(floor.FLOOR_PATH, json.dumps(doc, indent=1) + "\n")
+        self.repo.commit("floor recorded there")
+        self.repo.write("lib/Service/Big.php", php_class("Big", [php_method("huge", lines=72, tag="h")]))
+        rc, out = self.full()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("judged against the floor commit", out)
+        self.assertIn("inherited, not counted: php unit_size >60", out)
+        self.assertIn("already missed at the floor commit", out)
+
+    def test_a_check_met_at_the_floor_commit_and_missed_at_head_fails(self):
+        self.repo.write("lib/Service/Big.php", php_class("Big", [php_method("huge", lines=70, tag="h")]))
+        rc, out = self.full()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("judged against the floor commit", out)
+        self.assertIn("  php unit_size >60: ", out)
+        self.assertIn("met at the base (0.0%)", out)
+
+    def test_a_floor_commit_missing_from_the_clone_counts_every_miss(self):
+        doc = self.repo.floor_file()
+        doc["measured_at"] = "0" * 40
+        self.repo.write(floor.FLOOR_PATH, json.dumps(doc, indent=1) + "\n")
+        self.repo.write("lib/Service/Big.php", php_class("Big", [php_method("huge", lines=70, tag="h")]))
+        rc, out = self.full()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("measured_at commit is not in this clone", out)
+        self.assertIn("  php unit_size >60: ", out)
 
 
 class FiveStar(FloorCase):
