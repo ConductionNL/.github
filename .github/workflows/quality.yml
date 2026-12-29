@@ -11,7 +11,7 @@ on:
         # The shared runners are the bottleneck: pull requests into main ran
         # the full suite on every push and every update from main. Diff scope
         # keeps every required check present and runs the light variant.
-        description: "What this run checks. `auto` (default): `diff` for a pull request into main and a push to main, `full` for everything else (release, schedule, workflow_dispatch, and the release path beta and stable*). `diff`: static analysis, lint and the frontend linters on the changed files only, PHPUnit for the tests that cover the touched classes on one sqlite leg, the Hydra gates scoped to the diff, the audits only when a lockfile changed; no database matrix, shards, Newman, Playwright, coverage guard, maintainability floor or SBOM. `full`: everything, as before this input existed."
+        description: "What this run checks. `auto` (default): `diff` for a pull request into main (findings counted per changed line), a push to main (base: the previous tip; per changed line) and a published prerelease (-alpha, -beta, -rc; base: the app's previous release tag; per changed line), `full` for everything else (a stable release, a first release, schedule, workflow_dispatch, and the release path beta and stable*). Independently of the scope, the release tier (Playwright, Newman, journeydoc, the PHPUnit database matrix and full product, coverage guard, maintainability floor, SBOM) runs on a release event and a full-scope pull request (beta, stable*) only; not on a push, a schedule or a manual run. `diff`: static analysis, lint and the frontend linters on the changed files only, PHPUnit for the tests that cover the touched classes on one sqlite leg, the Hydra gates scoped to the diff, the audits only when a lockfile changed; no database matrix, shards, Newman, Playwright, coverage guard, maintainability floor or SBOM. `full`: everything, as before this input existed."
         required: false
         type: string
         default: "auto"
@@ -1059,6 +1059,20 @@ jobs:
       appinfo: ${{ steps.stacks.outputs.appinfo }}
       security_ecosystems: ${{ steps.stacks.outputs.security_ecosystems }}
       diff_range: ${{ steps.stacks.outputs.diff_range }}
+      # The commit a diff-scoped run is judged against (empty in full scope),
+      # and what it is: a pull request's base, a push's previous tip or first
+      # parent, or a release's previous release tag.
+      diff_base: ${{ steps.stacks.outputs.diff_base }}
+      diff_base_name: ${{ steps.stacks.outputs.diff_base_name }}
+      # `true` on a prerelease and a push to main: the static tools count only
+      # findings on the lines the range changed (changed_lines).
+      # The map itself is the `changed-lines` artifact.
+      per_line: ${{ steps.lines.outputs.per_line || 'false' }}
+      # `true` when the release tier runs: Playwright, Newman, journeydoc, the
+      # PHPUnit database matrix and full product, the coverage guard, the
+      # maintainability floor and SBOM. See the "release tier" step.
+      release_tier: ${{ steps.tier.outputs.release_tier }}
+      release_tier_reason: ${{ steps.tier.outputs.reason }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1081,10 +1095,22 @@ jobs:
       #
       # The shared runners are the fleet's bottleneck, and nearly all of their
       # time went to pull requests into main re-running the whole suite on
-      # every push. So a pull request into main and a push to main check only
-      # what changed (scope `diff`), and the full suite runs on releases,
-      # nightly and on a manual dispatch (scope `full`). `scope: auto` makes
-      # that choice per event; a caller can force either.
+      # every push. So a pull request into main, a push to main and a
+      # published prerelease check only what changed (scope `diff`), and a
+      # stable release, the nightly run and a manual dispatch check the whole
+      # tree (scope `full`).
+      # `scope: auto` makes that choice per event; a caller can force either.
+      #
+      # Every diff has a base. A pull request: its target. A push: the
+      # previous tip (`github.event.before`), or the head's first parent when
+      # that is empty, zero or not in the clone. A release: the newest earlier
+      # release tag in the tagged commit's history (`v`X.Y.Z, -alpha, -beta
+      # and -rc included; the unstable `-dev.`/`-unstable.` builds a push to
+      # main publishes are not releases). A first release has no such tag and
+      # runs in full. A full run has no base, so every inherited finding
+      # counts in it: a stable release is judged that way (Ruben, 28 Dec
+      # 2026). A prerelease and a push to main also count only the findings
+      # on the lines they changed (per_line, the "Which lines" step).
       #
       # In diff scope this step lists the changed PHP and frontend files and
       # the PHPUnit tests that cover them, and every light job reads those
@@ -1105,6 +1131,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           BEFORE: ${{ github.event.before }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           SHARDS_INPUT: ${{ inputs.phpunit-shards }}
           CONSOLIDATE: ${{ inputs.consolidate-tool-legs }}
           FE_PATH: ${{ inputs.frontend-path }}
@@ -1131,6 +1158,7 @@ jobs:
             out npm_lock true
             out appinfo true
             out shards "${SHARDS_INPUT:-1}"
+            out per_line false
             out reason "$1"
             {
               echo "### Scope: full"
@@ -1153,21 +1181,62 @@ jobs:
               fi
               [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] || both "the event carried no base or head SHA."
               RANGE="${BASE_SHA}...${HEAD_SHA}"
+              DIFF_BASE="${BASE_SHA}"
+              DIFF_BASE_NAME="the pull request's base, \`${BASE_REF:-its target}\` at ${BASE_SHA:0:12}"
               ;;
             push)
               if [ "$MODE" = "auto" ]; then
                 [ "${REF:-}" = "refs/heads/main" ] || both "a push to \`${REF:-an unnamed ref}\` runs in full; only pushes to main check the diff alone."
               fi
+              DIFF_BASE=""
               case "${BEFORE:-}" in
-                ""|0000000000000000000000000000000000000000) both "this push has no previous commit to diff against." ;;
+                ""|0000000000000000000000000000000000000000) NO_BEFORE="the push carried no previous tip" ;;
+                *)
+                  if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                    DIFF_BASE="${BEFORE}"
+                    DIFF_BASE_NAME="the push's previous tip (github.event.before) ${BEFORE:0:12}"
+                  else
+                    NO_BEFORE="the previous tip ${BEFORE:0:12} is not in this clone (force-push or rewritten history)"
+                  fi
+                  ;;
               esac
-              git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || both "the previous commit ${BEFORE} is not in this clone (force-push or rewritten history)."
-              RANGE="${BEFORE}..${HEAD_SHA}"
+              if [ -z "$DIFF_BASE" ]; then
+                PARENT="$(git rev-parse --verify --quiet "${HEAD_SHA}^1^{commit}" 2>/dev/null)" || both "${NO_BEFORE}, and ${HEAD_SHA:0:12} has no parent commit to diff against."
+                DIFF_BASE="$(git merge-base "$PARENT" "$HEAD_SHA" 2>/dev/null)" || both "${NO_BEFORE}, and no merge base with the previous commit ${PARENT:0:12} was found."
+                DIFF_BASE_NAME="the previous commit ${DIFF_BASE:0:12} (${NO_BEFORE})"
+              fi
+              RANGE="${DIFF_BASE}..${HEAD_SHA}"
+              ;;
+            release)
+              # A stable release (a tag without a prerelease suffix) is judged
+              # on the whole tree; a prerelease (-alpha, -beta, -rc) on its
+              # diff, line by line.
+              if [ "$MODE" = "auto" ]; then
+                case "${RELEASE_TAG:-}" in
+                  *-*) ;;
+                  *) both "release ${RELEASE_TAG:-of ${HEAD_SHA:0:12}} is a stable release, so it is judged on the full tree." ;;
+                esac
+              fi
+              # The newest earlier release tag in this commit's history. The
+              # search starts at the parent, so a tag on this same commit (an
+              # rc and its stable) never makes the diff empty.
+              PREV_TAG=""
+              if git rev-parse --verify --quiet "${HEAD_SHA}^1^{commit}" >/dev/null 2>&1; then
+                PREV_TAG="$(git tag --merged "${HEAD_SHA}^1" --sort=-creatordate 2>/dev/null \
+                  | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.?[0-9]+)?)?$' \
+                  | grep -vxF -- "${RELEASE_TAG:-}" | head -1 || true)"
+              fi
+              [ -n "$PREV_TAG" ] || both "release ${RELEASE_TAG:-of ${HEAD_SHA:0:12}} has no earlier release tag in its history (a first release), so it has no base and the full suite runs."
+              DIFF_BASE="$(git rev-parse --verify --quiet "${PREV_TAG}^{commit}" 2>/dev/null)" || both "the previous release tag ${PREV_TAG} does not resolve to a commit."
+              DIFF_BASE_NAME="the previous release tag ${PREV_TAG} at ${DIFF_BASE:0:12}"
+              RANGE="${DIFF_BASE}..${HEAD_SHA}"
               ;;
             *)
               [ "$MODE" = "diff" ] || both "event '${EVENT}' runs the full suite (release, nightly or manual run)."
               MB="$(git merge-base origin/main "${HEAD_SHA}" 2>/dev/null)" || both "scope diff was asked for, but this ref has no merge base with origin/main."
               RANGE="${MB}..${HEAD_SHA}"
+              DIFF_BASE="${MB}"
+              DIFF_BASE_NAME="the merge base with origin/main ${MB:0:12}"
               ;;
           esac
 
@@ -1235,9 +1304,37 @@ jobs:
           { [ "$FE_ALL" = true ] || [ -n "$FE_FILES" ]; } && FE_RUN=true
           PHPUNIT=false
           { [ "$PHPUNIT_ALL" = true ] || [ -n "$TESTS" ]; } && PHPUNIT=true
+          # A release spans many merged pull requests. Each CI or tool
+          # configuration change in it already ran the static tools on the
+          # whole tree on its own pull request, so a release examines the
+          # changed files under the new configuration instead of re-judging
+          # every inherited finding. PHPUnit still widens: a dependency or
+          # test configuration change can break any test.
+          CONFIG_NOTE=""
+          if [ "${EVENT:-}" = "release" ] && { [ "$PHP_ALL" = true ] || [ "$FE_ALL" = true ]; }; then
+            CONFIG_NOTE=" CI or tool configuration changed since the base; the static tools examine the changed files only, as each configuration change was judged on the whole tree in its own pull request."
+            PHP_ALL=false
+            FE_ALL=false
+            PHP_RUN=false
+            [ -n "$PHP_FILES" ] && PHP_RUN=true
+            FE_RUN=false
+            [ -n "$FE_FILES" ] && FE_RUN=true
+          fi
           [ "$PHP_ALL" = true ] && PHP_FILES="*"
           [ "$FE_ALL" = true ] && FE_FILES="*"
           [ "$PHPUNIT_ALL" = true ] && TESTS="*"
+          # A release runs the whole PHPUnit suite with the release tier
+          # (database matrix and shards); only the static tools are diffed.
+          SHARDS_OUT=1
+          if [ "${EVENT:-}" = "release" ]; then
+            PHPUNIT=true
+            TESTS="*"
+            SHARDS_OUT="${SHARDS_INPUT:-1}"
+          fi
+          # A pull request into main, a push to main and a prerelease count
+          # only findings on the lines the range changed.
+          PER_LINE=false
+          case "${EVENT:-}" in release|push|pull_request) PER_LINE=true ;; esac
 
           if [ "${CONSOLIDATE:-false}" = "true" ]; then
             PHP_TOOLS='["all"]'
@@ -1252,7 +1349,7 @@ jobs:
           [ "$COMPOSER_LOCK" = true ] && [ "$NPM_LOCK" = true ] && ECOS='["composer", "npm"]'
           [ "${CONSOLIDATE:-false}" = "true" ] && [ "$ECOS" != "[]" ] && ECOS='["all"]'
 
-          WHY="diff over ${RANGE}: PHP files=$(printf '%s' "$PHP_FILES" | grep -c . || true), frontend files=$(printf '%s' "$FE_FILES" | grep -c . || true), PHPUnit test files=$(printf '%s' "$TESTS" | grep -c . || true)."
+          WHY="diff against ${DIFF_BASE_NAME}, over ${RANGE}: PHP files=$(printf '%s' "$PHP_FILES" | grep -c . || true), frontend files=$(printf '%s' "$FE_FILES" | grep -c . || true), PHPUnit test files=$(printf '%s' "$TESTS" | grep -c . || true).${CONFIG_NOTE}"
           out scope diff
           out scope_reason "$WHY"
           out php "$PHP"
@@ -1265,23 +1362,102 @@ jobs:
           out appinfo "$APPINFO"
           out php_tools "$PHP_TOOLS"
           out security_ecosystems "$ECOS"
-          out shards 1
+          out shards "$SHARDS_OUT"
+          out per_line "$PER_LINE"
           out diff_range "$RANGE"
-          out reason "pull request or push on main, diff scope: PHP files changed=$PHP, frontend files changed=$FE."
+          out diff_base "$DIFF_BASE"
+          out diff_base_name "$DIFF_BASE_NAME"
+          out reason "${EVENT} judged against ${DIFF_BASE_NAME}, diff scope: PHP files changed=$PHP, frontend files changed=$FE."
           list php_files "$PHP_FILES"
           list frontend_files "$FE_FILES"
           list phpunit_tests "$TESTS"
           {
             echo "### Scope: diff"
             echo ""
+            echo "- Base: ${DIFF_BASE_NAME}"
             echo "- Range: \`${RANGE}\`"
             echo "- PHP jobs: **$([ "$PHP_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$PHP_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$PHP_FILES" | grep -c . || true) file(s)"))"
             echo "- Frontend jobs: **$([ "$FE_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$FE_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$FE_FILES" | grep -c . || true) file(s)"))"
-            echo "- PHPUnit: **$([ "$PHPUNIT" = true ] && echo RUN || echo 'not run: no test covers the change')** ($([ "$TESTS" = '*' ] && echo 'whole suite: PHPUnit or composer configuration changed' || echo "$(printf '%s' "$TESTS" | grep -c . || true) test file(s)"), one sqlite leg)"
+            echo "- PHPUnit: **$([ "$PHPUNIT" = true ] && echo RUN || echo 'not run: no test covers the change')** ($([ "$TESTS" = '*' ] && echo 'whole suite' || echo "$(printf '%s' "$TESTS" | grep -c . || true) test file(s)"))"
+            echo "- Findings counted: $([ "$PER_LINE" = true ] && echo 'only those on lines the range changed (NEW); the rest of a changed file is INHERITED' || echo 'every finding in the changed files')"
             echo "- Composer audit: $COMPOSER_LOCK, npm audit: $NPM_LOCK"
-            echo "- Not run in diff scope: the PHPUnit database matrix and shards, Newman, Playwright, journeydoc capture, the coverage guard, the maintainability floor, SBOM. They run on releases, nightly and on a manual run."
+            echo "- The release tier (PHPUnit database matrix and shards, Newman, Playwright, journeydoc capture, the coverage guard, the maintainability floor, SBOM) runs on a release only; see the release tier step."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice::Diff scope — $WHY"
+
+      # The lines a prerelease or a push to main changed, for the per-line
+      # verdict of the static tools: the classification of hydra
+      # scripts/diff-check.py, shipped as hydra-gates/scripts/lib/diff_lines.py.
+      - name: Fetch the diff-line classifier
+        if: ${{ steps.stacks.outputs.per_line == 'true' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: .diff-lines-pkg
+          persist-credentials: false
+          sparse-checkout: hydra-gates/scripts/lib/diff_lines.py
+          sparse-checkout-cone-mode: false
+
+      - name: Which lines did the range change?
+        id: lines
+        if: ${{ steps.stacks.outputs.per_line == 'true' }}
+        env:
+          BASE: ${{ steps.stacks.outputs.diff_base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/changed-lines"
+          OUT="$RUNNER_TEMP/changed-lines/changed-lines.json"
+          # From the merge base: a pull request's base may have moved on.
+          MB="$(git merge-base "$BASE" "$HEAD_SHA" 2>/dev/null || echo "$BASE")"
+          if ! python3 .diff-lines-pkg/hydra-gates/scripts/lib/diff_lines.py lines "$MB" "$HEAD_SHA" > "$OUT"; then
+            echo "::warning::The changed lines over ${BASE:0:12}..${HEAD_SHA:0:12} could not be read, so this run counts every finding in the changed files, as a pull request does."
+            echo "per_line=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "per_line=true" >> "$GITHUB_OUTPUT"
+          echo "Changed lines: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(b-a+1 for r in d.values() for a,b in r), "line(s) in", len(d), "file(s)")' "$OUT")"
+
+      - name: Keep the changed lines for the tool jobs
+        if: ${{ steps.lines.outputs.per_line == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: changed-lines
+          path: ${{ runner.temp }}/changed-lines/changed-lines.json
+          if-no-files-found: error
+          retention-days: 3
+
+      # ── The release tier ────────────────────────────────────────────────
+      #
+      # Playwright, Newman, journeydoc capture, the PHPUnit database matrix
+      # and full PHP x Nextcloud product, the coverage guard, the
+      # maintainability floor and SBOM run on a published release, every
+      # prerelease and every stable one, and nowhere else on a schedule or a
+      # push or a manual run (Ruben, 28 Dec 2026). A pull request into beta
+      # or stable* (the release path, full scope) keeps it as before.
+      - name: Does the release tier run?
+        id: tier
+        env:
+          EVENT: ${{ github.event_name }}
+          SCOPE: ${{ steps.stacks.outputs.scope }}
+        run: |
+          set -u
+          case "${EVENT:-}" in
+            release) T=true; WHY="a published release runs the release tier." ;;
+            pull_request)
+              if [ "${SCOPE:-full}" = "full" ]; then
+                T=true; WHY="a full-scope pull request (into beta or stable*, the release path) runs the release tier."
+              else
+                T=false; WHY="the release tier runs on a release; this pull request checks the diff."
+              fi
+              ;;
+            *) T=false; WHY="the release tier runs on a release only, not on a ${EVENT:-run of this kind}." ;;
+          esac
+          echo "release_tier=$T" >> "$GITHUB_OUTPUT"
+          echo "reason=$WHY" >> "$GITHUB_OUTPUT"
+          { echo "### Release tier"; echo ""; echo "- **$([ "$T" = true ] && echo RUNS || echo 'NOT RUN (declared)')**: $WHY"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Release tier $([ "$T" = true ] && echo runs || echo 'not run'): $WHY"
 
       - name: Decide whether the heavy tier has anything to say about this diff
         id: decide
@@ -1480,7 +1656,7 @@ jobs:
                   emit_e2e true "this pull request targets \`${BASE_REF}\`, which is on the release path (ADR-145)."
                   ;;
                 *)
-                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This pull request targets \`${BASE_REF:-an unnamed branch}\`, so they run on the way into \`beta\` and \`stable*\`. Run them locally (npx playwright test, npm run test:newman) or dispatch Code Quality from the Actions tab."
+                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This pull request targets \`${BASE_REF:-an unnamed branch}\`, so they run on the way into \`beta\` and \`stable*\`. Run them locally (npx playwright test, npm run test:newman)."
                   ;;
               esac
               ;;
@@ -1490,7 +1666,7 @@ jobs:
                   emit_e2e true "this push is to \`${REF#refs/*/}\`, which is on the release path (ADR-145)."
                   ;;
                 *)
-                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This is a push to \`${REF#refs/heads/}\`, which is development traffic, so they run on the way into \`beta\` and \`stable*\`. Run them locally or dispatch Code Quality from the Actions tab."
+                  emit_e2e false "Playwright, Newman and journeydoc capture run towards releases only (ADR-145). This is a push to \`${REF#refs/heads/}\`, which is development traffic, so they run on the way into \`beta\` and \`stable*\`. Run them locally."
                   ;;
               esac
               ;;
@@ -1651,10 +1827,41 @@ jobs:
           PYEOF
           fi
 
+      # A prerelease and a push to main count only findings on the lines
+      # the range changed (the `changes` job's per_line and changed-lines).
+      - name: Fetch the diff-line classifier
+        if: ${{ needs.changes.outputs.per_line == 'true' && needs.changes.outputs.php_run != 'false' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: .diff-lines-pkg
+          persist-credentials: false
+          sparse-checkout: hydra-gates/scripts/lib/diff_lines.py
+          sparse-checkout-cone-mode: false
+      - name: Fetch the changed lines
+        if: ${{ needs.changes.outputs.per_line == 'true' && needs.changes.outputs.php_run != 'false' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: changed-lines
+          path: ${{ runner.temp }}/changed-lines
+
+      # PHPCS exit 1 is a finding, not a warning.
+      # The old rule was not merely wrong, it was near-total. The shared
+      # ruleset deliberately removed every auto-fixable formatting sniff
+      # (see its own header: 111,747 of 111,932 findings were the
+      # formatter being argued with). That makes exit 2 nearly
+      # unreachable and exit 1 the ORDINARY way for errors to present,
+      # so the special case swallowed essentially the whole fleet's
+      # error debt. Measured 2026-08-17 across all 18 core repos on
+      # `development`: 12 repos green with 707 real phpcs errors between
+      # them; every one of the 12 returned exit 1, and every one of the
+      # 6 genuinely clean repos returned 0. Zero repos returned 2.
       - name: Run ${{ matrix.tool }}
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           PHP_RUN: ${{ needs.changes.outputs.php_run }}
+          PER_LINE: ${{ needs.changes.outputs.per_line }}
         run: |
           if [ "${SCOPE:-full}" = "diff" ]; then PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"; fi
           # Diff scope: each tool examines the changed files only. The static
@@ -1667,6 +1874,9 @@ jobs:
             mapfile -t LIB < <(printf '%s\n' "${CHANGED[@]}" | grep '^lib/' || true)
             echo "Diff scope: ${#CHANGED[@]} changed PHP file(s), ${#LIB[@]} under lib/."
           fi
+          # Per line: a finding counts only on a line the range changed.
+          PL=false; [ "$DIFF" = true ] && [ "${PER_LINE:-}" = true ] && PL=true
+          pl() { local t=$1 r="$RUNNER_TEMP/$1.report" rc=0; shift; "$@" > "$r" || rc=$?; python3 "$GITHUB_WORKSPACE/.diff-lines-pkg/hydra-gates/scripts/lib/diff_lines.py" classify "$t" "$r" --lines "$RUNNER_TEMP/changed-lines/changed-lines.json" --repo "$GITHUB_WORKSPACE" --rc "$rc"; }
           # Runs the app's own composer script on the changed lib/ files: the
           # same ruleset, baseline and flags as the full run.
           on_lib() {
@@ -1715,7 +1925,7 @@ jobs:
             TOOLS="${{ matrix.tool }}"
             [ "$TOOLS" = "all" ] && TOOLS="lint phpcs phpmd psalm phpstan"
             for T in $TOOLS; do echo skipped > "quality-results/$T.txt"; done
-            echo "Diff scope: this change touches no PHP file and no PHP tool configuration, so [$TOOLS] have nothing to examine. They run in full on releases, nightly and on a manual run."
+            echo "Diff scope: this change touches no PHP file and no PHP tool configuration, so [$TOOLS] have nothing to examine. They run in full nightly, on a manual run and on a first release."
             exit 0
           fi
 
@@ -1781,16 +1991,7 @@ jobs:
               # So exit 1 never meant "warnings only". It meant "errors, none
               # auto-fixable" — and this block passed every single one of them.
               #
-              # The old rule was not merely wrong, it was near-total. The shared
-              # ruleset deliberately removed every auto-fixable formatting sniff
-              # (see its own header: 111,747 of 111,932 findings were the
-              # formatter being argued with). That makes exit 2 nearly
-              # unreachable and exit 1 the ORDINARY way for errors to present,
-              # so the special case swallowed essentially the whole fleet's
-              # error debt. Measured 2026-08-17 across all 18 core repos on
-              # `development`: 12 repos green with 707 real phpcs errors between
-              # them; every one of the 12 returned exit 1, and every one of the
-              # 6 genuinely clean repos returned 0. Zero repos returned 2.
+              # (Why exit 1 is a finding: see the note above this step.)
               #
               # Warnings staying non-blocking needs NO special case here, because
               # phpcs already returns 0 for them. Passing the code straight
@@ -1805,6 +2006,7 @@ jobs:
               #
               # NB: capture via `|| RC=$?` — a bare `composer phpcs; RC=$?`
               # is killed by `set -e` before RC is ever assigned.
+              [ "$PL" = true ] && { pl phpcs on_lib phpcs --runtime-set ignore_warnings_on_exit 1 --report=json; return $?; }
               RC=0
               if [ "$DIFF" = true ]; then
                 on_lib phpcs --runtime-set ignore_warnings_on_exit 1 || RC=$?
@@ -1864,6 +2066,7 @@ jobs:
                 return 0
               fi
               require_script phpmd "the enable-phpmd input" || return 1
+              [ "$PL" = true ] && { pl phpmd phpmd_diff; return $?; }
               if [ "$DIFF" = true ]; then
                 phpmd_diff || return $?
                 return 0
@@ -1882,6 +2085,7 @@ jobs:
                 if [ -f "$RUNNER_TEMP/psalm-diff-baseline.xml" ]; then
                   extra=(--use-baseline="$RUNNER_TEMP/psalm-diff-baseline.xml")
                 fi
+                [ "$PL" = true ] && { pl psalm on_lib psalm "${extra[@]}" --output-format=json; return $?; }
                 on_lib psalm "${extra[@]}" || return $?
                 return 0
               fi
@@ -1900,6 +2104,7 @@ jobs:
                   local -a LIB
                   mapfile -t LIB < <(sort -u <(printf '%s\n' "${CHANGED_LIB[@]}") "$RUNNER_TEMP/php-traits.txt")
                 fi
+                [ "$PL" = true ] && { pl phpstan on_lib phpstan --error-format=json --no-progress; return $?; }
                 on_lib phpstan || return $?
                 return 0
               fi
@@ -2449,10 +2654,30 @@ jobs:
           ${{ toJSON(needs.changes.outputs.frontend_files) }}
           FILESEOF
 
+      # A prerelease and a push to main count only findings on the lines
+      # the range changed (the `changes` job's per_line and changed-lines).
+      - name: Fetch the diff-line classifier
+        if: ${{ needs.changes.outputs.per_line == 'true' && needs.changes.outputs.frontend_run != 'false' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: .diff-lines-pkg
+          persist-credentials: false
+          sparse-checkout: hydra-gates/scripts/lib/diff_lines.py
+          sparse-checkout-cone-mode: false
+      - name: Fetch the changed lines
+        if: ${{ needs.changes.outputs.per_line == 'true' && needs.changes.outputs.frontend_run != 'false' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: changed-lines
+          path: ${{ runner.temp }}/changed-lines
+
       - name: Run ${{ matrix.tool }}
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           FE_RUN: ${{ needs.changes.outputs.frontend_run }}
+          PER_LINE: ${{ needs.changes.outputs.per_line }}
         run: |
           # Diff scope: the changed files, from the file the step before wrote.
           if [ "${SCOPE:-full}" = "diff" ]; then FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"; fi
@@ -2467,12 +2692,15 @@ jobs:
             mapfile -t STYLES < <(printf '%s\n' "${FE_FILES:-}" | grep -E '\.(vue|css|scss)$' | grep -E '^(src|css)/' || true)
             echo "Diff scope: ${#SCRIPTS[@]} changed script file(s), ${#STYLES[@]} changed style file(s)."
           fi
+          # Per line: a finding counts only on a line the range changed.
+          PL=false; [ "$DIFF" = true ] && [ "${PER_LINE:-}" = true ] && PL=true
+          pl() { local t=$1 r="$RUNNER_TEMP/$1.report" rc=0; shift; "$@" || rc=$?; python3 "$GITHUB_WORKSPACE/.diff-lines-pkg/hydra-gates/scripts/lib/diff_lines.py" classify "$t" "$r" --lines "$RUNNER_TEMP/changed-lines/changed-lines.json" --repo "$GITHUB_WORKSPACE" --rc "$rc"; }
           if [ "${SCOPE:-full}" = "diff" ] && [ "${FE_RUN:-true}" = "false" ]; then
             mkdir -p ${{ inputs.frontend-path }}/quality-results
             TOOLS="${{ matrix.tool }}"
             [ "$TOOLS" = "all" ] && TOOLS="eslint stylelint"
             for T in $TOOLS; do echo skipped > "${{ inputs.frontend-path }}/quality-results/$T.txt"; done
-            echo "Diff scope: this change touches no frontend file and no frontend tool configuration, so [$TOOLS] have nothing to examine. They run in full on releases, nightly and on a manual run."
+            echo "Diff scope: this change touches no frontend file and no frontend tool configuration, so [$TOOLS] have nothing to examine. They run in full nightly, on a manual run and on a first release."
             exit 0
           fi
           # `|| return $?` on every tool: `set -e` is suspended inside a function
@@ -2490,6 +2718,7 @@ jobs:
                   echo "Diff scope: no changed script file, so ESLint has nothing to examine."
                   return 0
                 fi
+                [ "$PL" = true ] && { pl eslint npx --no-install eslint -f json -o "$RUNNER_TEMP/eslint.report" "${SCRIPTS[@]}"; return $?; }
                 npx --no-install eslint "${SCRIPTS[@]}" || return $?
                 return 0
               fi
@@ -2505,6 +2734,7 @@ jobs:
                   echo "Diff scope: no changed style file under src/ or css/, so Stylelint has nothing to examine."
                   return 0
                 fi
+                [ "$PL" = true ] && { pl stylelint npx --no-install stylelint --allow-empty-input -f json -o "$RUNNER_TEMP/stylelint.report" "${STYLES[@]}"; return $?; }
                 npx --no-install stylelint --allow-empty-input "${STYLES[@]}" || return $?
                 return 0
               fi
@@ -2918,7 +3148,7 @@ jobs:
     needs: [route, changes]
     # Full scope only: its consumers (Playwright, journeydoc) do not run in
     # diff scope, and the linters and unit tests cover the changed files.
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.scope != 'diff' }}
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-frontend && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.release_tier != 'false' }}
     runs-on: ubuntu-latest
     name: "Frontend Build"
     # UNMEASURED as a standalone job — it has never existed. The best proxy is
@@ -4530,6 +4760,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           REF: ${{ github.ref }}
           SCOPE: ${{ needs.changes.outputs.scope }}
+          RELEASE_TIER: ${{ needs.changes.outputs.release_tier }}
         run: |
           import json
           import os
@@ -4565,8 +4796,10 @@ jobs:
           branch = ref[len("refs/heads/"):].lower() if ref.startswith("refs/heads/") else ""
           towards_mainline = (event == "pull_request" and base in bases) or (event == "push" and branch in bases)
           reduced = towards_mainline and os.environ.get("FULL_MATRIX", "false") != "true"
-          # Diff scope runs one pair, whatever the base or full-phpunit-matrix.
-          if os.environ.get("SCOPE", "") == "diff":
+          # Outside the release tier one pair runs, whatever the base or
+          # full-phpunit-matrix; the release tier runs the full product.
+          tier = os.environ.get("RELEASE_TIER", "")
+          if tier == "false" or (tier == "" and os.environ.get("SCOPE", "") == "diff"):
               reduced = True
 
           newest = max(versions, key=version_key)
@@ -4940,14 +5173,14 @@ jobs:
         # with no row, no annotation and no trace. Measured on this repo's
         # self-test for frontend-checks: 19 jobs instead of 21.
         # Diff scope: one sqlite leg, and no install-only database legs.
-        database: ${{ needs.changes.outputs.scope == 'diff' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
+        database: ${{ needs.changes.outputs.release_tier == 'false' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database))) }}
         # One install-only leg per database-install-matrix entry, built by the
         # nextcloud-matrix job (INSTALL ONLY, at the top of this job). Each
         # leg's php-version and nextcloud-ref are the reduced PR pair, so these
         # legs run on a reduced pull request too. "[]" for every caller
         # without database-install-matrix, which adds nothing. `|| '[]'`
         # covers an output that was never written.
-        include: ${{ fromJSON(needs.changes.outputs.scope != 'diff' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]') }}
+        include: ${{ fromJSON(needs.changes.outputs.release_tier != 'false' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]') }}
         # The canary pair, run by `phpunit-canary` on a full run, so it is not
         # run twice. "[]" whenever there is no canary. `include:` is applied
         # after `exclude:`, so the install-only legs above stay.
@@ -5308,8 +5541,18 @@ jobs:
           name: phpunit-shard-plan-durations
           path: ${{ runner.temp }}/phpunit-shard-plan
 
+      # The selected test files reach the planner as a file, never through
+      # `env:`: a list over 128 KiB in one environment string stops the step
+      # before it starts ("Argument list too long").
+      - name: Write the selected PHPUnit tests to a file
+        if: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' && matrix.extra-database != true }}
+        run: |
+          cat > "$RUNNER_TEMP/phpunit-tests.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.phpunit_tests) }}
+          FILESEOF
+
       # In diff scope the same planner writes the configuration for the
-      # tests that cover the change (SELECT): one shard, the configured suites
+      # tests that cover the change (SELECT_FILE): one shard, the configured suites
       # intersected with the selected files, so a selected file outside the
       # suites is never run. Exit 3 is "none of them is in a suite".
       - name: Plan this shard
@@ -5320,9 +5563,13 @@ jobs:
           SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
-          SELECT: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests || '' }}
+          SELECTING: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
+          if [ "${SELECTING:-}" = true ]; then
+            jq -r . "$RUNNER_TEMP/phpunit-tests.json" > "$RUNNER_TEMP/phpunit-select.txt"
+            if grep -q . "$RUNNER_TEMP/phpunit-select.txt"; then export SELECT_FILE="$RUNNER_TEMP/phpunit-select.txt"; fi
+          fi
           cat > "$RUNNER_TEMP/phpunit-shard-plan.py" <<'PYEOF'
           import hashlib, json, os, re, statistics, subprocess, sys
           from pathlib import Path
@@ -5331,7 +5578,8 @@ jobs:
 
           raw = os.environ.get("SHARDS", "")
           shards = int(raw) if raw.isdigit() else 0
-          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in os.environ.get("SELECT", "").splitlines() if l.strip()}
+          raw_select = Path(os.environ["SELECT_FILE"]).read_text(encoding="utf-8") if os.environ.get("SELECT_FILE") else ""
+          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in raw_select.splitlines() if l.strip()}
           if not (2 <= shards <= 8 or (select and shards == 1)):
               print(f"::error::phpunit-shards is '{raw}'. It must be a whole number from 1 to 8. This leg runs no tests, so the value you set is not in effect.")
               sys.exit(1)
@@ -5458,7 +5706,7 @@ jobs:
           text = re.sub(r'(<phpunit\b[^>]*?)\s+defaultTestSuite="[^"]*"', r"\1", text, count=1, flags=re.S)
           out.write_text(text, encoding="utf-8")
           PYEOF
-          if [ -n "${SELECT:-}" ]; then
+          if [ -n "${SELECT_FILE:-}" ]; then
             RC=0
             python3 "$RUNNER_TEMP/phpunit-shard-plan.py" || RC=$?
             if [ "$RC" -eq 3 ]; then
@@ -5480,13 +5728,13 @@ jobs:
           SHARD: ${{ matrix.shard }}
           COVERAGE_LEG: ${{ matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
           SCOPE: ${{ needs.changes.outputs.scope }}
-          SELECTED: ${{ needs.changes.outputs.phpunit_tests }}
+          SELECTED_ALL: ${{ needs.changes.outputs.phpunit_tests == '*' }}
           NO_SELECTED_IN_SUITE: ${{ steps.phpunit-shard-plan.outputs.none }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           # Diff scope: the tests that cover the change, from the configuration
           # the planner wrote; `*` runs the whole suite on this one leg.
-          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED:-}" != "*" ]; then
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED_ALL:-}" != "true" ]; then
             if [ "${NO_SELECTED_IN_SUITE:-}" = "true" ]; then
               echo "Diff scope: no configured suite holds a test that covers this change, so PHPUnit has nothing to run."
               exit 0
@@ -5596,7 +5844,7 @@ jobs:
       #   new logic -> 27027b32  (merge-base of a92d8707 and 986730b8)
       - name: Resolve the merge base
         id: merge-base
-        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && github.event_name == 'pull_request' && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.release_tier != 'false' && github.event_name == 'pull_request' && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -5831,7 +6079,7 @@ jobs:
       # ONCE" above). Only a green suite's: this step is skipped after a red one.
       - name: Keep this commit's coverage
         id: head-coverage
-        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && github.event_name == 'push' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
+        if: ${{ inputs.enable-coverage-guard && needs.changes.outputs.release_tier != 'false' && github.event_name == 'push' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true }}
         env:
           DATABASE: ${{ matrix.database }}
         run: |
@@ -5866,7 +6114,7 @@ jobs:
       # Sharded, no shard holds the whole report; the guard runs on the merged
       # report in the `phpunit-shards` job instead, with the same rules.
       - name: Guard coverage baseline
-        if: inputs.enable-coverage-guard && needs.changes.outputs.scope != 'diff' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: inputs.enable-coverage-guard && needs.changes.outputs.release_tier != 'false' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         env:
           # Through `env:`, never interpolated into the script body. A branch
           # name is attacker-controlled text and git permits a double quote in
@@ -6020,7 +6268,7 @@ jobs:
           fi
 
       - name: Upload coverage artifact
-        if: always() && needs.changes.outputs.scope != 'diff' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
+        if: always() && needs.changes.outputs.release_tier != 'false' && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) <= 1 && matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server && matrix.extra-database != true
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -6097,11 +6345,11 @@ jobs:
           GROUP: "PHP ${{ matrix.php-version }}, NC ${{ matrix.nextcloud-ref }}, ${{ matrix.database }}"
           GROUP_PHP: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.php-versions)) }}
           GROUP_NEXTCLOUD: ${{ toJSON(fromJSON(needs.nextcloud-matrix.outputs.nextcloud-refs)) }}
-          GROUP_DATABASE: ${{ toJSON(needs.changes.outputs.scope == 'diff' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)))) }}
+          GROUP_DATABASE: ${{ toJSON(needs.changes.outputs.release_tier == 'false' && fromJSON('["sqlite"]') || (join(fromJSON(inputs.database-test-matrix), ',') != '' && fromJSON(inputs.database-test-matrix) || fromJSON(format('["{0}"]', inputs.database)))) }}
           SHARD: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && matrix.shard || '' }}
           SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) > 1 && fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) || '' }}
           TOTAL: ${{ strategy.job-total }}
-          EXTRA_LEGS: ${{ needs.changes.outputs.scope != 'diff' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]' }}
+          EXTRA_LEGS: ${{ needs.changes.outputs.release_tier != 'false' && needs.nextcloud-matrix.outputs.database-extra-legs || '[]' }}
           # Whether a step before this one failed. A shard can fail with every
           # test passed (PHPUnit fails a run on a risky test, and the merge
           # base is measured after the suite), and the report has no other way
@@ -6613,7 +6861,7 @@ jobs:
     # static analysis and the frontend unit tests have not failed. A disabled
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-newman && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.release_tier != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Integration Tests (Newman)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
@@ -7237,7 +7485,9 @@ jobs:
               except (OSError, ValueError, KeyError, TypeError):
                   continue
               read += 1
-              for ex in run.get("executions") or []:
+              # A request the budget measured again is listed twice under one id.
+              unique = {ex.get("id", i): ex for i, ex in enumerate(run.get("executions") or [])}.values()
+              for ex in unique:
                   for a in ex.get("assertions") or []:
                       if not a.get("error") or a.get("skipped"):
                           continue
@@ -7319,7 +7569,9 @@ jobs:
                   run_data = json.loads(path.read_text(encoding="utf-8"))["run"]
                   stats = run_data["stats"]
                   assertions = stats["assertions"]
-                  skipped_here = sum(bool(a.get("skipped")) for ex in run_data.get("executions") or []
+                  # A request the budget measured again is listed twice under one id.
+                  unique = {ex.get("id", i): ex for i, ex in enumerate(run_data.get("executions") or [])}.values()
+                  skipped_here = sum(bool(a.get("skipped")) for ex in unique
                                      for a in ex.get("assertions") or [])
               except (OSError, ValueError, KeyError, TypeError, AttributeError):
                   continue
@@ -7422,7 +7674,7 @@ jobs:
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
     # CANARY: towards releases the full shard set waits for `phpunit-canary`.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-playwright && needs.changes.outputs.code != 'false' && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.release_tier != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' && needs.phpunit-canary.result != 'failure' }}
     runs-on: ubuntu-latest
     # The name carries a matrix expression on purpose. A matrix job whose name
     # does not mention `matrix` gets its values appended by GitHub, and the
@@ -9789,7 +10041,7 @@ jobs:
     # static analysis and the frontend unit tests have not failed. A disabled
     # or path-skipped stage counts as passed ('skipped' is not 'failure').
     # Exempt from assert-no-producer-deletes-a-verdict.py as STAGE_GATES.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.scope != 'diff' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-journeydoc-capture && needs.changes.outputs.e2e != 'false' && needs.changes.outputs.release_tier != 'false' && needs.php-quality.result != 'failure' && needs.vue-quality.result != 'failure' && needs.frontend-tests.result != 'failure' }}
     runs-on: ubuntu-latest
     name: "Journeydoc Capture (screenshots)"
     # `nextcloud-matrix` supplies the server this job checks out. Real edge.
@@ -10390,7 +10642,7 @@ jobs:
   baseline-protection:
     needs: [route, changes]
     # The coverage guard: full scope only.
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-coverage-guard && github.event_name == 'pull_request' && needs.changes.outputs.scope != 'diff' }}
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-coverage-guard && github.event_name == 'pull_request' && needs.changes.outputs.release_tier != 'false' }}
     runs-on: ubuntu-latest
     name: "Coverage Baseline Protection"
     # Observed across 8 executions: median 0.3 min, max 1.0 min (procest).
@@ -10630,6 +10882,9 @@ jobs:
           GIT_TOKEN: ${{ github.token }}
           BASE_REF: ${{ github.base_ref }}
           EVENT_BEFORE: ${{ github.event.before }}
+          # The base the `changes` job resolved: a release's previous release
+          # tag, or a push's first parent when it has no usable previous tip.
+          DIFF_BASE: ${{ needs.changes.outputs.diff_base }}
         run: |
           set -u
           AUTH="$(printf 'x-access-token:%s' "${GIT_TOKEN}" | base64 -w0)"
@@ -10660,6 +10915,15 @@ jobs:
           if [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
             git_fetch origin "${EVENT_BEFORE}" || echo "previous tip ${EVENT_BEFORE} could not be fetched; continuing"
           fi
+          case "${DIFF_BASE:-}" in
+            "") ;;
+            *[!0-9a-f]*) echo "::warning::skipping a diff base that is not a commit SHA" ;;
+            *)
+              if ! git -C app cat-file -e "${DIFF_BASE}^{commit}" 2>/dev/null; then
+                git_fetch origin "${DIFF_BASE}" || echo "diff base ${DIFF_BASE} could not be fetched; continuing"
+              fi
+              ;;
+          esac
           echo "Branches present for the gates:"
           git -C app for-each-ref --format='  %(refname:short)' refs/remotes/origin
 
@@ -10982,8 +11246,12 @@ jobs:
           # one, so `case "${{ ... }}" in` would be a script-injection site.
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           BASE_REF: ${{ github.base_ref }}
-          # The run's resolved scope (`diff` or `full`) from the `changes` job.
+          # The run's resolved scope (`diff` or `full`) from the `changes` job,
+          # and the base it judged the light jobs against.
           RUN_SCOPE: ${{ needs.changes.outputs.scope }}
+          DIFF_BASE: ${{ needs.changes.outputs.diff_base }}
+          DIFF_BASE_NAME: ${{ needs.changes.outputs.diff_base_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -u
           EVENT="${{ github.event_name }}"
@@ -11012,9 +11280,9 @@ jobs:
             # base was simply wrong.
             #
             # So for a promotion the base is the branch being promoted FROM.
-            # That keeps the gates real rather than skipping them: a hotfix
+            # That keeps the gates real rather than skipping them: a promotion
             # carrying genuinely new code still shows that code in the diff
-            # against beta, and is still judged on it. What disappears is only
+            # against its source, and is still judged on it. What disappears is only
             # the re-litigation of commits that already passed.
             IS_PROMOTION=no
             case "${PR_HEAD_REF:-}" in
@@ -11035,8 +11303,15 @@ jobs:
               # commits, is NOT matched. That targets development as ordinary
               # work and must keep being judged against it.
               development|beta|release/beta-to-main-*) IS_PROMOTION=yes ;;
-              # A hotfix into `main` is cut from `beta` (the release line) and
-              # is a promotion of that line plus the fix, so `beta` is its base.
+              # A hotfix into `main` is NOT a promotion either. Since
+              # 24 Dec 2026 `beta` and `development` are read-only and a
+              # hotfix is cut from `main` itself, so it carries only the fix
+              # and `main` is its base. Judging it against `beta` asks what
+              # main gained since beta froze, which is every merge since.
+              # Measured 2026-12-26 on portaliq#5251 (hotfix/... -> main, a
+              # one-line test change): 6806 changed files against beta,
+              # gate-16 reported 338 methods missing @spec and gate-122
+              # 2753 maintainability units, none of them in the pull request.
               #
               # A hotfix into `beta` is NOT a promotion: it is cut from `beta`
               # itself and carries only the fix. Judging it against
@@ -11050,11 +11325,6 @@ jobs:
               # beta had already cleared and the pull request did not touch.
               # The same branch judged against `beta` reports one changed
               # file and passes both gates. So the target stays the base.
-              hotfix/*)
-                case "${BASE_REF:-}" in
-                  main) IS_PROMOTION=yes ;;
-                esac
-                ;;
             esac
 
             if [ "$IS_PROMOTION" = yes ]; then
@@ -11085,15 +11355,21 @@ jobs:
             BASE=""
             SCOPE="diff"
             WHY="this is a push, so the previous tip (github.event.before) is a real base and ADR-020 diff-scoping applies."
+            # No usable previous tip (empty, zero or not in the clone): the
+            # `changes` job took the head's first parent, and so do the gates.
+            if [ "${RUN_SCOPE:-}" = "diff" ] && [ -n "${DIFF_BASE:-}" ] && [ "${DIFF_BASE}" != "${EVENT_BEFORE:-}" ]; then
+              BASE="${DIFF_BASE}"
+              WHY="this is a push without a usable previous tip, so the base is ${DIFF_BASE_NAME}, as for the light jobs of this run."
+            fi
           elif [ "${RUN_SCOPE:-}" = "diff" ]; then
-            # A manual run (or any other event) with `scope: diff`. The
-            # `changes` job already resolved a non-empty diff against the merge
-            # base with origin/main, or it would have fallen back to `full`. So
-            # main is a real base here, and the gates take the same diff the
-            # light jobs examine, as on a pull request run.
-            BASE="origin/main"
+            # A published release, or a manual run with `scope: diff`. The
+            # `changes` job already resolved a non-empty diff (a release's
+            # previous release tag, a manual run's merge base with
+            # origin/main), or it would have fallen back to `full`. The gates
+            # take the same diff the light jobs examine.
+            BASE="${DIFF_BASE:-origin/main}"
             SCOPE="diff"
-            WHY="this is a '${EVENT}' run with scope diff, so origin/main is the base, as for the light jobs of this run."
+            WHY="this is a '${EVENT}' run with scope diff, so the base is ${DIFF_BASE_NAME:-origin/main}, as for the light jobs of this run."
           else
             # workflow_dispatch, schedule, and anything else with no diff to
             # take. Full-repo, stated out loud, never silently empty.
@@ -11190,7 +11466,7 @@ jobs:
           elif [ "${RUN_SCOPE:-}" = "diff" ]; then
             # The run's diff scope: the state gates open the changed files only.
             ARGS="${ARGS} --scope-to-diff"
-            echo "SCOPE: diff, files narrowed to the change (scope input). Untouched files are judged by the full run on releases, nightly and on a manual run."
+            echo "SCOPE: diff, files narrowed to the change (scope input). Untouched files are judged by the full run nightly and on a manual run."
           else
             echo "SCOPE: diff. ADR-020 diff-scoping against the base resolved above."
           fi
@@ -11295,7 +11571,7 @@ jobs:
       # across merges; a push is held to the committed floor file. Exit 4 (no floor file, no measured source) is
       # not applicable, not a failure.
       - name: Maintainability floor
-        if: ${{ !cancelled() && inputs.enable-maintainability-floor && needs.changes.outputs.scope != 'diff' }}
+        if: ${{ !cancelled() && inputs.enable-maintainability-floor && needs.changes.outputs.release_tier != 'false' }}
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ steps.base.outputs.base }}
@@ -11503,7 +11779,7 @@ jobs:
     # Do not "simplify" this to a bare `inputs.enable-axe`: that restores the
     # implicit `success()` and deletes the job with no red, no skip and no
     # trace whenever Playwright does not succeed.
-    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && inputs.enable-axe && needs.changes.outputs.scope != 'diff' }}
+    if: ${{ !cancelled() && needs.route.outputs.heavy != 'false' && inputs.enable-hydra-gates && inputs.enable-axe && needs.changes.outputs.release_tier != 'false' }}
     runs-on: ubuntu-latest
     name: "Hydra Gates (axe)"
     # `changes` is here for its `e2e` output ONLY — the producer probe below
@@ -12522,6 +12798,8 @@ jobs:
           # dev PR, forever (observed on keepiq#479). Env rather than inline
           # `${{ }}`: `reason` is free text and does not belong in the script.
           RUN_SCOPE: ${{ needs.changes.outputs.scope }}
+          RELEASE_TIER: ${{ needs.changes.outputs.release_tier }}
+          RELEASE_TIER_REASON: ${{ needs.changes.outputs.release_tier_reason }}
           PATH_FILTER_CODE: ${{ needs.changes.outputs.code }}
           PATH_FILTER_REASON: ${{ needs.changes.outputs.reason }}
           # The E2E trigger filter's own verdict AND ITS REASON, both from the
@@ -12614,7 +12892,9 @@ jobs:
           PLAYWRIGHT_SKIP_REASON=""
           if [ "${RUN_SCOPE:-}" = "diff" ]; then
             PHPUNIT_SKIP_REASON="diff scope: no test covers this change"
-            PLAYWRIGHT_SKIP_REASON="diff scope: runs on releases, nightly and on a manual run"
+          fi
+          if [ "${RELEASE_TIER:-}" = "false" ]; then
+            PLAYWRIGHT_SKIP_REASON="release tier: ${RELEASE_TIER_REASON:-runs on a release only}"
           fi
           if [ "$E2E_TRIGGER" = "false" ] && [ -z "$PLAYWRIGHT_SKIP_REASON" ]; then
             PLAYWRIGHT_SKIP_REASON="deferred: ${E2E_TRIGGER_REASON}"
@@ -12927,6 +13207,8 @@ jobs:
           ROUTE_REASON: ${{ needs.route.outputs.reason }}
           RUN_SCOPE: ${{ needs.changes.outputs.scope }}
           RUN_SCOPE_REASON: ${{ needs.changes.outputs.scope_reason }}
+          RELEASE_TIER: ${{ needs.changes.outputs.release_tier }}
+          RELEASE_TIER_REASON: ${{ needs.changes.outputs.release_tier_reason }}
         run: |
           set -uo pipefail
 
@@ -12937,10 +13219,16 @@ jobs:
           if [ "${ROUTE_HEAVY:-}" = "false" ]; then
             QUICK_LANE_REASON="quick lane — ${ROUTE_REASON:-draft pull request}"
           fi
-          # Diff scope leaves the heavy tier out by design: a declared state,
-          # not a missing verdict.
-          if [ -z "$QUICK_LANE_REASON" ] && [ "${RUN_SCOPE:-}" = "diff" ]; then
-            QUICK_LANE_REASON="diff scope — ${RUN_SCOPE_REASON:-only the change was checked} The full suite runs on releases, nightly and on a manual run."
+          # Diff scope outside the release tier runs only the tests that cover
+          # the change: a declared state, not a missing verdict.
+          if [ -z "$QUICK_LANE_REASON" ] && [ "${RUN_SCOPE:-}" = "diff" ] && [ "${RELEASE_TIER:-}" = "false" ]; then
+            QUICK_LANE_REASON="diff scope — ${RUN_SCOPE_REASON:-only the change was checked} The release tier runs on a release."
+          fi
+          # Outside the release tier Newman, Playwright and journeydoc capture
+          # do not run by design: declared, not missing.
+          TIER_REASON=""
+          if [ "${RELEASE_TIER:-}" = "false" ]; then
+            TIER_REASON="release tier: ${RELEASE_TIER_REASON:-runs on a release only}"
           fi
 
           MISSING=""
@@ -12989,7 +13277,7 @@ jobs:
 
           echo "Test-tier verdict census:"
           classify "PHPUnit"            "$PHPUNIT_ENABLED"    "$PHPUNIT_RESULT"    true "$QUICK_LANE_REASON"
-          E2E_REASON="$QUICK_LANE_REASON"
+          E2E_REASON="${QUICK_LANE_REASON:-$TIER_REASON}"
           if [ -z "$E2E_REASON" ] && [ "$E2E_TRIGGER" = "false" ]; then
             E2E_REASON="$E2E_TRIGGER_REASON"
           fi
@@ -13210,7 +13498,7 @@ jobs:
   # ╚══════════════════════════════════════════════╝
 
   sbom:
-    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && inputs.enable-sbom && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/development') && needs.changes.outputs.scope != 'diff' }}
+    if: ${{ !cancelled() && needs.route.outputs.run != 'false' && inputs.enable-php && inputs.enable-sbom && (github.event_name == 'release' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/development') && needs.changes.outputs.release_tier != 'false' }}
     runs-on: ubuntu-latest
     name: "SBOM"
     needs: [route, security, changes]

@@ -171,6 +171,36 @@ jobs:
       - name: "Assert the stacks filter answers per stack only for pull requests into main"
         run: python3 scripts/test-stacks-filter.py .github/workflows/quality.yml
 
+      # A prerelease is judged against the previous release tag, a push
+      # against its previous tip or first parent; a stable release, a first
+      # release and the nightly run stay full.
+      - name: "Positive control: a dev tag accepted as a release base must fail the suite"
+        run: python3 scripts/test-scope-base.py --positive-control .github/workflows/quality.yml
+
+      - name: "Assert a release and a push to main are judged against their base"
+        run: python3 scripts/test-scope-base.py .github/workflows/quality.yml
+
+      # The release tier runs on a release only, and every heavy leg keys on it.
+      - name: "Positive control: a nightly run in the release tier must fail the suite"
+        run: python3 scripts/test-release-tier.py --positive-control .github/workflows/quality.yml
+
+      - name: "Assert the release tier runs on releases only"
+        run: python3 scripts/test-release-tier.py .github/workflows/quality.yml
+
+      # A prerelease and a push to main count only NEW findings, per line.
+      - name: "Positive control: the legs without the per-line switch must fail the suite"
+        run: python3 scripts/test-per-line-glue.py --positive-control .github/workflows/quality.yml
+
+      - name: "Assert a finding on a changed line fails and one on an untouched line is inherited"
+        run: python3 scripts/test-per-line-glue.py .github/workflows/quality.yml
+
+      # The release waits for that run and names the base it was judged on.
+      - name: "Positive control: the release wait reading the wrong job must fail the suite"
+        run: python3 scripts/test-release-wait.py --positive-control .github/workflows/release.yml
+
+      - name: "Assert the release wait passes on green, fails on red and names the base"
+        run: python3 scripts/test-release-wait.py .github/workflows/release.yml
+
   consolidated-tool-legs:
     name: "A consolidated tool family cannot swallow a failure"
     runs-on: ubuntu-latest
