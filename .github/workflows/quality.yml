@@ -1278,8 +1278,23 @@ jobs:
           # The PHPUnit files that cover the touched classes: a changed test
           # itself, the test named after a changed class, and every test that
           # names the class by its fully-qualified name (a `use` or @covers).
+          # The lookup is skipped when its result is replaced by the whole suite
+          # anyway (PHPUNIT_ALL, a release), and above LOOKUP_CAP changed PHP
+          # files: it runs a find and a grep over tests/ per file, which took
+          # the job past its time limit on a promotion of ~8,000 files
+          # (.github#1345). Above the cap the whole suite runs instead.
           TESTS=""
-          if [ -d tests ]; then
+          LOOKUP_CAP=500
+          LOOKUP_NOTE=""
+          PHP_COUNT="$(printf '%s' "$PHP_FILES" | grep -c . || true)"
+          LOOKUP=true
+          { [ "$PHPUNIT_ALL" = true ] || [ "${EVENT:-}" = "release" ]; } && LOOKUP=false
+          if [ "$LOOKUP" = true ] && [ "$PHP_COUNT" -gt "$LOOKUP_CAP" ]; then
+            LOOKUP=false
+            PHPUNIT_ALL=true
+            LOOKUP_NOTE=" ${PHP_COUNT} PHP files changed, more than ${LOOKUP_CAP}; PHPUnit runs the whole suite instead of looking up the tests per file."
+          fi
+          if [ "$LOOKUP" = true ] && [ -d tests ]; then
             while IFS= read -r f; do
               [ -n "$f" ] || continue
               case "$f" in
@@ -1349,7 +1364,7 @@ jobs:
           [ "$COMPOSER_LOCK" = true ] && [ "$NPM_LOCK" = true ] && ECOS='["composer", "npm"]'
           [ "${CONSOLIDATE:-false}" = "true" ] && [ "$ECOS" != "[]" ] && ECOS='["all"]'
 
-          WHY="diff against ${DIFF_BASE_NAME}, over ${RANGE}: PHP files=$(printf '%s' "$PHP_FILES" | grep -c . || true), frontend files=$(printf '%s' "$FE_FILES" | grep -c . || true), PHPUnit test files=$(printf '%s' "$TESTS" | grep -c . || true).${CONFIG_NOTE}"
+          WHY="diff against ${DIFF_BASE_NAME}, over ${RANGE}: PHP files=$(printf '%s' "$PHP_FILES" | grep -c . || true), frontend files=$(printf '%s' "$FE_FILES" | grep -c . || true), PHPUnit test files=$(printf '%s' "$TESTS" | grep -c . || true).${CONFIG_NOTE}${LOOKUP_NOTE}"
           out scope diff
           out scope_reason "$WHY"
           out php "$PHP"
@@ -1379,6 +1394,7 @@ jobs:
             echo "- PHP jobs: **$([ "$PHP_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$PHP_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$PHP_FILES" | grep -c . || true) file(s)"))"
             echo "- Frontend jobs: **$([ "$FE_RUN" = true ] && echo RUN || echo 'nothing to examine')** ($([ "$FE_FILES" = '*' ] && echo 'whole tree: tool or CI configuration changed' || echo "$(printf '%s' "$FE_FILES" | grep -c . || true) file(s)"))"
             echo "- PHPUnit: **$([ "$PHPUNIT" = true ] && echo RUN || echo 'not run: no test covers the change')** ($([ "$TESTS" = '*' ] && echo 'whole suite' || echo "$(printf '%s' "$TESTS" | grep -c . || true) test file(s)"))"
+            [ -n "$LOOKUP_NOTE" ] && echo "- PHPUnit lookup skipped:${LOOKUP_NOTE}"
             echo "- Findings counted: $([ "$PER_LINE" = true ] && echo 'only those on lines the range changed (NEW); the rest of a changed file is INHERITED' || echo 'every finding in the changed files')"
             echo "- Composer audit: $COMPOSER_LOCK, npm audit: $NPM_LOCK"
             echo "- The release tier (PHPUnit database matrix and shards, Newman, Playwright, journeydoc capture, the coverage guard, the maintainability floor, SBOM) runs on a release only; see the release tier step."
