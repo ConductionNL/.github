@@ -416,6 +416,15 @@ if [ -z "${_app_dir_abs}" ]; then
 fi
 APP_DIR="${_app_dir_abs}"
 cd "${APP_DIR}" 2>/dev/null || { echo "[hydra-gates] ERROR: ${APP_DIR} not accessible" >&2; exit 99; }
+
+# STACK (.github#1409). Named once, before any gate runs, so a run on an
+# OpenProject plugin says so instead of letting Nextcloud-only gates stay silent.
+# HYDRA_STACK forces it. The gates that judge only some stacks are listed in
+# lib/gate-stacks.tsv and declared NOT APPLICABLE by name further down.
+# shellcheck source=lib/detect_stack.sh
+. "${SCRIPT_DIR}/lib/detect_stack.sh"
+HYDRA_DETECTED_STACK="$(hydra_detect_stack)" || { echo "[hydra-gates] ERROR: unknown HYDRA_STACK='${HYDRA_STACK:-}'; use nextcloud-app, openproject-plugin or other." >&2; exit 99; }
+echo "[hydra-gates] stack: ${HYDRA_DETECTED_STACK}${HYDRA_STACK:+ (forced by HYDRA_STACK)}"
 echo "[hydra-gates] App dir: ${APP_DIR} (absolute)"
 
 # ONE MACHINE-READABLE LINE FOR THE FILE SCOPE, EMITTED EXACTLY ONCE.
@@ -14587,6 +14596,23 @@ _declare_na() {
     done
 }
 
+# Stack declarations (.github#1409): a gate listed in lib/gate-stacks.tsv judges
+# only the stacks named there. On any other stack it says NOT APPLICABLE with the
+# stack as the reason. _declare_na leaves a gate that already reported alone, so
+# this only ever explains a silence.
+_stack_label() {
+    case "$1" in
+        nextcloud-app) printf 'Nextcloud app' ;;
+        openproject-plugin) printf 'OpenProject plugin' ;;
+        *) printf 'unrecognised stack' ;;
+    esac
+}
+while IFS="$(printf '\t')" read -r _sg _sstacks _swhat; do
+    case "${_sg}" in ''|'#'*) continue ;; esac
+    case ",${_sstacks}," in *",${HYDRA_DETECTED_STACK},"*) continue ;; esac
+    _declare_na "$(_stack_label "${HYDRA_DETECTED_STACK}") (${_swhat})" "${_sg}"
+done < "${SCRIPT_DIR}/lib/gate-stacks.tsv"
+
 # `if [ -d src ]` — gates 10 26
 [ -d src ] || _declare_na "no src/ directory — this repo ships no frontend, so there is no .vue/.js/.ts source for this gate to inspect." \
     10 26
@@ -14757,7 +14783,7 @@ _na_n=$(printf '%s\n' "${_na_list}" | grep -c . || true)
 _na_n="${_na_n:-0}"
 _applicable_n=$((_declared_n - _na_n))
 
-echo "[hydra-gates] COVERAGE: ${_emitted_n} of ${_declared_n} declared gates reported a result (${_na_n} not applicable to this repo/diff; ${_emitted_n} of ${_applicable_n} applicable gates ran)."
+echo "[hydra-gates] COVERAGE: ${_emitted_n} of ${_declared_n} declared gates reported a result (${_na_n} not applicable to this repo/diff; ${_emitted_n} of ${_applicable_n} applicable gates ran; stack ${HYDRA_DETECTED_STACK})."
 if [ "${_na_n}" -gt 0 ]; then
     echo "[hydra-gates] NOT APPLICABLE — subject matter absent from this repo or this diff."
     echo "[hydra-gates] These do NOT count against coverage. Each stated its own reason above:"
