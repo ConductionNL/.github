@@ -14532,6 +14532,8 @@ if [ -n "${BASE_REF}" ]; then
     if ! _helper_finished "${_psz_log}" '^checked [0-9]+ hand-written line'; then
         _psz_why=$(head -3 "${_psz_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
         _skip 126 "pr-size" wiring "check_pr_size.py exited ${_psz_rc} without its terminal 'checked N hand-written line(s)' summary, so the PR size is UNVERIFIED by this run. Checker output: ${_psz_why:-<empty>}. See ${_psz_log}."
+    elif [ "${_psz_rc}" -eq 0 ] && grep -qE '^checked 0 hand-written line\(s\) in 0 file\(s\)' "${_psz_log}"; then
+        _skip 126 "pr-size" na "the diff against '${BASE_REF}' changes no hand-written file, so there is no line to count. NOTHING was inspected and nothing could be, so this is NOT a pass."
     elif [ "${_psz_rc}" -eq 0 ]; then
         _pass 126 "pr-size"
     else
