@@ -612,6 +612,11 @@ fi
 #                        verdict for this gate absent a base showing growth,
 #                        which this fixture's docs-only second commit does
 #                        not supply for ANY gate.
+#   126 pr-size        — DELTA gate with a real base: it diffed HEAD~1..HEAD,
+#                        counted the hand-written lines of the docs-only second
+#                        commit (a few lines, under the 1,000 limit) and passed.
+#                        A computed count, not a scope artifact. With a diff
+#                        that touches no hand-written file it reports na.
 #   97 system-elevation-reachability — never diff-scoped, same posture as
 #                        gate-23 and gate-68, and for a reason its own spec
 #                        states: it establishes that a BOUNDARY holds, and a
@@ -645,7 +650,7 @@ fi
 # under-report the gate exists to find. Its PASS therefore means "the whole
 # tree was read and no cross-app lookup names a retired app", never "nothing
 # was in scope".
-_ARM6_ALLOWED=" 4 15 16 23 47 48 68 97 115 "
+_ARM6_ALLOWED=" 4 15 16 23 47 48 68 97 115 126 "
 
 _wide_bad=""
 while IFS= read -r _g; do

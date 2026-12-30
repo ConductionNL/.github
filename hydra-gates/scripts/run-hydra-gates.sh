@@ -14513,6 +14513,36 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# GATE 126 - pr-size (Ruben, 30 Dec 2026)
+#
+# A PR changes at most 1,000 hand-written lines (additions plus deletions).
+# Lock files, generated files, quality baselines, snapshots and build output
+# do not count (lib/pr-size-exclusions.txt, shared with promo-cut.py). A
+# promotion snapshot (feature/promote/*) and a PR opened before
+# 2026-12-30T20:00:00Z (HYDRA_GATE_PR_CREATED_AT) pass with an info line.
+# Needs a base ref; without one it declares itself not applicable.
+# ---------------------------------------------------------------------------
+_psz_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-pr-size.log
+: > "${_psz_log}"
+if [ -n "${BASE_REF}" ]; then
+    set +e
+    HYDRA_GATE_BASE_REF="${BASE_REF}" python3 "${SCRIPT_DIR}/lib/check_pr_size.py" . > "${_psz_log}" 2>&1
+    _psz_rc=$?
+    set +e
+    if ! _helper_finished "${_psz_log}" '^checked [0-9]+ hand-written line'; then
+        _psz_why=$(head -3 "${_psz_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-200)
+        _skip 126 "pr-size" wiring "check_pr_size.py exited ${_psz_rc} without its terminal 'checked N hand-written line(s)' summary, so the PR size is UNVERIFIED by this run. Checker output: ${_psz_why:-<empty>}. See ${_psz_log}."
+    elif [ "${_psz_rc}" -eq 0 ] && grep -qE '^checked 0 hand-written line\(s\) in 0 file\(s\)' "${_psz_log}"; then
+        _skip 126 "pr-size" na "the diff against '${BASE_REF}' changes no hand-written file, so there is no line to count. NOTHING was inspected and nothing could be, so this is NOT a pass."
+    elif [ "${_psz_rc}" -eq 0 ]; then
+        _pass 126 "pr-size"
+    else
+        _psz_msg=$(grep -E '^FAIL ' "${_psz_log}" | head -1 | cut -c6-200)
+        _fail 126 "pr-size" "${_psz_msg} See ${_psz_log}"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary + COVERAGE ACCOUNTING
 #
 # The banner used to read "ALL 63 GATES GREEN" whenever the failure count was
@@ -14690,6 +14720,10 @@ _a11y_has_markup_dir || _declare_na "no src/, templates/ or appinfo/templates/ â
 # test-hydra-gates-bin.sh's all-not-applicable fixture the same way.
 [ -f composer.json ] || _declare_na "no composer.json â€” this repo has no Composer surface, so there is no dependency resolution for a release-age cooldown to govern." \
     93
+
+# `if [ -n "${BASE_REF}" ]` - gate 126
+[ -n "${BASE_REF}" ] || _declare_na "no base ref, so there is no diff whose hand-written lines could be counted against the 1,000-line limit." \
+    126
 
 # ---------------------------------------------------------------------------
 # gates.json: every declared gate as one JSON record (gate, name, verdict,
