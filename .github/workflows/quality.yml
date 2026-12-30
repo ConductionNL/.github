@@ -7071,6 +7071,36 @@ jobs:
           [ -z "$(php occ config:system:get skeletondirectory)" ] \
             || { echo "::error::skeletondirectory is not empty; every new test user would still get the skeleton copied on its first request."; exit 1; }
 
+      # Collections send the account password with Basic auth on EVERY
+      # request, so each one ran Nextcloud's Argon2 password verify inside
+      # the timed request. Measured 30 Dec 2026 on Nextcloud 35.0.4, no
+      # Xdebug: a planninq task DELETE took 440-475 ms with the default hash
+      # and 283-301 ms with bcrypt at cost 4; a project GET 438-449 ms and
+      # 252 ms. That verify is the login, not the app, and the ADR-124 budget
+      # reported it as the app's (ConductionNL/.github#1361). This is a test
+      # server only: the cheap hash is set before any test user exists, and
+      # the admin password is written again so it is stored with it too.
+      # Budgets are unchanged.
+      - name: Store test passwords with a cheap hash
+        env:
+          OC_PASS: admin
+        run: |
+          cd server
+          php occ config:system:set hashing_default_password --type=boolean --value=true
+          php occ config:system:set hashingCost --type=integer --value=4
+          # password_policy refuses `admin` as a new password, so it is off for
+          # this one write only and must be back on before any collection runs.
+          POLICY=$(php occ app:list --enabled --output=json | jq -r 'has("enabled") and (.enabled | has("password_policy"))')
+          [ "$POLICY" = "true" ] && php occ app:disable password_policy
+          php occ user:resetpassword --password-from-env admin
+          if [ "$POLICY" = "true" ]; then
+            php occ app:enable password_policy
+            [ "$(php occ app:list --enabled --output=json | jq -r '.enabled | has("password_policy")')" = "true" ] \
+              || { echo "::error::password_policy did not come back on after the admin password was written."; exit 1; }
+          fi
+          php -r 'exit(str_starts_with(password_hash("x", PASSWORD_DEFAULT, ["cost" => 4]), "$2y$04$") ? 0 : 1);' \
+            || { echo "::error::PHP's default password hash is not bcrypt here, so hashingCost would not make the test logins cheaper."; exit 1; }
+
       # ── Composer's DOWNLOAD cache, not `vendor/` ──────────────────────────
       #
       # `~/.cache/composer` holds the fetched dist archives and the metadata
