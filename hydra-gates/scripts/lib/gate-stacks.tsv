@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Which stacks each gate judges. One row per gate that is NOT stack-neutral:
+#   <gate number> TAB <stacks it judges, comma separated> TAB <what the gate reads>
+# A gate with no row is judged on every stack. On a stack outside its list the
+# runner reports the gate NOT APPLICABLE with the stack named, instead of letting
+# it stay silent (a silent gate reads the same as a passing one).
+#
+# stack names: nextcloud-app, openproject-plugin, other
+5	nextcloud-app	gate reads appinfo/routes.php
+14	nextcloud-app	gate reads appinfo/routes.php and its controllers
+117	nextcloud-app	gate reads appinfo/info.xml and l10n/en.json
