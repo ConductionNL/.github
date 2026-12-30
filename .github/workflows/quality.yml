@@ -297,6 +297,11 @@ on:
         required: false
         type: string
         default: ""
+      server-env:
+        description: "Environment variables for the Nextcloud server the Newman and Playwright jobs start, one `NAME=value` per line (NAME matches ^[A-Z][A-Z0-9_]*$). They are in the environment of `occ`, the seed command and `php -S`, so a test-only seam such as a fixture transport can be switched on in CI. A line that is not `NAME=value` fails the job before anything starts. Default empty: both servers start as before."
+        required: false
+        type: string
+        default: ""
       newman-budget-blocking:
         description: "Whether a Newman run whose ONLY failures are `[budget]` assertions (a request slower than the ADR-124 request budget) fails the Integration job. Default TRUE, which is how it always worked. Either way the job now reports budget failures apart from functional ones (failed assertions, request or script errors, a collection that left no result), in the log and the step summary. Set false so a slow shared runner turns budget-only failures into a warning instead of a red job; any functional failure still fails it. The budget values are unchanged."
         required: false
@@ -7096,6 +7101,25 @@ jobs:
           key: ${{ runner.os }}-composer-files-${{ hashFiles(format('server/apps/{0}/composer.lock', inputs.app-name), format('server/apps/{0}/composer.json', inputs.app-name)) }}
           restore-keys: ${{ runner.os }}-composer-files-
 
+      - name: Apply server-env
+        if: inputs.server-env != ''
+        env:
+          SERVER_ENV: ${{ inputs.server-env }}
+        run: |
+          # One NAME=value per line, validated before anything is started,
+          # then exported to every later step: occ, the seed and php -S.
+          while IFS= read -r line || [ -n "$line" ]; do
+            [ -z "$line" ] && continue
+            if ! [[ "$line" =~ ^[A-Z][A-Z0-9_]*= ]]; then
+              echo "::error::server-env line is not NAME=value with NAME matching ^[A-Z][A-Z0-9_]*\$: $line" >&2
+              exit 1
+            fi
+          done <<< "$SERVER_ENV"
+          while IFS= read -r line || [ -n "$line" ]; do
+            [ -z "$line" ] && continue
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+          done <<< "$SERVER_ENV"
+
       - name: Install and enable app
         run: |
           cd server/apps/${{ inputs.app-name }}
@@ -8071,6 +8095,25 @@ jobs:
           path: ~/.cache/composer
           key: ${{ runner.os }}-composer-files-${{ hashFiles(format('server/apps/{0}/composer.lock', inputs.app-name), format('server/apps/{0}/composer.json', inputs.app-name)) }}
           restore-keys: ${{ runner.os }}-composer-files-
+
+      - name: Apply server-env
+        if: ${{ inputs.e2e-server != 'none' && inputs.server-env != '' }}
+        env:
+          SERVER_ENV: ${{ inputs.server-env }}
+        run: |
+          # One NAME=value per line, validated before anything is started,
+          # then exported to every later step: occ, the seed and php -S.
+          while IFS= read -r line || [ -n "$line" ]; do
+            [ -z "$line" ] && continue
+            if ! [[ "$line" =~ ^[A-Z][A-Z0-9_]*= ]]; then
+              echo "::error::server-env line is not NAME=value with NAME matching ^[A-Z][A-Z0-9_]*\$: $line" >&2
+              exit 1
+            fi
+          done <<< "$SERVER_ENV"
+          while IFS= read -r line || [ -n "$line" ]; do
+            [ -z "$line" ] && continue
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+          done <<< "$SERVER_ENV"
 
       - name: Install and enable app
         if: ${{ inputs.e2e-server != 'none' }}

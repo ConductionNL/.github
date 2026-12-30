@@ -453,6 +453,15 @@ jobs:
       - name: "Exercise every 'Seed test data' step in quality.yml"
         run: python3 scripts/assert-seed-step-fails-loudly.py .github/workflows/quality.yml
 
+  server-env-step:
+    name: "The server-env step exports valid lines and refuses bad ones"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Exercise every 'Apply server-env' step in quality.yml"
+        run: python3 scripts/assert-server-env-step.py .github/workflows/quality.yml
+
   sibling-jobs-read-only-token:
     name: "Jobs that run sibling apps hold a read-only token"
     runs-on: ubuntu-latest
