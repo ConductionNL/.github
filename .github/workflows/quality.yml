@@ -1959,8 +1959,6 @@ jobs:
             lint)
               require_script lint "the enable-php input" || return 1
               if [ "$DIFF" = true ]; then
-                # One php -l per file, in parallel: a large diff linted one file at a time outran the job's
-                # 20-minute limit (openregister#22291, about 3,700 changed files, cancelled at 20 minutes).
                 printf '%s\0' "${CHANGED[@]}" | xargs -0 -r -n1 -P"$(nproc)" php -l || return $?
                 return 0
               fi
