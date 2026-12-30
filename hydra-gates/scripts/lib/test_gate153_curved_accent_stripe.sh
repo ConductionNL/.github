@@ -58,9 +58,11 @@ case "$(_verdict "${_out}")" in
     *FAIL*) _ok "an added stripe fails" ;;
     *)      _bad "expected FAIL, got: $(_verdict "${_out}")" ;;
 esac
-printf '%s\n' "${_out}" | grep -q 'css/app.css:3: .card--overdue: border-left 4px' \
-    && _ok "the finding names file, line and selector" \
-    || _bad "the finding does not name css/app.css:3 and .card--overdue"
+if printf '%s\n' "${_out}" | grep -q 'css/app.css:3: .card--overdue: border-left 4px'; then
+    _ok "the finding names file, line and selector"
+else
+    _bad "the finding does not name css/app.css:3 and .card--overdue"
+fi
 
 echo "-- ARM 2: an old stripe, an unrelated change: PASS, inherited --"
 _app "${WORK}/old" '.card {\n  border-radius: 12px;\n  border-left: 4px solid red;\n}\n'
@@ -71,13 +73,15 @@ case "$(_verdict "${_out}")" in
     *PASS*) _ok "an inherited stripe does not fail" ;;
     *)      _bad "expected PASS, got: $(_verdict "${_out}")" ;;
 esac
-printf '%s\n' "${_out}" | grep -q 'INHERITED, does not count' \
-    && _ok "the inherited stripe is still reported" \
-    || _bad "the inherited stripe is not reported"
+if printf '%s\n' "${_out}" | grep -q 'INHERITED, does not count'; then
+    _ok "the inherited stripe is still reported"
+else
+    _bad "the inherited stripe is not reported"
+fi
 
 echo "-- ARM 3: no base: NOT APPLICABLE --"
 _app "${WORK}/nobase" '.card { border-radius: 12px; border-left: 4px solid red; }\n'
-_out="$(HYDRA_GATE_BASE_REF= _run "${WORK}/nobase")"
+_out="$(HYDRA_GATE_BASE_REF='' _run "${WORK}/nobase")"
 case "$(_verdict "${_out}")" in
     *"NOT APPLICABLE"*) _ok "without a base the gate says NOT APPLICABLE" ;;
     *)                  _bad "expected NOT APPLICABLE, got: $(_verdict "${_out}")" ;;
