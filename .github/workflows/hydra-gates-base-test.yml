@@ -1,0 +1,21 @@
+name: Hydra Gates base self-test
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/quality.yml'
+      - 'scripts/test-hydra-gates-base.py'
+      - '.github/workflows/hydra-gates-base-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    # Runs the shipping base step against a throwaway git checkout; seconds.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/test-hydra-gates-base.py
