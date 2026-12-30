@@ -11402,6 +11402,8 @@ jobs:
         id: gates
         env:
           HYDRA_GATE_BASE_REF: ${{ steps.base.outputs.base }}
+          # Gate 126 (pr-size) passes a PR opened before its cutoff with an info line.
+          HYDRA_GATE_PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
           # Several gates document a reason-bearing opt-out —
           # `[hydra-gate-<name> exclude] <reason>` — and read it from THIS
           # variable, falling back to `git log -1`. Neither reached anything:
