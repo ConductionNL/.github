@@ -302,6 +302,11 @@ on:
         required: false
         type: boolean
         default: true
+      newman-admin-app-password:
+        description: "Whether the Newman collections get an app password for admin in `admin_password` instead of the account password. Default FALSE. With an app password Nextcloud skips the account password verify and the full login inside every timed request (ADR-124 budget, ConductionNL/.github#1361). Opt in per app only after checking its collections: a request to `core/getapppassword` made with an app password is refused with 403, so a collection that calls it as admin needs the account password."
+        required: false
+        type: boolean
+        default: false
       enable-playwright:
         description: "Run Playwright E2E browser tests against Nextcloud server"
         required: false
@@ -7253,6 +7258,30 @@ jobs:
           fi
           echo "Seed command completed (exit 0)."
 
+      # An app password signs in without the account password verify and the
+      # full login, which otherwise run inside every timed request: measured
+      # 30 Dec 2026 on Nextcloud 35.0.4, a planninq task DELETE took 440-475 ms
+      # with the account password and 115-128 ms with an app password
+      # (ConductionNL/.github#1361). Opt-in, see the input. Created after the
+      # seed, so a seed that rewrites the admin password cannot invalidate it.
+      - name: Create an app password for admin
+        if: inputs.newman-admin-app-password
+        env:
+          OC_PASS: admin
+        run: |
+          cd server
+          OUT=$(php occ user:auth-tokens:add --password-from-env --name newman admin)
+          TOKEN=$(printf '%s\n' "$OUT" | tail -n 1)
+          # The app password is the last line after "app password:"; anything
+          # else means the command refused (an unknown account, a wrong password).
+          if [ "$(printf '%s\n' "$OUT" | tail -n 2 | head -n 1)" != "app password:" ] || [ ${#TOKEN} -lt 32 ]; then
+            echo "::error::occ user:auth-tokens:add did not print an app password for admin." >&2
+            exit 1
+          fi
+          echo "::add-mask::$TOKEN"
+          echo "NEWMAN_ADMIN_APP_PASSWORD=$TOKEN" >> "$GITHUB_ENV"
+          echo "Created an app password for admin; Newman sends it as admin_password."
+
       - name: Setup Node.js and Newman
         uses: actions/setup-node@v4
         with:
@@ -7363,6 +7392,12 @@ jobs:
             fi
           else
             ENV_ARGS='--env-var "base_url=http://localhost:8080" --env-var "admin_user=admin" --env-var "admin_password=admin"'
+          fi
+          # newman-admin-app-password: an --env-var given after the environment
+          # file overrides the file's value, so admin_password keeps its name.
+          if [ -n "${NEWMAN_ADMIN_APP_PASSWORD:-}" ]; then
+            ENV_ARGS="$ENV_ARGS --env-var \"admin_password=\$NEWMAN_ADMIN_APP_PASSWORD\""
+            echo "admin_password is the app password created for this run."
           fi
 
           # RUN EVERY COLLECTION UNDER THE PATH, NOT ONLY ITS TOP DIRECTORY.
