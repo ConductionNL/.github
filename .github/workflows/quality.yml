@@ -1959,7 +1959,7 @@ jobs:
             lint)
               require_script lint "the enable-php input" || return 1
               if [ "$DIFF" = true ]; then
-                printf '%s\0' "${CHANGED[@]}" | xargs -0 -r -n1 php -l || return $?
+                printf '%s\0' "${CHANGED[@]}" | xargs -0 -r -n1 -P"$(nproc)" php -l || return $?
                 return 0
               fi
               composer lint || return $?
