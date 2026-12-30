@@ -70,6 +70,7 @@ CORNER_PROPS = {
     "border-end-start-radius": "bl",
 }
 STYLES = {"solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"}
+PSEUDO_ELEMENT = re.compile(r"::?(before|after|marker|first-line|first-letter)\b")
 LENGTH = re.compile(r"^(-?\d*\.?\d+)(px|rem|em)?$")
 
 
@@ -298,6 +299,8 @@ def check_text(path, text):
             if not radii:
                 for item in sel.split(","):
                     classes, _ = last_compound_classes(item)
+                    if PSEUDO_ELEMENT.search(re.split(r"[\s>+~]+", item.strip())[-1]):
+                        continue  # a pseudo-element is its own box, without the base's radius
                     for cls in classes:
                         base = cls.split("--")[0]
                         if base != cls and base in base_radius:

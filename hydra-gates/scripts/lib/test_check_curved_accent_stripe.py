@@ -68,6 +68,12 @@ class Passes(unittest.TestCase):
                ".card::before { content: ''; position: absolute; inset-block: 12px; left: 0; width: 4px; background: var(--color-error); }\n")
         self.assertEqual(found(css), [])
 
+    def test_the_story_recipe_with_a_border_on_the_modifier_pseudo_element_passes(self):
+        css = (".card { position: relative; border-radius: var(--border-radius-large); }\n"
+               ".card--overdue::before { content: ''; position: absolute; inset-inline-start: 0;"
+               " inset-block: var(--border-radius-large); border-inline-start: 4px solid var(--color-error); }\n")
+        self.assertEqual(found(css), [])
+
     def test_a_1px_neutral_divider_passes(self):
         css = ".x { border-radius: 12px; border-bottom: 1px solid var(--color-border); }"
         self.assertEqual(found(css), [])
