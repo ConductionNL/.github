@@ -7,6 +7,8 @@
 #   - writes /opt/stack/enable-app.sh <app> (link an app checkout and enable it), /opt/stack/serve.sh (php -S on :8080)
 #     and /opt/stack/occ.sh (occ as the web user's owner)
 #   - writes /opt/stack/signed-in.sh and /opt/stack/shot.sh: signed-in browser sessions and screenshots (.github#1231)
+#   - STACK_DB=postgres installs on a local PostgreSQL instead (ConductionNL/.github#1372), see docs/cloud-env-postgres.md;
+#     any other value, or none, is SQLite exactly as before
 # Never stops the session: every failure is a warning on stdout.
 # A copy of /opt/nextcloud-35 (cp -a) is now an installed instance; for a clean tree remove config/config.php,
 # config/stack.config.php and data/ from the copy.
@@ -14,6 +16,8 @@
 NC=${NC_ROOT:-/opt/nextcloud-35}
 ST=${STACK_DIR:-/opt/stack}
 PORT=${STACK_PORT:-8080}
+DB=${STACK_DB:-sqlite}
+PGPORT=${STACK_PG_PORT:-5433}
 warn() { echo "stack: $*"; }
 
 [ -f "$NC/occ" ] || { warn "no Nextcloud at $NC, skipped"; exit 0; }
@@ -175,7 +179,7 @@ SHOT
 sed -i "s#__ST__#$ST#; s#__PORT__#$PORT#" "$ST/signed-in.sh" "$ST/shot.sh"
 chmod 755 "$ST/occ.sh" "$ST/serve.sh" "$ST/enable-app.sh" "$ST/signed-in.sh" "$ST/shot.sh"
 
-# 1. Install Nextcloud on SQLite. custom_apps holds the linked app checkouts; a merged config file keeps it out of
+# 1. Install Nextcloud on SQLite (or PostgreSQL with STACK_DB=postgres). custom_apps holds the linked app checkouts; a merged config file keeps it out of
 #    config.php, which lanes copying /opt/nextcloud-35 may rewrite.
 cat > "$NC/config/stack.config.php" <<CFG
 <?php
@@ -188,8 +192,19 @@ cat > "$NC/config/stack.config.php" <<CFG
 CFG
 if ! php "$NC/occ" status --output=json 2>/dev/null | grep -q '"installed":true'; then
 	[ -s "$ST/admin-pass" ] || { umask 077; head -c 18 /dev/urandom | base64 | tr -d '/+=' >"$ST/admin-pass"; }
-	php -d memory_limit=1G "$NC/occ" maintenance:install --database=sqlite --admin-user=admin \
-		--admin-pass="$(cat "$ST/admin-pass")" --data-dir="$NC/data" >/dev/null 2>&1 || warn "maintenance:install failed"
+	if [ "$DB" = postgres ]; then
+		if STACK_DIR=$ST STACK_PG_PORT=$PGPORT bash "$(dirname "${BASH_SOURCE[0]}")/stack-postgres.sh" >"$ST/pg-start.log" 2>&1; then
+			php -d memory_limit=1G "$NC/occ" maintenance:install --database=pgsql --database-host="127.0.0.1:$PGPORT" \
+				--database-name=nextcloud --database-user=nextcloud --database-pass="$(cat "$ST/pg-pass")" \
+				--admin-user=admin --admin-pass="$(cat "$ST/admin-pass")" --data-dir="$NC/data" >/dev/null 2>&1 \
+				|| warn "maintenance:install on postgres failed"
+		else
+			warn "STACK_DB=postgres but PostgreSQL did not start: $(tail -1 "$ST/pg-start.log")"
+		fi
+	else
+		php -d memory_limit=1G "$NC/occ" maintenance:install --database=sqlite --admin-user=admin \
+			--admin-pass="$(cat "$ST/admin-pass")" --data-dir="$NC/data" >/dev/null 2>&1 || warn "maintenance:install failed"
+	fi
 	php "$NC/occ" config:system:set trusted_domains 1 --value="127.0.0.1:$PORT" >/dev/null 2>&1
 	php "$NC/occ" config:system:set overwrite.cli.url --value="http://127.0.0.1:$PORT" >/dev/null 2>&1
 	php "$NC/occ" config:system:set memcache.local --value='\OC\Memcache\APCu' >/dev/null 2>&1
