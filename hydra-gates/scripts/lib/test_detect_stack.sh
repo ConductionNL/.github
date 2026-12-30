@@ -23,7 +23,7 @@ for arm in clean planted; do
 done
 
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
-cp -r "${FX}/clean/." "${tmp}/"
+cp -R "${FX}/clean/." "${tmp}/"
 mkdir -p "${tmp}/appinfo" && : > "${tmp}/appinfo/info.xml"
 check "a plugin that ships appinfo/info.xml is a Nextcloud app" "nextcloud-app" "$(bash "${HERE}/detect_stack.sh" "${tmp}")"
 
@@ -35,7 +35,7 @@ check "HYDRA_STACK forces the stack" "other" "$(HYDRA_STACK=other bash "${HERE}/
 HYDRA_STACK=bogus bash "${HERE}/detect_stack.sh" "${FX}/clean" > /dev/null 2>&1
 check "an unknown HYDRA_STACK is refused" "2" "$?"
 
-work="$(mktemp -d)"; cp -r "${FX}/clean/." "${work}/"
+work="$(mktemp -d)"; cp -R "${FX}/clean/." "${work}/"
 ( cd "${work}" && git init -q . && git add -A && git -c user.email=t@t -c user.name=t commit -qm fixture )
 out="$(bash "${RUNNER}" "${work}" 2>&1)"
 echo "${out}" | grep -q '^\[hydra-gates\] stack: openproject-plugin$' && r=yes || r=no
@@ -49,4 +49,9 @@ echo "${forced}" | grep -q 'gate-5\] route-auth: NOT APPLICABLE — OpenProject'
 check "gate 5 is not declared plugin-n/a on a forced Nextcloud stack" "ok" "${r}"
 rm -rf "${work}"
 
-[ "${fail}" -eq 0 ] && echo "all stack-detection checks passed" || { echo "${fail} check(s) failed"; exit 1; }
+if [ "${fail}" -eq 0 ]; then
+    echo "all stack-detection checks passed"
+else
+    echo "${fail} check(s) failed"
+    exit 1
+fi
