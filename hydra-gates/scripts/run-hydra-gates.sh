@@ -14418,6 +14418,63 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# gate-153: curved-accent-stripe
+#
+# hydra ADR-100: a coloured edge on one side of a rounded element (a one-side
+# border wider than 1px, or a one-axis inset box-shadow) curls round the corner
+# and tapers. This gate fails a change that adds one where the corners on that
+# side carry a larger radius, in the same block or in the BEM base class's
+# block. A DELTA gate: a finding on a line the change did not touch is reported
+# as INHERITED and does not count (ADR-020), so the fleet's existing stripes do
+# not turn every PR red; without a base it is NOT APPLICABLE, never PASS.
+# ---------------------------------------------------------------------------
+_cas_log=${HYDRA_GATE_LOG_DIR}/hydra-gate-curved-accent-stripe.log
+: > "${_cas_log}"
+_cas_helper="${SCRIPT_DIR}/lib/check_curved_accent_stripe.py"
+_cas_files=()
+while IFS= read -r _cas_f; do
+    [ -n "${_cas_f}" ] && _cas_files+=("${_cas_f}")
+done < <(git ls-files -- '*.vue' '*.css' '*.scss' '*.less' 2>/dev/null \
+    | grep -vE '^(vendor|node_modules|js|dist|build|l10n)/|\.min\.css$' | sort | _filter_files_by_scope)
+if [ "${HAVE_DELTA_BASE}" != "1" ]; then
+    _skip 153 "curved-accent-stripe" na "no diff base, so no line can be told NEW or INHERITED; this gate judges what a change adds."
+elif [ "${#_cas_files[@]}" -eq 0 ]; then
+    _skip_empty_scope 153 "curved-accent-stripe" ".vue, .css, .scss or .less file"
+elif [ ! -f "${_cas_helper}" ]; then
+    _skip 153 "curved-accent-stripe" wiring "check_curved_accent_stripe.py not found at ${_cas_helper}; ${#_cas_files[@]} style file(s) were in scope and NONE were inspected."
+elif ! command -v python3 > /dev/null 2>&1; then
+    _skip 153 "curved-accent-stripe" wiring "python3 is not on PATH; ${#_cas_files[@]} style file(s) were in scope and NONE were inspected."
+else
+    set +e
+    python3 "${_cas_helper}" --base "${BASE_REF}" "${_cas_files[@]}" > "${_cas_log}" 2>&1
+    _cas_rc=$?
+    set +e
+    _cas_why=$(tail -3 "${_cas_log}" 2>/dev/null | tr '\n' ' ' | cut -c1-240)
+    case "${_cas_rc}" in
+        0)
+            if _helper_finished "${_cas_log}" '^\[gate-153\] curved-accent-stripe: checked [0-9]+ file'; then
+                grep -E '^  [^ ]|^\[gate-153\] curved-accent-stripe: checked' "${_cas_log}"
+                _pass 153 "curved-accent-stripe"
+            else
+                _skip 153 "curved-accent-stripe" wiring "check_curved_accent_stripe.py exited 0 without its census line, so nothing is verified by this run. Checker output: ${_cas_why:-<empty>}. See ${_cas_log}."
+            fi
+            ;;
+        1)
+            if _helper_finished "${_cas_log}" '^\[gate-153\] curved-accent-stripe: FAIL: [0-9]+ finding'; then
+                grep -E '^  [^ ]' "${_cas_log}" 2>/dev/null
+                _cas_n=$(sed -n 's/^\[gate-153\] curved-accent-stripe: FAIL: \([0-9]*\) finding.*/\1/p' "${_cas_log}" | tail -1)
+                _fail 153 "curved-accent-stripe" "${_cas_n:-1} finding(s): a coloured edge on one side of a rounded element. Use a straight bar that stops where the corner starts (ADR-100). Each is named above. See ${_cas_log}"
+            else
+                _skip 153 "curved-accent-stripe" wiring "check_curved_accent_stripe.py exited 1 without its FAIL summary, so it did not finish and nothing is verified by this run. Checker output: ${_cas_why:-<empty>}. See ${_cas_log}."
+            fi
+            ;;
+        *)
+            _skip 153 "curved-accent-stripe" wiring "check_curved_accent_stripe.py exited ${_cas_rc} without a verdict, so nothing is verified by this run. Checker output: ${_cas_why:-<empty>}. See ${_cas_log}."
+            ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # GATE 117 — l10n-source-coverage  (WARNING ONLY, launch 2026-09-19)
 #
 # A user-visible string with no key in l10n/en.json renders its source text to
