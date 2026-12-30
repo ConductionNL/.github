@@ -1984,6 +1984,80 @@ def preamble(app, rel, changed):
     return set()
 
 
+def code_sequence(src, lang):
+    """The code lines of `src`, in order and without whitespace, as a list of strings."""
+    lines = src.splitlines()
+    return ["".join(lines[n - 1].split()) for n in sorted(code_lines(src, lang)) if n <= len(lines)]
+
+
+def literal_run(src, lang, literal):
+    """The longest run of consecutive code lines of `src` whose numbers are all in `literal`,
+    normalised as in code_sequence. A clone's literal lines can be interrupted by a line that
+    differs between its two copies; the run is the part that is the same everywhere."""
+    lines = src.splitlines()
+    best, cur = [], []
+    for n in sorted(code_lines(src, lang)):
+        if n in literal and n <= len(lines):
+            cur.append("".join(lines[n - 1].split()))
+            if len(cur) > len(best):
+                best = list(cur)
+        else:
+            cur = []
+    return best
+
+
+def count_fragment(fragment, sequences):
+    """How often `fragment` (a list of normalised code lines) occurs contiguously in `sequences`."""
+    if not fragment:
+        return 0
+    k, first, total = len(fragment), fragment[0], 0
+    for seq in sequences:
+        for i in range(len(seq) - k + 1):
+            if seq[i] == first and seq[i:i + k] == fragment:
+                total += 1
+    return total
+
+
+def was_duplicated_at_base(fragment, base_seqs, head_seqs, slack=2):
+    """True when `fragment`, or it without up to `slack` lines at either end (a closing brace
+    or a signature that differs between the copies), occurred twice or more at the base and
+    occurs no more often at the head: the change moved a clone, it did not add one."""
+    for lo in range(slack + 1):
+        for hi in range(slack + 1):
+            window = fragment[lo:len(fragment) - hi]
+            if len(window) < DUP_MIN_LINES:
+                continue
+            at_base = count_fragment(window, base_seqs)
+            if at_base >= 2 and count_fragment(window, head_seqs) <= at_base:
+                return True
+    return False
+
+
+class BaseCorpus:
+    """The measured files of the given languages at the merge base, read once when first asked.
+
+    A clone whose fragment already occurred twice or more at the base, and occurs no more
+    often at the head, was moved (a class split, an extracted helper), not written: it is
+    inherited duplication, not a new clone."""
+
+    def __init__(self, app, mb, scope, langs):
+        self.app, self.mb, self.scope, self.langs = app, mb, scope, langs
+        self._seqs = None
+
+    def sequences(self):
+        if self._seqs is None:
+            self._seqs = []
+            rc, out = git(self.app, "ls-tree", "-r", "-z", "--name-only", self.mb)
+            for rel in (out.split("\0") if rc == 0 else []):
+                lang = self.scope.language(rel) if rel else None
+                if lang not in self.langs:
+                    continue
+                rc, src = git(self.app, "show", f"{self.mb}:{rel}")
+                if rc == 0:
+                    self._seqs.append(code_sequence(src, lang))
+        return self._seqs
+
+
 def cmd_ratchet(args, lizard, jscpd_exe):
     app = args.app
     rc, mb = git(app, "merge-base", args.base_ref, "HEAD")
@@ -2065,7 +2139,9 @@ def cmd_ratchet(args, lizard, jscpd_exe):
     corpus = sorted(f for f, lg in production_files(app, scope).items() if lg in langs)
     if not any(len(lines) >= DUP_MIN_LINES for lines in added.values()):
         corpus = []  # no file gained 6 lines, so no new clone is possible
-    dup_new = 0
+    dup_new = dup_moved = 0
+    base_corpus = BaseCorpus(app, mb, scope, langs)
+    head_seqs = None
     for c in run_jscpd(app, jscpd_exe, corpus):
         hits = []
         for occ in (c["a"], c["b"]):
@@ -2073,6 +2149,18 @@ def cmd_ratchet(args, lizard, jscpd_exe):
             if f in added and len((added[f] - preamble(app, f, changed)) & c["code"][occ]) >= DUP_MIN_LINES:
                 hits.append(occ)
         if hits:
+            if head_seqs is None:
+                head_seqs = [code_sequence(read_text(os.path.join(app, f)), lg) for f, lg in
+                             ((f, LANG_OF_EXT.get(os.path.splitext(f)[1].lower(), "")) for f in corpus)]
+            hf = hits[0][0]
+            fragment = literal_run(read_text(os.path.join(app, hf)),
+                                   LANG_OF_EXT.get(os.path.splitext(hf)[1].lower(), ""), c["code"][hits[0]])
+            if was_duplicated_at_base(fragment, base_corpus.sequences(), head_seqs):
+                dup_moved += 1
+                inherited.append({"file": hf, "line": hits[0][1], "unit": f"lines {hits[0][1]}-{hits[0][2]}",
+                                  "metric": "duplication", "value": c["lines"],
+                                  "rule": f"duplicated fragment of {DUP_MIN_LINES}+ lines, moved (it was already duplicated at the base)"})
+                continue
             f, s, e = hits[0]
             other = c["b"] if hits[0] == c["a"] else c["a"]
             new_findings.append({"file": f, "line": s, "unit": f"lines {s}-{e}", "metric": "duplication",
@@ -2096,6 +2184,7 @@ def cmd_ratchet(args, lizard, jscpd_exe):
             print(f"    {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}")
     tail = (f"lizard {LIZARD_VERSION}, jscpd {JSCPD_VERSION}; {len(inherited)} inherited"
             + (f"; {moved} unit(s) compared with where they moved from" if moved else "")
+            + (f"; {dup_moved} duplicated fragment(s) moved, already duplicated at the base" if dup_moved else "")
             + (f"; {len(reader.skipped)} file(s) NOT measured" if reader.skipped else ""))
     if new_findings:
         print(f"{GATE}: FAIL: {len(new_findings)} finding(s) in {touched_units} changed unit(s) "
