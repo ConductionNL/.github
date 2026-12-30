@@ -148,7 +148,7 @@ if command -v dockerd >/dev/null 2>&1; then
 	if ! docker info >/dev/null 2>&1; then
 		nohup dockerd >/var/log/dockerd.log 2>&1 &
 		echo $! >/var/run/dockerd-setup.pid
-		for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+		for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
 	fi
 	if docker info >/dev/null 2>&1; then
 		DOCKER="docker $(docker info --format '{{.ServerVersion}}' 2>/dev/null)"
