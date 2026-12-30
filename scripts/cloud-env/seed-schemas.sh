@@ -31,7 +31,7 @@ export -f create_schema
 slugs() { api "$BASE/schemas?_limit=100000" | jq -r '.results[] | select(.slug | test("^seed-many-[0-9]+$")) | .slug'; }
 MISSING=$(comm -13 <(slugs | sort) <(seq 1 "$N" | sed 's/^/seed-many-/' | sort) | sed 's/^seed-many-//')
 [ -z "$MISSING" ] || echo "$MISSING" | xargs -P "$PAR" -I{} bash -c 'create_schema {}'
-IDS=($(api "$BASE/schemas?_limit=100000" | jq -r --argjson n "$N" '[.results[] | select(.slug | test("^seed-many-[0-9]+$")) | {n: (.slug | ltrimstr("seed-many-") | tonumber), id}] | unique_by(.n) | map(select(.n <= $n)) | .[].id'))
+mapfile -t IDS < <(api "$BASE/schemas?_limit=100000" | jq -r --argjson n "$N" '[.results[] | select(.slug | test("^seed-many-[0-9]+$")) | {n: (.slug | ltrimstr("seed-many-") | tonumber), id}] | unique_by(.n) | map(select(.n <= $n)) | .[].id')
 [ "${#IDS[@]}" -eq "$N" ] || { echo "seed-schemas: ${#IDS[@]} of $N schemas exist" >&2; exit 1; }
 echo "seed-schemas: ${#IDS[@]} schemas"
 
