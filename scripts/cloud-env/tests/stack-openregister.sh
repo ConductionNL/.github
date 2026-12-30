@@ -7,6 +7,8 @@
 #   1. a fresh sandbox enables the newest -dev release of openregister main
 #   2. a second run with that release already in place downloads nothing and runs no upgrade
 #   3. a cached sandbox holding an older release is moved to the newest one and its migrations run (occ upgrade)
+# Each check's second argument is evaluated later by check(), so its $-expressions are single-quoted on purpose.
+# shellcheck disable=SC2016
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
@@ -63,6 +65,7 @@ check "enabled through enable-app.sh" 'grep -q "^app:enable --force openregister
 
 echo "-- 2. second run, already current"
 touch -d '2 minutes ago' "$ST/openregister/appinfo/info.xml"
+# shellcheck disable=SC2034 # read inside the next check expression
 MARK=$(stat -c %Y "$ST/openregister/appinfo/info.xml")
 run
 check "release not downloaded again" '[ "$(stat -c %Y "$ST/openregister/appinfo/info.xml")" = "$MARK" ]'
@@ -79,4 +82,9 @@ check "occ upgrade ran" 'grep -q "^upgrade" "$NC/occ.log"'
 check "tag recorded" '[ "$(cat "$ST/openregister.tag")" = "$NEWEST" ]'
 check "the newest release has GenericInitializeActions" '[ -f "$ST/openregister/lib/AppHost/Repair/GenericInitializeActions.php" ]'
 
-[ "$FAIL" = 0 ] && echo "all checks passed" || { echo "some checks failed"; exit 1; }
+if [ "$FAIL" = 0 ]; then
+	echo "all checks passed"
+else
+	echo "some checks failed"
+	exit 1
+fi
