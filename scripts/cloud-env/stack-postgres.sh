@@ -8,7 +8,7 @@
 ST=${STACK_DIR:-/opt/stack}
 PGPORT=${STACK_PG_PORT:-5433}
 PGDATA=$ST/pgdata
-BIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)
+BIN=$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin 2>/dev/null | sort -V | tail -1)
 fail() { echo "stack-postgres: $*" >&2; exit 1; }
 
 [ -x "$BIN/postgres" ] || fail "no PostgreSQL server binaries under /usr/lib/postgresql"
