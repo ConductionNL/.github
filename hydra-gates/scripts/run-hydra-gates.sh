@@ -421,8 +421,15 @@ cd "${APP_DIR}" 2>/dev/null || { echo "[hydra-gates] ERROR: ${APP_DIR} not acces
 # OpenProject plugin says so instead of letting Nextcloud-only gates stay silent.
 # HYDRA_STACK forces it. The gates that judge only some stacks are listed in
 # lib/gate-stacks.tsv and declared NOT APPLICABLE by name further down.
-# shellcheck source=lib/detect_stack.sh
-. "${SCRIPT_DIR}/lib/detect_stack.sh"
+# A runner copied without its lib/ (as the helper-absent tests do) still runs: it
+# reports the stack as `other` and says why, rather than refusing to run.
+if [ -f "${SCRIPT_DIR}/lib/detect_stack.sh" ]; then
+    # shellcheck source=lib/detect_stack.sh
+    . "${SCRIPT_DIR}/lib/detect_stack.sh"
+else
+    echo "[hydra-gates] WARN: ${SCRIPT_DIR}/lib/detect_stack.sh not found; stack reported as 'other', so no gate is declared stack-specific." >&2
+    hydra_detect_stack() { printf 'other\n'; }
+fi
 HYDRA_DETECTED_STACK="$(hydra_detect_stack)" || { echo "[hydra-gates] ERROR: unknown HYDRA_STACK='${HYDRA_STACK:-}'; use nextcloud-app, openproject-plugin or other." >&2; exit 99; }
 echo "[hydra-gates] stack: ${HYDRA_DETECTED_STACK}${HYDRA_STACK:+ (forced by HYDRA_STACK)}"
 echo "[hydra-gates] App dir: ${APP_DIR} (absolute)"
@@ -14611,7 +14618,7 @@ while IFS="$(printf '\t')" read -r _sg _sstacks _swhat; do
     case "${_sg}" in ''|'#'*) continue ;; esac
     case ",${_sstacks}," in *",${HYDRA_DETECTED_STACK},"*) continue ;; esac
     _declare_na "$(_stack_label "${HYDRA_DETECTED_STACK}") (${_swhat})" "${_sg}"
-done < "${SCRIPT_DIR}/lib/gate-stacks.tsv"
+done < <(cat "${SCRIPT_DIR}/lib/gate-stacks.tsv" 2>/dev/null; true)
 
 # `if [ -d src ]` — gates 10 26
 [ -d src ] || _declare_na "no src/ directory — this repo ships no frontend, so there is no .vue/.js/.ts source for this gate to inspect." \
