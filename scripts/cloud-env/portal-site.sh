@@ -1,0 +1,86 @@
+#!/bin/bash
+# Usage: scripts/cloud-env/portal-site.sh <site id> [app ...]
+#   for example: scripts/cloud-env/portal-site.sh mijn-commonground keepiq stackiq pipelinq
+#
+# Serves a shipped portaliq example site on the sandbox stack (ConductionNL/.github#1397), so a worker can
+# screenshot a portal page against its board. Safe to run again: every step checks before it writes.
+#   1. starts the stack (/opt/stack/serve.sh) and enables portaliq plus the apps named after the site id, each from
+#      its checkout under /home/user (enable-app.sh); an app without a checkout is skipped with a warning
+#   2. installs the example site with portaliq's own command (occ portaliq:example-site:install <site>), which never
+#      changes content that is already there
+#   3. binds the host <site>.localhost to the site: a verified entry in the portal's domains, written through
+#      OpenRegister's objects API as admin, and the host added to Nextcloud's trusted_domains. Chromium resolves
+#      every *.localhost name to 127.0.0.1, so http://<site>.localhost:8080/index.php/apps/portaliq/site opens it
+#      the way a visitor on the portal's own domain does, without ?portal= in the address
+# Prints both addresses at the end. The site also answers on
+# http://127.0.0.1:8080/index.php/apps/portaliq/site?portal=<site>, but only the host binding survives the site's
+# own links, which do not carry ?portal=.
+#
+# Not done yet (next step of .github#1397): a client user of the site's organisation with example rows in the
+# apps the site's pages read. Until then a signed-in page shows the site's empty states.
+set -u
+
+SITE=${1:-}
+[ -n "$SITE" ] || { echo "usage: $0 <site id> [app ...]"; exit 2; }
+case "$SITE" in *[!a-z0-9-]*) echo "portal-site: a site id is lower-case letters, digits and dashes"; exit 2 ;; esac
+shift
+
+ST=${STACK_DIR:-/opt/stack}
+PORT=${STACK_PORT:-8080}
+BASE="http://127.0.0.1:$PORT/index.php"
+HOST="$SITE.localhost"
+OCC="$ST/occ.sh"
+
+[ -x "$OCC" ] || { echo "portal-site: no stack at $ST; run scripts/cloud-env/stack.sh first"; exit 1; }
+"$ST/serve.sh" >/dev/null
+
+for APP in portaliq "$@"; do
+	if "$OCC" app:list --output=json 2>/dev/null | APP="$APP" python3 -c 'import json, os, sys; sys.exit(0 if os.environ["APP"] in json.load(sys.stdin).get("enabled", {}) else 1)'; then
+		continue
+	fi
+	if [ -f "/home/user/$APP/appinfo/info.xml" ]; then
+		"$ST/enable-app.sh" "$APP" "/home/user/$APP" | tail -1
+	else
+		echo "portal-site: no checkout of $APP under /home/user, not enabled"
+	fi
+done
+
+"$OCC" portaliq:example-site:install "$SITE" || { echo "portal-site: the example site $SITE did not install"; exit 1; }
+
+# The portal object of the site, read and written as admin through OpenRegister's objects API.
+PASS=$(cat "$ST/admin-pass")
+api() { curl -s -u "admin:$PASS" -H 'OCS-APIRequest: true' -H 'Content-Type: application/json' "$@"; }
+PORTAL=$(api "$BASE/apps/openregister/api/objects/portaliq/portal?slug=$SITE&_limit=2")
+read -r ID HAS < <(printf '%s' "$PORTAL" | HOST="$HOST" python3 -c '
+import json, os, sys
+rows = json.load(sys.stdin).get("results", [])
+if len(rows) != 1:
+    print("- 0"); sys.exit()
+row = rows[0]
+has = any(d.get("hostname") == os.environ["HOST"] and d.get("verified") is True for d in (row.get("domains") or []))
+print(row.get("id") or row.get("@self", {}).get("id"), int(has))
+')
+[ "$ID" != "-" ] || { echo "portal-site: found no single portal with slug $SITE"; exit 1; }
+
+if [ "$HAS" = "0" ]; then
+	BODY=$(printf '%s' "$PORTAL" | HOST="$HOST" python3 -c '
+import datetime, json, os, sys
+row = json.load(sys.stdin)["results"][0]
+domains = [d for d in (row.get("domains") or []) if d.get("hostname") != os.environ["HOST"]]
+domains.append({"hostname": os.environ["HOST"], "verified": True,
+                "verifiedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+print(json.dumps({"domains": domains}))
+')
+	CODE=$(api -X PATCH "$BASE/apps/openregister/api/objects/portaliq/portal/$ID" -d "$BODY" -o /dev/null -w '%{http_code}')
+	[ "$CODE" = "200" ] || { echo "portal-site: writing the domain to the portal answered $CODE"; exit 1; }
+fi
+
+if ! "$OCC" config:system:get trusted_domains | grep -qx "$HOST"; then
+	N=$("$OCC" config:system:get trusted_domains | wc -l)
+	"$OCC" config:system:set trusted_domains "$N" --value="$HOST" >/dev/null
+fi
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $HOST:$PORT" "$BASE/apps/portaliq/site")
+echo "portal-site: $SITE answers $CODE on http://$HOST:$PORT/index.php/apps/portaliq/site"
+echo "portal-site: also on $BASE/apps/portaliq/site?portal=$SITE"
+[ "$CODE" = "200" ]
