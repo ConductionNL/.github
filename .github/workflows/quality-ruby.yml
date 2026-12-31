@@ -6,8 +6,8 @@
 # A plugin calls it from its ci.yml job `quality`, so the check names read
 # `quality / Ruby Quality (rubocop)` and so on.
 #
-# This first part has the run lane and the Ruby Quality legs. The unit, security,
-# REUSE, Hydra Gates, E2E and report legs follow on the same branch (ConductionNL/.github#1410).
+# This part has the run lane, the Ruby Quality, unit, security and REUSE legs. The
+# Hydra Gates, E2E, enterprise and report legs follow on the same branch (ConductionNL/.github#1410).
 
 name: Quality (Ruby)
 
@@ -151,3 +151,107 @@ jobs:
               ruby -rerb -e "RubyVM::InstructionSequence.compile(ERB.new(File.read(ARGV[0]), trim_mode: \"-\").src)" "$f" >/dev/null || { echo "::error file=$f::template does not compile"; status=1; }
             done < <(find app -name "*.erb" -print0 2>/dev/null)
             exit $status'
+
+  ruby-tests:
+    name: Ruby Tests (unit, community)
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - name: Unit tests with coverage in the pinned image
+        env:
+          IMAGE: ${{ needs.route.outputs.image }}
+          UNIT_COMMAND: ${{ inputs.unit-test-command }}
+        run: |
+          set -euo pipefail
+          echo "Image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          # COVERAGE=1 asks the plugin's test helper to start SimpleCov, which
+          # writes coverage/.resultset.json into the mounted checkout.
+          docker run --rm -v "$PWD:/plugin" -w /plugin -e COVERAGE=1 -e UNIT_COMMAND \
+            --entrypoint bash "$IMAGE" -c 'set -euo pipefail; eval "$UNIT_COMMAND"'
+      - name: Line coverage against the floor
+        env:
+          FLOOR: ${{ inputs.coverage-floor }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+
+          floor = float(os.environ["FLOOR"])
+          path = "coverage/.resultset.json"
+          summary = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          if not os.path.exists(path):
+              # Only a floor above zero needs the file; at 0 the leg only reports.
+              summary.write(f"- coverage: no {path} (floor {floor:g}%)\n")
+              if floor > 0:
+                  print(f"::error::{path} is missing, so coverage cannot be held to the floor of {floor:g}%.")
+                  sys.exit(1)
+              sys.exit(0)
+
+          covered = relevant = 0
+          for run in json.load(open(path)).values():
+              for lines in run.get("coverage", {}).values():
+                  # SimpleCov 0.18+ nests the line array under "lines"; older versions do not.
+                  lines = lines.get("lines", []) if isinstance(lines, dict) else lines
+                  for hits in lines:
+                      if hits is None:
+                          continue
+                      relevant += 1
+                      covered += 1 if hits > 0 else 0
+          percent = 100.0 * covered / relevant if relevant else 0.0
+          summary.write(f"- line coverage: {percent:.2f}% ({covered} of {relevant} lines), floor {floor:g}%\n")
+          print(f"Line coverage {percent:.2f}% ({covered} of {relevant} lines), floor {floor:g}%")
+          if percent < floor:
+              print(f"::error::Line coverage {percent:.2f}% is below the floor of {floor:g}%.")
+              sys.exit(1)
+          PY
+
+  security:
+    name: Security (bundler)
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ruby/setup-ruby@3ff19f5e2baf30647122352b96108b1fbe250c64 # v1.299.0
+        with:
+          ruby-version: '3.4'
+      - name: bundler-audit against the plugin's Gemfile
+        run: |
+          set -euo pipefail
+          gem install --no-document bundler-audit >/dev/null
+          # A plugin usually commits no Gemfile.lock; resolving one shows the
+          # versions a fresh install would get, and those are what is audited.
+          if [ ! -f Gemfile.lock ]; then
+            bundle lock
+          fi
+          bundle-audit check --update
+      - name: npm audit for the end-to-end suite
+        if: inputs.e2e
+        env:
+          E2E_DIR: ${{ inputs.e2e-dir }}
+        run: |
+          set -euo pipefail
+          if [ -f "$E2E_DIR/package-lock.json" ]; then
+            (cd "$E2E_DIR" && npm audit --omit=dev)
+          elif [ -f package-lock.json ]; then
+            npm audit --omit=dev
+          else
+            echo "- npm audit: no package-lock.json for the e2e suite" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  license:
+    name: REUSE compliance
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: reuse lint
+        uses: fsfe/reuse-action@bb774aa972c2a89ff34781233d275075cbddf542 # v5.0.0
