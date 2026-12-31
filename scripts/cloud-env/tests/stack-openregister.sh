@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2016 # check expressions and the php snippet are single-quoted on purpose: they expand later
 # Checks stack.sh's OpenRegister step against a stub Nextcloud: the occ below records the calls and keeps the
 # enabled apps in a state file, so no database or web server is needed. Needs php, git, curl and network access
 # to github.com; downloads the newest openregister -dev tarball (about 90 MB) twice.
@@ -63,6 +64,7 @@ check "enabled through enable-app.sh" 'grep -q "^app:enable --force openregister
 
 echo "-- 2. second run, already current"
 touch -d '2 minutes ago' "$ST/openregister/appinfo/info.xml"
+# shellcheck disable=SC2034 # read inside the quoted check expressions below
 MARK=$(stat -c %Y "$ST/openregister/appinfo/info.xml")
 run
 check "release not downloaded again" '[ "$(stat -c %Y "$ST/openregister/appinfo/info.xml")" = "$MARK" ]'
@@ -79,4 +81,4 @@ check "occ upgrade ran" 'grep -q "^upgrade" "$NC/occ.log"'
 check "tag recorded" '[ "$(cat "$ST/openregister.tag")" = "$NEWEST" ]'
 check "the newest release has GenericInitializeActions" '[ -f "$ST/openregister/lib/AppHost/Repair/GenericInitializeActions.php" ]'
 
-[ "$FAIL" = 0 ] && echo "all checks passed" || { echo "some checks failed"; exit 1; }
+if [ "$FAIL" = 0 ]; then echo "all checks passed"; else echo "some checks failed"; exit 1; fi
