@@ -7,7 +7,7 @@
 # sign-in form as <uid>@example.com, the account portal-site.sh makes with PORTAL_CLIENT=<uid>, and takes the page in
 # that same browser tab: the portal keeps its sign-in in the tab's sessionStorage, so a saved Nextcloud session
 # (signed-in.sh) does not carry it. <path> is relative to the site, "/" for its start page.
-# Width 1440 by default, SHOT_WIDTH for another (390 for the narrow board). Never prints a password or a token.
+# Width 1440 by default, SHOT_WIDTH for another (390 for the narrow board); SHOT_WAIT ms (5000) for the page to draw. Never prints a password or a token.
 set -u
 
 SITE=${1:-}; PAGE=${2:-}; OUT=${3:-}; CLIENT=${4:-}
@@ -22,7 +22,7 @@ fi
 "$ST/serve.sh" >/dev/null
 
 SITE_URL="http://$SITE.localhost:$PORT/index.php/apps/portaliq/site" PAGE="$PAGE" OUT="$OUT" CLIENT="$CLIENT" \
-	PASSFILE="$PASSFILE" WIDTH="${SHOT_WIDTH:-1440}" node - <<'NODE'
+	PASSFILE="$PASSFILE" WIDTH="${SHOT_WIDTH:-1440}" SHOT_WAIT="${SHOT_WAIT:-5000}" node - <<'NODE'
 const { chromium } = require('playwright');
 const fs = require('fs');
 const env = process.env;
@@ -33,7 +33,7 @@ const fail = (m) => { console.error('portal-shot: ' + m); process.exit(1); };
 		const p = await (await b.newContext({ viewport: { width: Number(env.WIDTH) || 1440, height: 900 } })).newPage();
 		const settle = async () => {
 			await p.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
-			await p.waitForTimeout(2000);
+			await p.waitForTimeout(Number(env.SHOT_WAIT) || 5000);
 		};
 		if (env.CLIENT) {
 			await p.goto(env.SITE_URL);
@@ -46,8 +46,11 @@ const fail = (m) => { console.error('portal-shot: ' + m); process.exit(1); };
 			await settle();
 		}
 		const page = env.PAGE === '/' ? '' : (env.PAGE.startsWith('/') ? env.PAGE : '/' + env.PAGE);
-		await p.goto(env.SITE_URL + page);
-		await settle();
+		// Signing in lands on the start page; loading it again there shows the sign-in form, so stay.
+		if (!env.CLIENT || page !== '') {
+			await p.goto(env.SITE_URL + page);
+			await settle();
+		}
 		await p.screenshot({ path: env.OUT, fullPage: true });
 	} finally {
 		await b.close();
