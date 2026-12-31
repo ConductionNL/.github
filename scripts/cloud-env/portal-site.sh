@@ -18,7 +18,9 @@
 #
 #   4. with PORTAL_CLIENT=<uid>: creates that Nextcloud user (signed-in.sh --create), gives it the address
 #      <uid>@example.com and an active client-administrator account on the portal (occ portaliq:account:provision),
-#      so the portal's own sign-in form accepts <uid>@example.com with the password in /opt/stack/users/<uid>.pass
+#      so the portal's own sign-in form accepts <uid>@example.com with the password in /opt/stack/users/<uid>.pass;
+#      with pipelinq enabled it also makes a client organisation and the user as its contact person, through
+#      pipelinq's own create, which is how the portal knows which client's rows the user reads
 # Screenshots, signed out or signed in as that client, at 1440 or 390 px: scripts/cloud-env/portal-shot.sh.
 #
 # Not done yet (next step of .github#1397): example rows in the apps the site's pages read, written through their
@@ -89,7 +91,28 @@ if [ -n "${PORTAL_CLIENT:-}" ]; then
 	"$ST/signed-in.sh" --create "$PORTAL_CLIENT" >/dev/null || { echo "portal-site: could not create $PORTAL_CLIENT"; exit 1; }
 	"$OCC" user:setting "$PORTAL_CLIENT" settings email "$PORTAL_CLIENT@example.com"
 	"$OCC" portaliq:account:provision "$SITE" "$PORTAL_CLIENT" --audience client --client-role administrator \
-		--email "$PORTAL_CLIENT@example.com" || { echo "portal-site: no portal account for $PORTAL_CLIENT"; exit 1; }
+		--email "$PORTAL_CLIENT@example.com" --verified-email || { echo "portal-site: no portal account for $PORTAL_CLIENT"; exit 1; }
+
+	# The portal links the account to a client through the operator's contact person with the same address
+	# (clientLink: pipelinq contact -> client). Both are made through pipelinq's own create, which also files the
+	# Nextcloud contact; an existing contact with the address is kept.
+	if "$OCC" app:list --output=json 2>/dev/null | python3 -c 'import json, sys; sys.exit(0 if "pipelinq" in json.load(sys.stdin).get("enabled", {}) else 1)'; then
+		FOUND=$(api "$BASE/apps/openregister/api/objects/pipelinq/contact?email=$PORTAL_CLIENT@example.com&_limit=1" \
+			| python3 -c 'import json, sys; print(len(json.load(sys.stdin).get("results", [])))')
+		if [ "$FOUND" = "0" ]; then
+			CLIENT_ID=$(api -X POST "$BASE/apps/pipelinq/api/contacts-sync/create" \
+				-d "{\"objectType\":\"client\",\"object\":{\"name\":\"Gemeente Voorbeeld ($SITE)\",\"type\":\"organization\",\"email\":\"ict@$SITE.example\"}}" \
+				| python3 -c 'import json, sys; print(json.load(sys.stdin).get("object", {}).get("id", ""))')
+			[ -n "$CLIENT_ID" ] || { echo "portal-site: pipelinq made no client"; exit 1; }
+			api -X POST "$BASE/apps/pipelinq/api/contacts-sync/create" \
+				-d "{\"objectType\":\"contact\",\"object\":{\"name\":\"$PORTAL_CLIENT\",\"email\":\"$PORTAL_CLIENT@example.com\",\"client\":\"$CLIENT_ID\",\"role\":\"ICT-beheerder\"}}" \
+				| python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("success") else 1)' \
+				|| { echo "portal-site: pipelinq made no contact"; exit 1; }
+			echo "portal-site: $PORTAL_CLIENT is the contact person of pipelinq client $CLIENT_ID"
+		fi
+	else
+		echo "portal-site: pipelinq is not enabled, so $PORTAL_CLIENT is linked to no client"
+	fi
 fi
 
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $HOST:$PORT" "$BASE/apps/portaliq/site")
