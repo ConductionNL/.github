@@ -6,8 +6,8 @@
 # A plugin calls it from its ci.yml job `quality`, so the check names read
 # `quality / Ruby Quality (rubocop)` and so on.
 #
-# This part has the run lane and the Ruby Quality, unit, security, REUSE and E2E legs. The
-# Hydra Gates, enterprise and report legs follow on the same branch (ConductionNL/.github#1410).
+# This part has the run lane, the Ruby Quality, unit, security, REUSE and E2E legs and the report. The
+# Hydra Gates and enterprise legs follow on the same branch (ConductionNL/.github#1410).
 
 name: Quality (Ruby)
 
@@ -319,3 +319,46 @@ jobs:
         env:
           COMPOSE_FILE: ${{ inputs.e2e-compose-file }}
         run: docker compose -f "$COMPOSE_FILE" down -v || true
+
+  report:
+    name: Quality Report
+    needs: [route, rubocop, syntax, ruby-tests, security, license, e2e]
+    if: always() && needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Applicable, ran and passed per leg
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          E2E_ENABLED: ${{ inputs.e2e }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["RESULTS"])
+          legs = [
+              ("rubocop", "Ruby Quality (rubocop)", True),
+              ("syntax", "Ruby Quality (syntax)", True),
+              ("ruby-tests", "Ruby Tests (unit, community)", True),
+              ("security", "Security (bundler)", True),
+              ("license", "REUSE compliance", True),
+              ("e2e", "E2E Tests (Playwright, community)", os.environ["E2E_ENABLED"] == "true"),
+          ]
+          rows = ["| Leg | Applicable | Ran | Passed |", "|---|---|---|---|"]
+          failed = []
+          for job, name, applicable in legs:
+              result = needs.get(job, {}).get("result", "skipped")
+              ran = result in ("success", "failure")
+              passed = result == "success"
+              rows.append(f"| {name} | {'yes' if applicable else 'no'} | {'yes' if ran else 'no'} | {'yes' if passed else 'no'} |")
+              # An applicable leg that did not pass fails the report, also when it was cancelled or skipped.
+              if applicable and not passed:
+                  failed.append(f"{name} ({result})")
+          table = "\n".join(rows)
+          print(table)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("### Quality Report\n\n" + table + "\n")
+          if failed:
+              print("::error::Legs that did not pass: " + ", ".join(failed))
+              sys.exit(1)
+          PY
