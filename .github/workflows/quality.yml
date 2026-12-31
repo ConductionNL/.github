@@ -6943,6 +6943,14 @@ jobs:
           # values are not touched: the server under them was misconfigured.
           extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json, apcu
           ini-values: apc.enable_cli=1, opcache.memory_consumption=256, opcache.interned_strings_buffer=16, opcache.max_accelerated_files=20000, opcache.revalidate_freq=0
+          # coverage: none unloads Xdebug. Without it setup-php leaves the runner's
+          # Xdebug loaded in its default develop mode, and the server log says
+          # "JIT is incompatible with third party extensions that override
+          # zend_execute_ex()". Measured on the sandbox stack (planninq#1922): an
+          # OpenRegister task create took 372-389 ms with Xdebug loaded and 123-127
+          # ms without it, so the request budget was timing the debugger. This job
+          # collects no PHP coverage; the PHPUnit job keeps its own Xdebug pin.
+          coverage: none
           tools: composer:v2
 
       - name: Checkout additional apps
@@ -7900,6 +7908,8 @@ jobs:
           # default lets the server read the old file for up to 2 s.
           extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json, apcu${{ inputs.e2e-redis && ', redis' || '' }}
           ini-values: apc.enable_cli=1, opcache.memory_consumption=256, opcache.interned_strings_buffer=16, opcache.max_accelerated_files=20000, opcache.revalidate_freq=0
+          # No Xdebug in the server under test: see the newman job's Setup PHP.
+          coverage: none
           tools: composer:v2
 
       - name: Checkout additional apps
@@ -10122,6 +10132,8 @@ jobs:
         with:
           php-version: ${{ inputs.php-version }}
           extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json
+          # No Xdebug in the server under test: see the newman job's Setup PHP.
+          coverage: none
           tools: composer:v2
 
       - name: Checkout additional apps
