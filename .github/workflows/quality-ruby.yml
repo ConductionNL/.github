@@ -6,8 +6,8 @@
 # A plugin calls it from its ci.yml job `quality`, so the check names read
 # `quality / Ruby Quality (rubocop)` and so on.
 #
-# This part has the run lane, the Ruby Quality, unit, security and REUSE legs. The
-# Hydra Gates, E2E, enterprise and report legs follow on the same branch (ConductionNL/.github#1410).
+# This part has the run lane and the Ruby Quality, unit, security, REUSE and E2E legs. The
+# Hydra Gates, enterprise and report legs follow on the same branch (ConductionNL/.github#1410).
 
 name: Quality (Ruby)
 
@@ -255,3 +255,67 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: reuse lint
         uses: fsfe/reuse-action@bb774aa972c2a89ff34781233d275075cbddf542 # v5.0.0
+
+  e2e:
+    name: E2E Tests (Playwright, community)
+    needs: route
+    if: needs.route.outputs.run == 'true' && inputs.e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Start OpenProject with the plugin
+        env:
+          OPENPROJECT_IMAGE: ${{ needs.route.outputs.image }}
+          COMPOSE_FILE: ${{ inputs.e2e-compose-file }}
+        run: |
+          set -euo pipefail
+          echo "Image: $OPENPROJECT_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          # A throwaway admin password for this run only; it is masked in the log.
+          password=$(openssl rand -base64 24 | tr -d '/+=')
+          echo "::add-mask::$password"
+          echo "OPENPROJECT_SEED_ADMIN_USER_PASSWORD=$password" >> "$GITHUB_ENV"
+          export OPENPROJECT_SEED_ADMIN_USER_PASSWORD="$password"
+          docker compose -f "$COMPOSE_FILE" up -d --build
+          for i in $(seq 1 120); do
+            if curl -sf -o /dev/null http://localhost:8080/login; then
+              echo "OpenProject answers /login after about $((i * 5)) seconds."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::OpenProject did not answer /login within 10 minutes."
+          docker compose -f "$COMPOSE_FILE" logs --tail 200
+          exit 1
+      - name: Run the Playwright suite
+        env:
+          E2E_DIR: ${{ inputs.e2e-dir }}
+          PLAYWRIGHT_BASE_URL: http://localhost:8080
+          E2E_ADMIN_USER: admin
+        run: |
+          set -euo pipefail
+          export E2E_ADMIN_PASSWORD="$OPENPROJECT_SEED_ADMIN_USER_PASSWORD"
+          cd "$E2E_DIR"
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npx playwright install --with-deps chromium
+          npx playwright test --trace off
+      - name: Keep the Playwright report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report-community
+          path: ${{ inputs.e2e-dir }}/playwright-report
+          if-no-files-found: ignore
+      - name: Stop OpenProject
+        if: always()
+        env:
+          COMPOSE_FILE: ${{ inputs.e2e-compose-file }}
+        run: docker compose -f "$COMPOSE_FILE" down -v || true
