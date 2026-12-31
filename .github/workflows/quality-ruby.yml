@@ -7,7 +7,7 @@
 # `quality / Ruby Quality (rubocop)` and so on.
 #
 # This part has the run lane, the Ruby Quality, unit, security, REUSE and E2E legs and the report. The
-# Hydra Gates and enterprise legs follow on the same branch (ConductionNL/.github#1410).
+# Hydra Gates and enterprise E2E legs follow on the same branch (ConductionNL/.github#1410).
 
 name: Quality (Ruby)
 
@@ -78,10 +78,10 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
-          # The edition comes from the gemspec: a plugin that declares enterprise
-          # also gets the enterprise legs.
+          # The edition comes from the gemspec's metadata["openproject_edition"]: a
+          # plugin that declares enterprise also gets the enterprise legs.
           edition=community
-          if grep -qiE 'enterprise' "${PLUGIN}.gemspec" 2>/dev/null; then
+          if grep -qE 'metadata\[["'"'"']openproject_edition["'"'"']\][[:space:]]*=[[:space:]]*["'"'"']enterprise["'"'"']' "${PLUGIN}.gemspec" 2>/dev/null; then
             edition=enterprise
           fi
           echo "edition=$edition" >> "$GITHUB_OUTPUT"
@@ -212,6 +212,54 @@ jobs:
               sys.exit(1)
           PY
 
+  ruby-tests-enterprise:
+    name: Ruby Tests (unit, enterprise)
+    needs: route
+    # Scheduled only for an enterprise plugin, so a community plugin's run never passes the secret to a step.
+    if: needs.route.outputs.run == 'true' && needs.route.outputs.edition == 'enterprise'
+    runs-on: ubuntu-latest
+    outputs:
+      skipped: ${{ steps.key.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - id: key
+        name: Is the licence key available to this run
+        env:
+          HAS_KEY: ${{ secrets.OPENPROJECT_ENTERPRISE_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_KEY" = "true" ]; then
+            echo "skipped=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skipped=true" >> "$GITHUB_OUTPUT"
+          echo "SKIPPED (wiring): OPENPROJECT_ENTERPRISE_TOKEN is not available to this run" >> "$GITHUB_STEP_SUMMARY"
+          # On main the secret must exist; a fork pull request legitimately has none.
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "::error::OPENPROJECT_ENTERPRISE_TOKEN is not set for a push to main of an enterprise plugin."
+            exit 1
+          fi
+          echo "::notice::SKIPPED (wiring): OPENPROJECT_ENTERPRISE_TOKEN is not available to this run"
+      - name: Unit tests with the licence key in the pinned image
+        if: steps.key.outputs.skipped == 'false'
+        env:
+          IMAGE: ${{ needs.route.outputs.image }}
+          UNIT_COMMAND: ${{ inputs.unit-test-command }}
+          OPENPROJECT_ENTERPRISE_TOKEN: ${{ secrets.OPENPROJECT_ENTERPRISE_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$OPENPROJECT_ENTERPRISE_TOKEN"
+          echo "Image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          # The key reaches the container only as an environment variable, passed
+          # by name so it is not on the command line; it is never written to a file.
+          docker run --rm -v "$PWD:/plugin" -w /plugin -e UNIT_COMMAND -e OPENPROJECT_ENTERPRISE_TOKEN \
+            --entrypoint bash "$IMAGE" -c 'set -euo pipefail; eval "$UNIT_COMMAND"'
+
   security:
     name: Security (bundler)
     needs: route
@@ -322,7 +370,7 @@ jobs:
 
   report:
     name: Quality Report
-    needs: [route, rubocop, syntax, ruby-tests, security, license, e2e]
+    needs: [route, rubocop, syntax, ruby-tests, ruby-tests-enterprise, security, license, e2e]
     if: always() && needs.route.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -330,6 +378,7 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           E2E_ENABLED: ${{ inputs.e2e }}
+          EDITION: ${{ needs.route.outputs.edition }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -340,6 +389,7 @@ jobs:
               ("rubocop", "Ruby Quality (rubocop)", True),
               ("syntax", "Ruby Quality (syntax)", True),
               ("ruby-tests", "Ruby Tests (unit, community)", True),
+              ("ruby-tests-enterprise", "Ruby Tests (unit, enterprise)", os.environ["EDITION"] == "enterprise"),
               ("security", "Security (bundler)", True),
               ("license", "REUSE compliance", True),
               ("e2e", "E2E Tests (Playwright, community)", os.environ["E2E_ENABLED"] == "true"),
@@ -348,11 +398,15 @@ jobs:
           failed = []
           for job, name, applicable in legs:
               result = needs.get(job, {}).get("result", "skipped")
-              ran = result in ("success", "failure")
-              passed = result == "success"
-              rows.append(f"| {name} | {'yes' if applicable else 'no'} | {'yes' if ran else 'no'} | {'yes' if passed else 'no'} |")
+              # A leg without its licence key reports success with skipped=true: it is not counted as passed.
+              wiring = needs.get(job, {}).get("outputs", {}).get("skipped") == "true"
+              ran = result in ("success", "failure") and not wiring
+              passed = result == "success" and not wiring
+              note = " (SKIPPED, wiring)" if wiring else ""
+              rows.append(f"| {name}{note} | {'yes' if applicable else 'no'} | {'yes' if ran else 'no'} | {'yes' if passed else 'no'} |")
               # An applicable leg that did not pass fails the report, also when it was cancelled or skipped.
-              if applicable and not passed:
+              # A wiring skip does not: the leg already failed itself where the key must exist (a push to main).
+              if applicable and not passed and not wiring:
                   failed.append(f"{name} ({result})")
           table = "\n".join(rows)
           print(table)
