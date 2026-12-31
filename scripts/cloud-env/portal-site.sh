@@ -19,12 +19,10 @@
 #   4. with PORTAL_CLIENT=<uid>: creates that Nextcloud user (signed-in.sh --create), gives it the address
 #      <uid>@example.com and an active client-administrator account on the portal (occ portaliq:account:provision),
 #      so the portal's own sign-in form accepts <uid>@example.com with the password in /opt/stack/users/<uid>.pass
-# Screenshots on the site host: STACK_HOST=<site>.localhost /opt/stack/shot.sh /index.php/apps/portaliq/site out.png,
-# with SHOT_WIDTH=390 for the narrow one. Those show the signed-out site: the portal keeps its own sign-in, which a
-# Nextcloud session from signed-in.sh does not carry.
+# Screenshots, signed out or signed in as that client, at 1440 or 390 px: scripts/cloud-env/portal-shot.sh.
 #
-# Not done yet (next steps of .github#1397): a signed-in screenshot through the portal's sign-in form, and example
-# rows in the apps the site's pages read, written through their own APIs.
+# Not done yet (next step of .github#1397): example rows in the apps the site's pages read, written through their
+# own APIs, so the signed-in pages show figures instead of their empty states.
 set -u
 
 SITE=${1:-}
