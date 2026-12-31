@@ -21,7 +21,7 @@
 #      so the portal's own sign-in form accepts <uid>@example.com with the password in /opt/stack/users/<uid>.pass;
 #      with pipelinq enabled it also makes a client organisation and the user as its contact person, through
 #      pipelinq's own create, which is how the portal knows which client's rows the user reads; with stackiq
-#      enabled, one active environment of that client (keepiq handovers and pipelinq contracts: not yet)
+#      enabled, one active environment of that client, and one active pipelinq contract (keepiq handovers: not yet)
 # Screenshots, signed out or signed in as that client, at 1440 or 390 px: scripts/cloud-env/portal-shot.sh.
 #
 # Not done yet (next step of .github#1397): example rows in the apps the site's pages read, written through their
@@ -117,6 +117,16 @@ if [ -n "${PORTAL_CLIENT:-}" ]; then
 					-d "{\"name\":\"DAWO Gemeente Voorbeeld\",\"host\":\"dawo.$SITE.example\",\"kind\":\"instance\",\"source\":\"manual\",\"client\":\"$CLIENT_ID\",\"clientName\":\"Gemeente Voorbeeld ($SITE)\",\"status\":\"active\",\"hostingLocation\":\"NL\",\"usersTotal\":148,\"usersActive30d\":121,\"usersActiveToday\":64,\"storageUsedBytes\":412316860416,\"clientSince\":\"2024-03-01\"}" \
 					| python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("id") else 1)' \
 					&& echo "portal-site: stackiq environment dawo.$SITE.example added for that client"
+			fi
+			# One contract: pipelinq's salesContract starts as a draft and is activated through its own lifecycle.
+			CONTRACT=$(api -X POST "$BASE/apps/openregister/api/objects/pipelinq/salesContract" \
+				-d "{\"title\":\"DAWO hosting en beheer\",\"contractNumber\":\"CG-2024-017\",\"clientRef\":\"$CLIENT_ID\",\"clientName\":\"Gemeente Voorbeeld ($SITE)\",\"billingInterval\":\"monthly\",\"valuePerInterval\":1550,\"currency\":\"EUR\",\"startDate\":\"2024-03-01\",\"endDate\":\"2027-02-28\",\"autoRenew\":true,\"noticePeriodDays\":90}" \
+				| python3 -c 'import json, sys; print(json.load(sys.stdin).get("id", ""))')
+			if [ -n "$CONTRACT" ] && api -X POST "$BASE/apps/openregister/api/objects/$CONTRACT/transition" -d '{"action":"activate"}' \
+				| python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("status") == "active" else 1)'; then
+				echo "portal-site: active pipelinq contract CG-2024-017 added for that client"
+			else
+				echo "portal-site: the pipelinq contract was not made active"
 			fi
 		fi
 	else
