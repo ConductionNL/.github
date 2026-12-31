@@ -31,8 +31,8 @@ Every gate: a planted and a clean fixture arm that differ only in the defect (AD
 
 ## 4. Shared configuration
 
-- [ ] 4.1 `quality-config/ruby/rubocop.yml` from OpenProject 17.9's own configuration plus the fleet settings
-- [ ] 4.2 `quality-config/ruby/README.md`: the two-line plugin `.rubocop.yml`, the todo baseline and its tracking issue
+- [x] 4.1 `quality-config/ruby/rubocop.yml` from OpenProject 17.9's own configuration plus the fleet settings
+- [x] 4.2 `quality-config/ruby/README.md`: the two-line plugin `.rubocop.yml`, the todo baseline and its tracking issue
 
 ## 5. Release
 

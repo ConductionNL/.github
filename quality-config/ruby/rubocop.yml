@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: EUPL-1.2
+# SPDX-FileCopyrightText: 2026 Conduction B.V. <info@conduction.nl>
+#
+# The fleet's RuboCop configuration for OpenProject plugins (ADR-146, Decision 12).
+# A plugin's .rubocop.yml inherits this file at the tip and its own todo file:
+#
+#   inherit_from:
+#     - https://raw.githubusercontent.com/ConductionNL/.github/main/quality-config/ruby/rubocop.yml
+#     - .rubocop_todo.yml
+#
+# A plugin carries no cops of its own and changes no thresholds. The style follows
+# OpenProject 17.9 core, so a plugin reads like core.
+
+plugins:
+  - rubocop-performance
+  - rubocop-rails
+  - rubocop-minitest
+
+AllCops:
+  TargetRubyVersion: 3.4
+  NewCops: enable
+  SuggestExtensions: false
+  Exclude:
+    - "vendor/**/*"
+    - "node_modules/**/*"
+    - "tmp/**/*"
+    - "db/schema.rb"
+    - "frontend/**/*"
+
+# Fleet settings, on top of the core style.
+
+# Every Ruby file starts with the magic comment (ADR-146 Decision 4).
+Style/FrozenStringLiteralComment:
+  Enabled: true
+  EnforcedStyle: always
+
+# `puts` in app/ and lib/ is a debug leftover. Doubles the forbidden-patterns gate.
+Rails/Output:
+  Enabled: true
+  Include:
+    - app/**/*.rb
+    - config/**/*.rb
+    - db/**/*.rb
+    - lib/**/*.rb
+  Exclude:
+    - lib/tasks/**/*
+    - script/**/*
+    - bin/**/*
+
+Lint/Debugger:
+  Enabled: true
+
+# Core style.
+
+Style/StringLiterals:
+  EnforcedStyle: double_quotes
+
+Style/StringLiteralsInInterpolation:
+  EnforcedStyle: double_quotes
+
+Style/Documentation:
+  Enabled: false
+
+Style/TrailingCommaInArguments:
+  EnforcedStyleForMultiline: comma
+
+Style/TrailingCommaInArrayLiteral:
+  EnforcedStyleForMultiline: comma
+
+Style/TrailingCommaInHashLiteral:
+  EnforcedStyleForMultiline: comma
+
+Style/SymbolArray:
+  EnforcedStyle: brackets
+
+Style/WordArray:
+  EnforcedStyle: brackets
+
+Style/HashSyntax:
+  EnforcedShorthandSyntax: either
+
+Style/ClassAndModuleChildren:
+  Enabled: false
+
+Layout/LineLength:
+  Max: 130
+  AllowedPatterns:
+    - '\A\s*#'
+
+Layout/MultilineMethodCallIndentation:
+  EnforcedStyle: indented
+
+Layout/FirstArrayElementIndentation:
+  EnforcedStyle: consistent
+
+Layout/FirstHashElementIndentation:
+  EnforcedStyle: consistent
+
+Naming/PredicateMethod:
+  Enabled: false
+
+# Metrics are not enforced: size is judged in review and by the maintainability scan.
+Metrics:
+  Enabled: false
+
+Rails/I18nLocaleTexts:
+  Enabled: true
+
+Rails/SkipsModelValidations:
+  Enabled: false
+
+Rails/HasAndBelongsToMany:
+  Enabled: false
+
+Rails/InverseOf:
+  Enabled: false
+
+Rails/UnknownEnv:
+  Environments:
+    - development
+    - test
+    - production
+
+Minitest/MultipleAssertions:
+  Enabled: false
+
+Minitest/AssertionInLifecycleHook:
+  Enabled: true
