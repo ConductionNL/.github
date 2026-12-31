@@ -2167,6 +2167,14 @@ jobs:
           fi
           echo "PHP Quality: all of [$TOOLS] passed."
 
+      # The named-arguments check on tests/ is its own composer script, so it
+      # never gets the diff check's file arguments; it fails the leg here.
+      - name: "PHPCS tests check"
+        if: ${{ !cancelled() && inputs.enable-phpcs && (matrix.tool == 'phpcs' || matrix.tool == 'all') && needs.changes.outputs.php_run != 'false' }}
+        run: |
+          composer run-script --list 2>/dev/null | grep -q '^ *phpcs:tests' || { echo "No phpcs:tests script, skipping."; exit 0; }
+          composer phpcs:tests
+
       # FILLS IN WHAT THE RUN STEP COULD NOT WRITE. In the normal path the run
       # step above has already recorded each tool's own exit code. This step
       # exists for the case where the job died BEFORE that loop — a failed
