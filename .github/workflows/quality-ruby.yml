@@ -6,8 +6,8 @@
 # A plugin calls it from its ci.yml job `quality`, so the check names read
 # `quality / Ruby Quality (rubocop)` and so on.
 #
-# This part has the run lane, the Ruby Quality, unit, security, REUSE and E2E legs and the report. The
-# The Hydra Gates leg follows on the same branch (ConductionNL/.github#1410).
+# This part has the run lane, the Ruby Quality, unit, security, REUSE and E2E legs (both
+# editions) and the report. The Hydra Gates leg follows on the same branch (ConductionNL/.github#1410).
 
 name: Quality (Ruby)
 
