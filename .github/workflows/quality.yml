@@ -2006,7 +2006,16 @@ jobs:
               #
               # NB: capture via `|| RC=$?` — a bare `composer phpcs; RC=$?`
               # is killed by `set -e` before RC is ever assigned.
-              [ "$PL" = true ] && { pl phpcs on_lib phpcs --runtime-set ignore_warnings_on_exit 1 --report=json; return $?; }
+              # The named-arguments check on tests/ is its own composer script
+              # (phpcs:tests), so it never receives the diff check's file
+              # arguments or hides the lib run's JSON report. It runs first and
+              # fails the leg after the lib run has reported.
+              TESTS_RC=0
+              if composer run-script --list 2>/dev/null | grep -q '^ *phpcs:tests'; then
+                composer phpcs:tests || TESTS_RC=$?
+                [ "$TESTS_RC" -ne 0 ] && echo "::error::The tests phpcs check (composer phpcs:tests) failed: a new test file breaks the named-arguments rule, or it is missing from .phpcs-tests-baseline.txt."
+              fi
+              [ "$PL" = true ] && { pl phpcs on_lib phpcs --runtime-set ignore_warnings_on_exit 1 --report=json || return $?; return "$TESTS_RC"; }
               RC=0
               if [ "$DIFF" = true ]; then
                 on_lib phpcs --runtime-set ignore_warnings_on_exit 1 || RC=$?
@@ -2058,7 +2067,8 @@ jobs:
                   echo "::error::PHPCS found errors (exit $RC). Warnings are non-blocking and are NOT counted here — this is errors only."
                 fi
               fi
-              return $RC
+              [ "$RC" -ne 0 ] && return $RC
+              return "$TESTS_RC"
               ;;
             phpmd)
               if [ "${{ inputs.enable-phpmd }}" != "true" ]; then
