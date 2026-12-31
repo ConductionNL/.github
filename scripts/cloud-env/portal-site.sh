@@ -16,8 +16,15 @@
 # http://127.0.0.1:8080/index.php/apps/portaliq/site?portal=<site>, but only the host binding survives the site's
 # own links, which do not carry ?portal=.
 #
-# Not done yet (next step of .github#1397): a client user of the site's organisation with example rows in the
-# apps the site's pages read. Until then a signed-in page shows the site's empty states.
+#   4. with PORTAL_CLIENT=<uid>: creates that Nextcloud user (signed-in.sh --create), gives it the address
+#      <uid>@example.com and an active client-administrator account on the portal (occ portaliq:account:provision),
+#      so the portal's own sign-in form accepts <uid>@example.com with the password in /opt/stack/users/<uid>.pass
+# Screenshots on the site host: STACK_HOST=<site>.localhost /opt/stack/shot.sh /index.php/apps/portaliq/site out.png,
+# with SHOT_WIDTH=390 for the narrow one. Those show the signed-out site: the portal keeps its own sign-in, which a
+# Nextcloud session from signed-in.sh does not carry.
+#
+# Not done yet (next steps of .github#1397): a signed-in screenshot through the portal's sign-in form, and example
+# rows in the apps the site's pages read, written through their own APIs.
 set -u
 
 SITE=${1:-}
@@ -78,6 +85,13 @@ fi
 if ! "$OCC" config:system:get trusted_domains | grep -qx "$HOST"; then
 	N=$("$OCC" config:system:get trusted_domains | wc -l)
 	"$OCC" config:system:set trusted_domains "$N" --value="$HOST" >/dev/null
+fi
+
+if [ -n "${PORTAL_CLIENT:-}" ]; then
+	"$ST/signed-in.sh" --create "$PORTAL_CLIENT" >/dev/null || { echo "portal-site: could not create $PORTAL_CLIENT"; exit 1; }
+	"$OCC" user:setting "$PORTAL_CLIENT" settings email "$PORTAL_CLIENT@example.com"
+	"$OCC" portaliq:account:provision "$SITE" "$PORTAL_CLIENT" --audience client --client-role administrator \
+		--email "$PORTAL_CLIENT@example.com" || { echo "portal-site: no portal account for $PORTAL_CLIENT"; exit 1; }
 fi
 
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $HOST:$PORT" "$BASE/apps/portaliq/site")

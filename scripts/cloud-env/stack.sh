@@ -108,7 +108,7 @@ const fail = (m) => { console.error(m); process.exit(1); };
 			if (r.url().includes('/login') || !r.ok()) process.exit(1);
 		} else if (mode === 'shot') {
 			const [state, path, out] = a;
-			const c = await b.newContext({ storageState: state, viewport: { width: 1440, height: 900 } });
+			const c = await b.newContext({ storageState: state, viewport: { width: Number(process.env.SHOT_WIDTH) || 1440, height: 900 } });
 			const p = await c.newPage();
 			await p.goto(base + (path.startsWith('/') ? path : '/' + path));
 			await p.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
@@ -126,8 +126,10 @@ cat > "$ST/signed-in.sh" <<'SIGNEDIN'
 # Usage: /opt/stack/signed-in.sh [user]                       prints the path of a Playwright storage state signed in as user
 #        /opt/stack/signed-in.sh --create <user> [group...]   creates (or resets) a test user with a random password, then signs in
 # A session younger than 30 minutes that the instance still accepts is reused. Never prints a password or a cookie.
+# STACK_HOST signs in on another host the instance answers on (a portal site's <site>.localhost, .github#1397);
+# a session belongs to one host, so each host keeps its own session file.
 ST=__ST__
-BASE=http://127.0.0.1:__PORT__
+BASE=http://${STACK_HOST:-127.0.0.1}:__PORT__
 set -o pipefail
 "$ST/serve.sh" >/dev/null 2>&1
 if [ "$1" = --create ]; then
@@ -146,14 +148,14 @@ if [ "$1" = --create ]; then
 		"$ST/occ.sh" group:adduser "$G" "$U" >/dev/null 2>&1
 	done
 	unset P
-	rm -f "$ST/sessions/$U.json"
+	rm -f "$ST/sessions/$U.json" "$ST/sessions/$U"@*.json
 	set -- "$U"
 fi
 U=${1:-admin}
 if [ "$U" = admin ]; then PF=$ST/admin-pass; else PF=$ST/users/$U.pass; fi
 [ -s "$PF" ] || { echo "signed-in: no password for $U; create the user with $0 --create $U [group...]" >&2; exit 1; }
 mkdir -p -m 700 "$ST/sessions"
-S=$ST/sessions/$U.json
+S=$ST/sessions/$U${STACK_HOST:+@$STACK_HOST}.json
 if [ -n "$(find "$S" -mmin -30 2>/dev/null)" ] && node "$ST/browser.cjs" check "$BASE" "$S" 2>/dev/null; then
 	echo "$S"; exit 0
 fi
@@ -164,9 +166,10 @@ SIGNEDIN
 cat > "$ST/shot.sh" <<'SHOT'
 #!/bin/bash
 # Usage: /opt/stack/shot.sh <path> <out.png> [user]   e.g. /opt/stack/shot.sh /index.php/apps/openregister /tmp/or.png
-# Full-page screenshot (1440 wide) of a page of the sandbox instance, signed in as user (admin by default).
+# Full-page screenshot (1440 wide, or SHOT_WIDTH such as 390) of a page of the sandbox instance, signed in as user
+# (admin by default). STACK_HOST takes it on another host the instance answers on, as signed-in.sh does.
 ST=__ST__
-BASE=http://127.0.0.1:__PORT__
+BASE=http://${STACK_HOST:-127.0.0.1}:__PORT__
 [ -n "$2" ] || { echo "usage: $0 <path> <out.png> [user]" >&2; exit 2; }
 S=$("$ST/signed-in.sh" "${3:-admin}") || exit 1
 node "$ST/browser.cjs" shot "$BASE" "$S" "$1" "$2" || exit 1
