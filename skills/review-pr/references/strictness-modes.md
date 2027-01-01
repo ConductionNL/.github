@@ -204,6 +204,8 @@ One or two sentences max. Reference each finding with a markdown link:
 - **REQUEST_CHANGES**: `"N blocker(s) require fixes — [Title](html_url)[, …]. [What checks out]."`
 - **APPROVE**: `"No blockers. [Any notable observations with links to concern-level comments if present]."`
 
+Both end with the marker line from SKILL.md Step 25, on a line of its own: `review-pr {SKILL_VERSION}: strictness {STRICTNESS_MODE}, {INLINE_COMMENT_COUNT} findings inline, gates {ran|skipped}`.
+
 **Re-review variant**: also note how many old issues were resolved, how many remain open (with links to the still-open thread heads), and how many new issues were found (with links to the new inline comments). A markdown table per category (`| ID | Finding | Status / Resolved in |`) reads well when the count exceeds ~3 findings.
 
 **Context lines** — append to the verdict body when applicable. Emit them even when they produce no new findings; the presence signals *"I verified the anchors and read the ticket"*, closing the audit-trail gap that "PR cites X, reviewer never checked X" leaves open.
