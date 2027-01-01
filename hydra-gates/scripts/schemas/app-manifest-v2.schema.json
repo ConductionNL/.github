@@ -3,7 +3,7 @@
 	"$id": "https://raw.githubusercontent.com/ConductionNL/nextcloud-vue/main/src/schemas/app-manifest-v2.schema.json",
 	"title": "Conduction App Manifest v2",
 	"description": "v2 schema for the JSON-driven page and navigation manifest consumed by @conduction/nextcloud-vue. Introduces a uniform widgets[] array on every page type with a per-slot grid coordinate system, a typed actions[] discriminator, and the required $schema field for version detection. v1 manifests continue to validate against app-manifest.schema.json (unchanged).",
-	"version": "2.276.0",
+	"version": "2.291.0",
 	"type": "object",
 	"required": ["$schema", "version"],
 	"allOf": [
@@ -1180,6 +1180,11 @@
 			"pattern": "^@row\\.[A-Za-z][A-Za-z0-9_.@]*$",
 			"description": "Row context: a field of the row a row action runs on (@row.<field>, dot path allowed), read by the field-list widget's rowActions request url and payload (payload values resolve at any depth). Mirrors SENTINEL_TOKEN_PATTERNS.row."
 		},
+		"sentinelColumnToken": {
+			"type": "string",
+			"pattern": "^@column(?:Key)?$",
+			"description": "board-drop-actions: the column a board card is dropped on, read by a board view's onDrop request url and payload: @column is the value the column stands for, @columnKey its key. Mirrors SENTINEL_TOKEN_PATTERNS.column."
+		},
 		"sentinelContextToken": {
 			"type": "string",
 			"pattern": "^@context\\.[A-Za-z][A-Za-z0-9_.]*$",
@@ -1218,6 +1223,7 @@
 				{ "$ref": "#/$defs/sentinelVisibleWhenToken" },
 				{ "$ref": "#/$defs/sentinelAnswerToken" },
 				{ "$ref": "#/$defs/sentinelRowToken" },
+				{ "$ref": "#/$defs/sentinelColumnToken" },
 				{ "$ref": "#/$defs/sentinelSubjectToken" },
 				{ "$ref": "#/$defs/sentinelContextToken" },
 				{ "$ref": "#/$defs/sentinelSourceToken" },
@@ -1507,6 +1513,13 @@
 						}
 					}
 				},
+				"sort": {
+					"description": "board-drop-actions: the order of the cards inside every column and lane, as one `{ field, order?, levels? }` key or a list of them (the list's multi-key sort). Without it the cards keep the list's order.",
+					"oneOf": [
+						{ "$ref": "#/$defs/boardSortKey" },
+						{ "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/boardSortKey" } }
+					]
+				},
 				"swimlaneField": {
 					"type": "string",
 					"description": "A second field to group the board into rows by, while the columns stay the stages. Cards with no value for it land in one named row, last, rather than being dropped: grouping by handler and hiding the unassigned work turns a board into a picture of what is already somebody's problem."
@@ -1621,6 +1634,7 @@
 							},
 							"readOnly": { "type": "boolean", "default": false, "description": "No drag and no Move to while the columns come from this field." },
 							"moveHandler": { "type": "string", "minLength": 1, "description": "A handler in the app's registry that makes the move: it gets `{ card, toKey, field, value, target }` (value: the referenced id to write; target: its row) and returns a promise; a rejection shows its message as the refusal. Absent, the field is written with a PATCH." },
+							"onDrop": { "$ref": "#/$defs/boardDropCall" },
 							"moveTargetsHandler": { "type": "string", "minLength": 1, "description": "A handler in the app's registry that answers where one card may go: it gets `{ card, field }` and returns the values (referenced ids) it can reach. Columns out of reach fade during a drag, read \"not allowed\" in the card menu, and refuse a drop." },
 							"states": { "$ref": "#/$defs/boardDeclaredStates" }
 						}
@@ -1631,6 +1645,7 @@
 					"minLength": 1,
 					"description": "screens-board-reference-columns (2.97.0): a handler in the app's registry that moves a card on `statusField` (the app's transition), with the `columnFields[].moveHandler` call shape. Lets a manifest-only page run the host's transition, which the `runTransition` prop could not."
 				},
+				"onDrop": { "$ref": "#/$defs/boardDropCall" },
 				"moveTargetsHandler": {
 					"type": "string",
 					"minLength": 1,
@@ -1672,6 +1687,39 @@
 					"description": "screens-board-reference-columns (2.97.0): wrap the columns onto more rows, as many to a row as fit at 240px, instead of one row that scrolls sideways. For a board with more stages than fit."
 				},
 				"states": { "$ref": "#/$defs/boardDeclaredStates" }
+			}
+		},
+		"boardSortKey": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["field"],
+			"properties": {
+				"field": { "type": "string", "minLength": 1, "description": "A dot-path to the field to sort on." },
+				"order": { "type": "string", "enum": ["asc", "desc"], "default": "asc" },
+				"levels": { "type": "array", "items": { "type": "string" }, "description": "The order of a ranked field, lowest first." }
+			}
+		},
+		"boardDropCall": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "url"],
+			"description": "board-drop-actions: a drop (or a Move menu pick) sends this call instead of writing the object; a refused call puts the card back with the server's message. `@row.<field>` (a field of the card), `@column` (the value the target column stands for) and `@columnKey` (its key) resolve in `url` and anywhere in `payload`. A `moveHandler` still wins.",
+			"properties": {
+				"type": { "const": "api-call" },
+				"url": { "type": "string", "minLength": 1, "description": "The endpoint, app-absolute (`/apps/pipelinq/api/leads/@row.id/move`) or absolute." },
+				"method": { "type": "string", "enum": ["POST", "PUT", "PATCH", "post", "put", "patch"], "default": "POST" },
+				"payload": { "type": "object", "description": "The JSON body, with the tokens above resolved at any depth." },
+				"dialog": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["schema"],
+					"description": "A form the drop opens first; its answers go along in the body. Closing it puts the card back without a call.",
+					"properties": {
+						"title": { "type": "string" },
+						"confirmLabel": { "type": "string" },
+						"schema": { "type": "object", "description": "A JSON Schema of the form's fields (`properties`, `required`)." }
+					}
+				}
 			}
 		},
 		"boardDeclaredStates": {
@@ -2884,6 +2932,8 @@
 											"total": { "type": "object", "required": ["path"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1, "description": "Where the value sits in the whole response." }, "label": { "type": "string" } }, "description": "A value of the whole response shown above the rows (use itemsPath for the rows so the rest of the response stays readable)." },
 											"title": { "type": "string", "description": "A template filled from a row." },
 											"meta": { "type": "string", "description": "A template filled from a row." },
+											"link": { "type": "string", "description": "A URL template filled from a row; the row's title links to it when it fills to a path on this server or an http(s) URL." },
+											"parts": { "type": "object", "required": ["path", "template"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1, "description": "Where the list sits in a row." }, "template": { "type": "string", "description": "A template filled from each item of the list." } }, "description": "A list in each row, one line per item, shown under the meta line." },
 											"answers": { "type": "array", "items": { "type": "object", "required": ["value", "label"], "additionalProperties": true, "properties": { "value": {}, "label": { "type": "string", "minLength": 1}, "fields": { "type": "array", "items": { "type": "object", "required": ["field"], "additionalProperties": true, "properties": { "field": { "type": "string", "minLength": 1}, "type": { "type": "string", "enum": ["date", "text"] }, "label": { "type": "string" }, "required": { "type": "boolean" } }} }} }},
 											"reason": { "description": "`{ label?, required?, field? }` (required by default, sent as `field`, default `reason`); `false` drops it.", "anyOf": [{ "type": "boolean", "const": false}, { "type": "object", "additionalProperties": false, "properties": { "label": { "type": "string" }, "required": { "type": "boolean" }, "field": { "type": "string", "minLength": 1} }}] },
 											"submit": { "type": "object", "required": ["request"], "additionalProperties": true, "properties": { "label": { "type": "string" }, "request": { "type": "object", "required": ["url"], "additionalProperties": true, "properties": { "method": { "type": "string", "minLength": 1}, "url": { "type": "string", "minLength": 1}, "body": { "type": "object", "additionalProperties": true} }} }},
@@ -4189,8 +4239,8 @@
 				"label": { "type": "string", "description": "i18n key resolved by the consuming app's t() function at render time." },
 				"href": {
 					"type": "string",
-					"pattern": "^(https?://|mailto:|tel:|/)",
-					"description": "The link. An absolute `http(s)`, `mailto:` or `tel:` URL and a protocol-relative `//host/...` URL are used as written. A path starting with a Nextcloud entry point (`/index.php/`, `/remote.php/`, `/public.php/`, `/ocs/`) is prefixed with the instance root unless it already starts with it; any other instance path (leading `/`, e.g. `/apps/integriq/connections`) goes through `generateUrl()`."
+					"pattern": "^(https?://|mailto:|tel:|/|@(object|page|workspace|config|range|objectId))",
+					"description": "The link. On a detail page it may start with, or hold, record tokens such as `@object.id` or `@object.@self.uri|origin` (the origin of a record URL), filled from the open record; a token that stays empty hides the link. An absolute `http(s)`, `mailto:` or `tel:` URL and a protocol-relative `//host/...` URL are used as written. A path starting with a Nextcloud entry point (`/index.php/`, `/remote.php/`, `/public.php/`, `/ocs/`) is prefixed with the instance root unless it already starts with it; any other instance path (leading `/`, e.g. `/apps/integriq/connections`) goes through `generateUrl()`."
 				},
 				"target": { "type": "string", "enum": ["_blank", "_self"], "default": "_self", "description": "`_blank` opens the link in a new tab; `_self` opens it in place." },
 				"type": { "const": "handler", "description": "Only the default; a link has no other behaviour." },
@@ -4395,6 +4445,18 @@
 					"default": "mount",
 					"description": "When the widget reads. \"request\" reads nothing until the reader presses its button (requestLabel), and again only on the next press once the request changes; for an endpoint that records every read, so a plain visit records nothing."
 				},
+				"refreshInterval": { "type": "number", "exclusiveMinimum": 0, "description": "Read the endpoint again every this many seconds. Stops when stopWhen holds." },
+				"stopWhen": {
+					"type": "object",
+					"required": ["path"],
+					"additionalProperties": false,
+					"description": "With refreshInterval: stop polling for good once this condition holds on the response body.",
+					"properties": {
+						"path": { "type": "string", "description": "Dot path read in the whole response body." },
+						"op": { "type": "string", "enum": ["eq", "ne", "in", "notEmpty"], "description": "Comparison; default eq." },
+						"value": { "description": "Value compared against (an array for in)." }
+					}
+				},
 				"requestLabel": { "type": "string", "description": "With loadOn \"request\": the button label, through the app's translate (default \"Show\")." },
 				"requestHint": { "type": "string", "description": "With loadOn \"request\": a sentence above the button, through the app's translate." },
 				"truncatedText": { "type": "string", "description": "The sentence shown when the answer declares itself truncated, through the app's translate; replaces the default." },
@@ -4430,6 +4492,18 @@
 					"enum": ["mount", "request"],
 					"default": "mount",
 					"description": "When the widget reads. \"request\" reads nothing until the reader presses its button (requestLabel), and again only on the next press once the request changes; for an endpoint that records every read, so a plain visit records nothing."
+				},
+				"refreshInterval": { "type": "number", "exclusiveMinimum": 0, "description": "Read the endpoint again every this many seconds. Stops when stopWhen holds." },
+				"stopWhen": {
+					"type": "object",
+					"required": ["path"],
+					"additionalProperties": false,
+					"description": "With refreshInterval: stop polling for good once this condition holds on the response body.",
+					"properties": {
+						"path": { "type": "string", "description": "Dot path read in the whole response body." },
+						"op": { "type": "string", "enum": ["eq", "ne", "in", "notEmpty"], "description": "Comparison; default eq." },
+						"value": { "description": "Value compared against (an array for in)." }
+					}
 				},
 				"requestLabel": { "type": "string", "description": "With loadOn \"request\": the button label, through the app's translate (default \"Show\")." },
 				"requestHint": { "type": "string", "description": "With loadOn \"request\": a sentence above the button, through the app's translate." },
@@ -4648,6 +4722,29 @@
 			"additionalProperties": false,
 			"description": "A v2 page definition. CnPageRenderer dispatches by type and matches by $route.name === page.id. All page types support a uniform widgets[] array for declarative slot placement. Sentinels (@resolve:*) are NOT allowed in id, route, component, headerComponent, actionsComponent, or slots.* — those are router and registry invariants.",
 			"properties": {
+				"redirectByState": {
+					"type": "object",
+					"required": ["state", "routes"],
+					"additionalProperties": false,
+					"description": "Sends the reader who opens this page's route to another page, chosen by a value the server provisioned in initial state (for example a role). The router replaces the route with the mapped page. A value with no mapping goes to `default`; with no `default` either, the page renders as usual, so it shows its own not-found state instead of a blank page. `routes` values and `default` are page ids of this manifest.",
+					"properties": {
+						"state": {
+							"type": "object",
+							"required": ["app", "key"],
+							"additionalProperties": false,
+							"properties": {
+								"app": { "type": "string", "minLength": 1, "description": "The app id the initial-state key is provisioned under." },
+								"key": { "type": "string", "minLength": 1, "description": "The initial-state key holding the value." }
+							}
+						},
+						"routes": {
+							"type": "object",
+							"description": "Maps a state value to the id of the page to open.",
+							"additionalProperties": { "type": "string", "minLength": 1 }
+						},
+						"default": { "type": "string", "minLength": 1, "description": "Page id to open when the value has no mapping." }
+					}
+				},
 				"requiresApp": {
 					"description": "Soft dependency gating this WHOLE page. When the named Nextcloud app is not installed, the page renders the missing-dependency screen instead of its body. This is for the DEEP LINK: an entry gated by visibleIf.appInstalled is already hidden from the menu, so the remaining ways in are a bookmark, a shared URL, a redirect or an e2e spec, and those otherwise land on an empty page where 'not installed' looks the same as 'no data'. Gate a single WIDGET with visibleIf.appInstalled instead: a detail page may carry many widgets where only one needs the app, and that widget should hide while the page renders normally.",
 					"oneOf": [
@@ -4704,6 +4801,22 @@
 				"actionsComponent": {
 					"type": "string",
 					"description": "Optional registry name for a component injected into the page's #actions slot. Sentinels (@resolve:*) are NOT allowed."
+				},
+				"public": {
+					"type": "boolean",
+					"default": false,
+					"description": "The page is opened by an anonymous visitor, usually through a token route such as `/public/status/:token`. The shell draws it without app navigation, sidebar or user chrome; its widgets read `#[PublicPage]` endpoints with the route token as bearer credential, never in another url or a log line."
+				},
+				"chrome": {
+					"type": "string",
+					"enum": ["app", "none"],
+					"default": "app",
+					"description": "`none`: the page owns the whole window, with no app navigation, header or sidebar (a lock screen, a kiosk view). `app` (default): the normal shell."
+				},
+				"guard": {
+					"type": "boolean",
+					"default": false,
+					"description": "The page may hold router navigation: while it holds, the shell keeps the router from leaving the page until the page releases (a lock screen that must be unlocked first)."
 				},
 				"sidebarComponent": {
 					"type": "string",
@@ -4897,7 +5010,7 @@
 							"enum": ["flows", "flowRuns", "tasks", "endpoint", "search", "users", "organisations"],
 							"description": "Name a registered NON-OBJECT entity collection for a type='index' page, instead of register+schema. Deliberately NOT called `source`: that key is already taken on page config and is polymorphic (a URL string in some manifests, an object with `params` in others), so reusing it would give one key two meanings and break six deployed shillinq pages. A flow definition is deliberately not an OpenRegister object, so an index had nothing to bind to and such lists became bespoke type='custom' pages. With a source the index loads the list itself. Takes precedence over register/schema; non-empty `objects` still wins over both. Registered sources live in src/composables/indexSources.js. `tasks` lists the viewer's task inbox from OpenRegister's flow-tasks read (cn-tasks-entity-source). `organisations` lists the OpenRegister organisations the viewer belongs to. On a type='detail' page a source that reads one record (today `organisations`) loads the record whose id is the route's objectId, instead of register+schema, and feeds the header, pills, widgets and @objectId / @object.* tokens like a fetched object (organisations-entity-source)."
 						},
-						"sources": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["schema"], "additionalProperties": false, "properties": { "register": { "type": "string", "minLength": 1, "description": "The source's register; the page's `register` when left out." }, "schema": { "type": "string", "minLength": 1 }, "label": { "type": "string", "description": "The type this source's rows carry (translated); the schema when left out." }, "limit": { "type": "integer", "minimum": 1, "description": "Rows read from this source (50 by default)." } } }, "description": "type='index': several schemas listed as one index. Every source is read at once; the rows are sorted together on `sortKey` / `sortOrder`, each with its type under `_sourceType`, shown in a Type column and narrowed by a type filter. A `quickFilters` tab may carry its own source instead (`schema` with `register`, `typeLabel` and `limit`, or `sources` in this shape): while it is active the page lists that source. A `register` or `schema` of `:<param>` takes that route parameter (a comma-separated value makes one source per entry) and follows it. Maps to CnIndexPage `sources`." },
+						"sources": { "type": "array", "minItems": 1, "items": { "type": "object", "anyOf": [{ "required": ["schema"] }, { "required": ["url"] }], "additionalProperties": false, "properties": { "id": { "type": "string", "minLength": 1, "description": "type='search': the list's key in the Type filter and the results." }, "register": { "type": "string", "minLength": 1, "description": "The source's register; the page's `register` when left out." }, "schema": { "type": "string", "minLength": 1 }, "url": { "type": "string", "minLength": 1, "description": "type='search': an endpoint of the app to search instead of a schema, a path under the Nextcloud root answering `{ results, total }`." }, "label": { "type": "string", "description": "The type this source's rows carry (translated); the schema when left out." }, "limit": { "type": "integer", "minimum": 1, "description": "Rows read from this source (50 by default)." }, "route": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object" }], "description": "type='search': the page a result opens, with its id, or a route object `{ name?, nameField?, nameMap?, params?, query? }` filled from the found row." }, "titleField": { "type": "string", "minLength": 1, "description": "type='search': the field shown as a result's title." }, "snippetField": { "type": "string", "minLength": 1, "description": "type='search': the field shown as a result's snippet." }, "subtitleField": { "type": "string", "minLength": 1, "description": "type='search': the field shown under a result's title." } } }, "description": "type='search': the lists CnSearchPage searches itself, each a schema or an app endpoint (maps to CnSearchPage `sources`). type='index': several schemas listed as one index. Every source is read at once; the rows are sorted together on `sortKey` / `sortOrder`, each with its type under `_sourceType`, shown in a Type column and narrowed by a type filter. A `quickFilters` tab may carry its own source instead (`schema` with `register`, `typeLabel` and `limit`, or `sources` in this shape): while it is active the page lists that source. A `register` or `schema` of `:<param>` takes that route parameter (a comma-separated value makes one source per entry) and follows it. Maps to CnIndexPage `sources`." },
 						"bulkBandAlways": { "type": "boolean", "default": false, "description": "type='index', board look: draw the bulk band (its actions and hint) before a selection too, its buttons disabled until rows are selected (DqZaken, DqWerkbord). Maps to CnIndexPage `bulkBandAlways`." },
 						"quickFilterPlacement": { "type": "string", "enum": ["", "toolbar", "row", "active"], "default": "", "description": "type='index': where the quick-filter chips sit. `toolbar` keeps them on one row with the Filter button and the view switch beside a side panel, the chips that do not fit behind the overflow chip (DqTeamwachtrij). `row` puts them on a row of their own above the toolbar, wrapping onto more lines. `active` draws no tabs: a chosen tab with an `activeLabel` shows only on the Active line, where it can be removed (DqAanMijToegewezen). Maps to CnIndexPage `quickFilterPlacement`." },
 						"live": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "type='index' (pl4-index-live): object types whose live changes the list follows; it reads itself again shortly after a change." },
@@ -4934,7 +5047,9 @@
 								}
 							}
 						},
-						"sourceConfig": { "type": "object", "additionalProperties": true, "description": "type='index' with `entitySource`: what the named source loads with. `endpoint`: `url` (an app path, required) and `rowsPath` (default `results`) and `rowsFlatten` (the list each entry holds, so one row per child that keeps the entry's plain fields, such as a role's members); `deleteEndpoint` (a url with `{id}`, draws Delete and the confirm dialog) and `singleton` (a detail page reads the one record, no `:id`); its other keys go along as query parameters. `search`: `kinds` (`{ id, label, register, schema, titleField?, subtitleField?, statusField?, href?, limit? }` or `{ id, label, files: true }`), `term` and `termQuery` (default `q`). `users`: `defaultGroup`, `functionField`, `rolesField`. `flows` / `tasks`: `app`, `scope`. Maps to CnIndexPage `sourceConfig`.", "properties": { "url": { "type": "string", "minLength": 1 }, "rowsPath": { "type": "string", "minLength": 1 }, "deleteEndpoint": { "type": "string", "minLength": 1, "description": "`endpoint` source: the url a row delete is sent to (DELETE), with `{id}` standing for the row id." }, "singleton": { "type": "boolean", "description": "`endpoint` source on a detail page: read the one record the url returns, on a route without `:id`." }, "kinds": { "type": "array", "items": { "type": "object", "required": ["id"], "additionalProperties": true, "properties": { "id": { "type": "string", "minLength": 1 }, "label": { "type": "string" }, "register": { "type": "string" }, "schema": { "type": "string" }, "files": { "type": "boolean" } } } }, "term": { "type": "string" }, "termQuery": { "type": "string", "minLength": 1 }, "defaultGroup": { "type": "string", "minLength": 1 }, "limit": { "type": "integer", "minimum": 1, "description": "A paging source: rows per page (20 by default); the pager moves through the pages." } } },
+						"facetSource": { "type": "object", "additionalProperties": false, "required": ["url"], "description": "type='index': facets from their own endpoint. `url` answers with dimensions (`{ dimensions: [{ key, label?, values: [{ value, label?, count, ids }] }] }` or `{ facets: { key: { values } } }`); the sidebar shows them with counts, and ticked values narrow the rows to the matched ids. `params` go along as query parameters. Maps to CnIndexPage `facetSource`.", "properties": { "url": { "type": "string", "minLength": 1 }, "params": { "type": "object", "additionalProperties": true } } },
+						"declaredFilters": { "type": "array", "description": "type='index': declared filters. Each `{ field, type, label? }` with `type` one of `search`, `year`, `number-range`, `date-range` becomes a filter in the side panel; it narrows the list and stays in the address. Maps to CnIndexPage `declaredFilters`.", "items": { "type": "object", "required": ["field", "type"], "additionalProperties": false, "properties": { "field": { "type": "string", "minLength": 1 }, "type": { "type": "string", "enum": ["search", "year", "number-range", "date-range"] }, "label": { "type": "string" } } } },
+						"sourceConfig": { "type": "object", "additionalProperties": true, "description": "type='index' with `entitySource`: what the named source loads with. `endpoint`: `url` (an app path, required) and `rowsPath` (default `results`) and `rowsFlatten` (the list each entry holds, so one row per child that keeps the entry's plain fields, such as a role's members); `childrenPath` (a nested answer: every row listed, and drawn as a tree in the `tree` view mode) with `labelField`; `deleteEndpoint` (a url with `{id}`, draws Delete and the confirm dialog) and `singleton` (a detail page reads the one record, no `:id`); its other keys go along as query parameters. `search`: `kinds` (`{ id, label, register, schema, titleField?, subtitleField?, statusField?, href?, limit? }` or `{ id, label, files: true }`), `term` and `termQuery` (default `q`). `users`: `defaultGroup`, `functionField`, `rolesField`. `flows` / `tasks`: `app`, `scope`. Maps to CnIndexPage `sourceConfig`.", "properties": { "url": { "type": "string", "minLength": 1 }, "rowsPath": { "type": "string", "minLength": 1 }, "childrenPath": { "type": "string", "minLength": 1, "description": "`endpoint` source: the field each row of a nested answer holds its children in. The table lists every row, parents before children; `viewModes` with `tree` draws the nesting, with branches that open and close." }, "labelField": { "type": "string", "minLength": 1, "description": "`endpoint` source with `childrenPath`: the row field the tree shows as each node's label (the row's `name` or `title` by default)." }, "deleteEndpoint": { "type": "string", "minLength": 1, "description": "`endpoint` source: the url a row delete is sent to (DELETE), with `{id}` standing for the row id." }, "singleton": { "type": "boolean", "description": "`endpoint` source on a detail page: read the one record the url returns, on a route without `:id`." }, "kinds": { "type": "array", "items": { "type": "object", "required": ["id"], "additionalProperties": true, "properties": { "id": { "type": "string", "minLength": 1 }, "label": { "type": "string" }, "register": { "type": "string" }, "schema": { "type": "string" }, "files": { "type": "boolean" } } } }, "term": { "type": "string" }, "termQuery": { "type": "string", "minLength": 1 }, "defaultGroup": { "type": "string", "minLength": 1 }, "limit": { "type": "integer", "minimum": 1, "description": "A paging source: rows per page (20 by default); the pager moves through the pages." } } },
 						"app": {
 							"type": "string",
 							"description": "Scopes a named `entitySource` to one app (e.g. entitySource='flows' with app='dossiq' lists that app's flows)."
@@ -4971,14 +5086,6 @@
 							"type": "string",
 							"description": "type='wiki': property on each sidebar tree node holding its label. Defaults to `titleField`. Maps to CnWikiPage `sidebarTitleField` prop."
 						},
-						"parentField": {
-							"type": "string",
-							"description": "type='wiki': property on each article holding its parent's id; with it the page reads its tree and article from register + schema itself. Maps to CnWikiPage `parentField` prop."
-						},
-						"mode": {
-							"type": "string",
-							"description": "type='wiki': 'article' (default) or 'book'; book shows every article of `category` in order as one document with a table of contents. Maps to CnWikiPage `mode` prop."
-						},
 						"category": {
 							"type": "string",
 							"description": "type='wiki': book mode: the category whose articles make up the book. Maps to CnWikiPage `category` prop."
@@ -4986,6 +5093,10 @@
 						"categoryField": {
 							"type": "string",
 							"description": "type='wiki': book mode: property on each article holding its category. Defaults to 'category'. Maps to CnWikiPage `categoryField` prop."
+						},
+						"scopeField": {
+							"type": "string",
+							"description": "type='wiki': property on each article that scopes the sidebar tree; only rows sharing its value with the open article are listed. Maps to CnWikiPage `scopeField` prop."
 						},
 						"orderField": {
 							"type": "string",
@@ -5115,6 +5226,9 @@
 										"oneOf": [{ "$ref": "#/$defs/expressionCondition" }, { "$ref": "#/$defs/visibleWhen" }],
 										"description": "manifest-form-logic: optional conditional-visibility predicate. LOCAL mode (neither `endpoint` nor `source`) resolves `field` as a dot-path into the live form data — the first dot-segment MUST match a declared `config.fields[].key` (validateManifestV2 post-schema check). `endpoint` / `source` modes keep their existing fail-safe, evaluated-once-at-mount semantics."
 									},
+									"gate": { "type": "boolean", "description": "form-page-field-logic: a consent field (type boolean). While it is visible and not ticked, submit is disabled, with the field's label (or `gateMessage`) as the reason. A gate hidden by its `visibleWhen` holds nothing." },
+									"defaultFrom": { "type": "string", "minLength": 1, "description": "form-page-field-logic: an endpoint (`:param` segments resolve against the route) whose answer is the field's starting value: the body's `value` key when present, else the body. Only fills a field that has no value; a failed request leaves it empty." },
+									"gateMessage": { "type": "string", "minLength": 1, "description": "form-page-field-logic: the reason shown on the held submit button instead of the gate field's label." },
 									"expressionDefault": { "type": "string", "minLength": 1, "description": "sandboxed-code-frame: the field's starting value from an expression over `values`, `user` and `route`, evaluated in the page's sandboxed evaluator frame. A timeout or error leaves the field empty." },
 									"validation": {
 										"$ref": "#/$defs/fieldValidation",
@@ -5126,8 +5240,37 @@
 									"latField": { "type": "string", "minLength": 1, "description": "type='location': the property the latitude is written to (required)." },
 									"lngField": { "type": "string", "minLength": 1, "description": "type='location': the property the longitude is written to (required)." },
 									"accuracyField": { "type": "string", "minLength": 1, "description": "type='location': the property the accuracy in metres is written to." },
-									"allowMapPick": { "type": "boolean", "description": "type='location': offer a map where a click places the pin (default true)." }
-								}
+									"allowMapPick": { "type": "boolean", "description": "type='location': offer a map where a click places the pin (default true)." },
+									"fields": {
+										"type": "array",
+										"minItems": 1,
+										"description": "type='lines' (form-page-lines-field): the sub-fields of one row, in the same shape as a form field (`key`, `label`, `type`, `validation`, ...). The field's value is an array of objects, one per row, keyed by these sub-field keys, in the order shown.",
+										"items": {
+											"type": "object",
+											"required": ["key"],
+											"additionalProperties": true,
+											"properties": {
+												"key": { "type": "string", "minLength": 1 },
+												"validation": { "$ref": "#/$defs/fieldValidation" }
+											}
+										}
+									},
+									"minItems": { "type": "integer", "minimum": 1, "description": "type='lines': fewest rows (default 1). The form opens with this many empty rows, and Remove is disabled while this many are left." },
+									"maxItems": { "type": "integer", "minimum": 1, "description": "type='lines': most rows. Add is disabled once there are this many." },
+									"addLabel": { "type": "string", "minLength": 1, "description": "type='lines': i18n key of the Add button's text (default \"Add row\")." },
+									"component": { "type": "string", "minLength": 1, "description": "type='widget' (form-widget-field): the name of a component in the app's custom-components registry. CnFormPage mounts it in the field's place with the props `value`, `answers` (the live form answers), `field` and `disabled`; an `update:modelValue` or `input` event sets the field's value." },
+									"payload": { "type": "boolean", "description": "type='widget': false leaves the field's key out of what submit sends, for a widget that only acts on the answers (default true)." }
+								},
+								"allOf": [
+									{
+										"if": { "properties": { "type": { "const": "lines" } }, "required": ["type"] },
+										"then": { "required": ["fields"] }
+									},
+									{
+										"if": { "properties": { "type": { "const": "widget" } }, "required": ["type"] },
+										"then": { "required": ["component"] }
+									}
+								]
 							}
 						},
 						"steps": {
@@ -5626,7 +5769,7 @@
 						},
 						"parentField": {
 							"type": "string",
-							"description": "The row field that names a row's parent row (a dot-path; a resolved reference is read at its `id`). A child row is shown under its parent, indented, and a parent has a toggle that folds its children away. Inside `rowGroups` sections the nesting stays within each section; a parent that is not among the rows leaves its children as top rows. Maps to CnIndexPage / CnDataTable `parentField`."
+							"description": "The row field that names a row's parent row (a dot-path; a resolved reference is read at its `id`). A child row is shown under its parent, indented, and a parent has a toggle that folds its children away. Inside `rowGroups` sections the nesting stays within each section; a parent that is not among the rows leaves its children as top rows. Maps to CnIndexPage / CnDataTable `parentField`. type='wiki': the property on each article holding its parent's id; with it the page reads its tree and article from register + schema itself. Maps to CnWikiPage `parentField` prop."
 						},
 						"rowGroups": {
 							"type": "object",
@@ -7058,8 +7201,8 @@
 						},
 						"mode": {
 							"type": "string",
-							"enum": ["edit", "create", "public"],
-							"description": "Authoring / access mode. type='form': 'edit' loads from `data`, 'create' starts blank, 'public' shows the public-form success banner and skips auth-state requirements. type='detail': 'public' marks the route as unauthenticated (token-scoped reader pages — pair with a route-param token via the @route.<param> sentinel). Maps to CnFormPage / CnDetailPage `mode` prop."
+							"enum": ["edit", "create", "public", "article", "book"],
+							"description": "Authoring / access mode. type='form': 'edit' loads from `data`, 'create' starts blank, 'public' shows the public-form success banner and skips auth-state requirements. type='detail': 'public' marks the route as unauthenticated (token-scoped reader pages — pair with a route-param token via the @route.<param> sentinel). Maps to CnFormPage / CnDetailPage `mode` prop. type='wiki': 'article' (default) or 'book'; book shows every article of `category` in order as one document with a table of contents. Maps to CnWikiPage `mode` prop."
 						},
 						"subscribe": {
 							"type": "boolean",
