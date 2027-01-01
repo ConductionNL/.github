@@ -5,8 +5,8 @@ Each group is one story under the epic "OpenProject plugins follow the fleet rul
 ## 1. Runner and workflow
 
 - [ ] 1.1 Stack detection in `run-hydra-gates.sh` (`HYDRA_STACK`), the `# stacks:` header line on every gate, NOT APPLICABLE by stack, the stack on the COVERAGE line
-- [ ] 1.2 `quality-ruby.yml` with the jobs of design.md Decision 3, actions pinned by SHA
-- [ ] 1.3 Edition routing and the two enterprise legs; the secret masked and passed only as a step environment variable
+- [x] 1.2 `quality-ruby.yml` with the jobs of design.md Decision 3, actions pinned by SHA
+- [x] 1.3 Edition routing and the two enterprise legs; the secret masked and passed only as a step environment variable
 - [ ] 1.4 `templates/plugin-workflows/` (`ci.yml`, `release.yml`, `mirror.yml`) and the `openproject-plugins` list in `fleet-apps.json`; the sync renders them
 - [ ] 1.5 Fixture plugin under `hydra-gates/scripts/lib/fixtures/openproject-plugin/` (clean and planted arms)
 

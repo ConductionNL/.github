@@ -8,6 +8,10 @@
 #
 # It has the run lane, the Ruby Quality, unit, security, REUSE, Hydra Gates and E2E legs
 # (both editions) and the report (ConductionNL/.github#1410).
+#
+# What a plugin's Playwright suite receives: PLAYWRIGHT_BASE_URL (http://localhost:8080),
+# E2E_ADMIN_USER (admin) and E2E_ADMIN_PASSWORD (a masked throwaway password, also given to
+# the compose file as OPENPROJECT_SEED_ADMIN_USER_PASSWORD).
 
 name: Quality (Ruby)
 
