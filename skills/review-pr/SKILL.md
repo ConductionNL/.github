@@ -16,18 +16,34 @@ Every host-specific command lives in [references/git-host.md](references/git-hos
 
 Single PR: `/review-pr https://github.com/org/repo/pull/123` or `https://codeberg.org/org/repo/pulls/5` or `https://gitlab.com/group/proj/-/merge_requests/9`
 Batch: `/review-pr 123 456` or any mix of full URLs.
+Pool (unattended worker): `review-pr ConductionNL/dossiq#812 pool`, or any reference with `REVIEW_PR_MODE=pool` set.
+
+---
+
+## Pool Mode (unattended workers)
+
+When the arguments contain the token `pool`, or `REVIEW_PR_MODE=pool` is set and the
+arguments do not say `interactive`, set `{POOL_MODE}=true` and read
+[references/pool-mode.md](references/pool-mode.md) before Step 2. It reviews one PR,
+never asks, never posts, picks depth by hand-written size, consumes green CI gates
+instead of re-running them, and writes `body.md`, `comments.json`, `replies.json` and
+`result.json` for the worker to post with `bin/review-queue.py post`. Each step below
+that behaves differently says so in a **Pool mode** line; a step without one runs as
+written. Without the selector nothing in this section applies.
 
 ---
 
 ## Model Recommendation
 
-This skill needs Sonnet or Opus for the orchestrator — Haiku misses subtle bugs in diff analysis. If the active model ("You are powered by the model named…") is Haiku, stop and tell the user: *"PR review requires Sonnet or Opus — switch models and re-run."* Otherwise proceed and store as `{ORCHESTRATOR_MODEL}`.
+This skill needs Sonnet or Opus for the orchestrator — Haiku misses subtle bugs in diff analysis. If the active model ("You are powered by the model named…") is Haiku, stop and tell the user: *"PR review requires Sonnet or Opus — switch models and re-run."* Otherwise proceed and store as `{ORCHESTRATOR_MODEL}`. In pool mode, stop by writing `result.json` with `verdict: "NONE"`, `reason: "haiku"` instead of telling anyone.
 
 ---
 
 ## Step 1: Select Analysis Agent Model
 
 **Single PR**: analysis sub-agent inherits `{ORCHESTRATOR_MODEL}`. Skip this step.
+
+**Pool mode**: skip; pool mode reviews one PR.
 
 **Batch mode only** — ask using AskUserQuestion:
 
@@ -54,6 +70,8 @@ Split `$ARGUMENTS` on whitespace to get one or more PR/MR references. For each t
 - Full URL — supports `github.com/<o>/<r>/pull/<n>`, `gitlab.com/<o>/<r>/-/merge_requests/<n>`, `codeberg.org/<o>/<r>/pulls/<n>`, and any self-hosted GitLab / Gitea / Forgejo equivalent. Extract host, owner, repo, number from the path.
 - `<n>` only — infer host + repo from `git remote get-url origin` in the current directory.
 - `<n> <owner>/<repo>` — use as given; resolve host from `origin`.
+- `<owner>/<repo>#<n>` — GitHub, owner/repo/number as given.
+- The mode tokens `pool`, `interactive`, `out=<dir>` and `strictness=<mode>` are options, not references ([references/pool-mode.md](references/pool-mode.md) §1).
 
 Store as `{PR_LIST}`: an array of `{HOST, OWNER, REPO, PR_NUMBER}` objects. Single PR sets `{BATCH_MODE}=false`; multiple sets `{BATCH_MODE}=true`.
 
@@ -86,6 +104,8 @@ Capture the user's identity per platform (once, cached per `{host}`) — see [re
 
 Collect every non-open PR into `{NON_OPEN_PRS}`. If non-empty, ask the user before proceeding (single PR: "already {state} — review anyway?"; batch: "Review all / Skip / Select"). Remove user-skipped PRs from `{PR_LIST}`; if empty, stop.
 
+**Pool mode**: REST only (`gh api`, never `gh pr view` or GraphQL). A non-open PR is not asked about: write `result.json` with `verdict: "SETTLED"` and stop.
+
 **Re-review detection** (per PR): filter reviews by `{CURRENT_USER[platform]}`. If any exist, store most-recent as `{PR_MAP}[PR_NUMBER].lastReview` and set `isRereview=true`. On GitLab, reviews are inferred from approvals + notes (§3.5).
 
 **CI check status** (per PR): fetch checks for `{HEAD_SHA}` using §3.9 — `check-runs` (github), `pipelines/{id}/jobs` (gitlab), `commits/{sha}/statuses` (gitea).
@@ -100,7 +120,7 @@ Derive `{PR_MAP}[PR_NUMBER].failingChecks` (checks where conclusion/state indica
 
 ## Step 5: Batch Scope Pre-check (batch mode only)
 
-Skip when `{BATCH_MODE}` is false. Before anything is staged, check whether one PR's
+Skip when `{BATCH_MODE}` is false, and in pool mode. Before anything is staged, check whether one PR's
 head already contains another's commits — a stacked branch whose base got retargeted
 presents as two PRs whose diffs overlap almost entirely.
 
@@ -130,6 +150,9 @@ one and use AskUserQuestion to ask whether to stop or continue. If only the titl
 stub, note as 🟢 Minor in the analysis brief. For batch mode, aggregate flagged PRs and
 ask once. Branch-promotion PRs are an exception — see the reference for the alternative
 context-gathering path.
+
+**Pool mode**: run the check, but post nothing and ask nothing; a missing or stub
+description on a non-trivial PR becomes a 🟡 finding in the body.
 
 ---
 
@@ -193,6 +216,9 @@ Zero commits **and** no new PR-level comments or replies since
 stop, and do not read the reference at all. Only when the answer is "continue" does
 the full protocol below earn its context.
 
+**Pool mode**: no prompt. When the gate fires, write `result.json` with
+`verdict: "SETTLED"` and stop (one review per head).
+
 Follow the full fetch protocol in [references/re-review-context.md](references/re-review-context.md). Store results as `{PREV_REVIEW_COMMENTS}`, `{PREV_REVIEW_VERDICT}`, `{COMMITS_SINCE_REVIEW}`.
 
 **This step contains an early-exit gate.** If there are no new commits, no new PR-level comments, and no replies to your prior review comments since `{LAST_REVIEW.submitted_at}`, the protocol uses AskUserQuestion to recommend stopping (with an option to continue anyway). This gate fires BEFORE Step 10 — do not ask for strictness mode until it has been checked.
@@ -226,13 +252,19 @@ Use AskUserQuestion to confirm. For single PR: "How strictly should I review PR 
 
 **This step is mandatory — never skip it, even for re-reviews or tiny fix commits.** The recommendation changes based on signals; the confirmation question does not get omitted.
 
+**Pool mode** is the one exception: no question. Count the hand-written lines and take
+the mode from the depth-by-size table in [references/pool-mode.md](references/pool-mode.md) §3:
+under 200 lines Standard without a subagent, 200 to 1,000 Standard with one, 1,001 to
+2,000 or security-sensitive (access control, migrations) Thorough, above 2,000 no
+line-by-line review but `CHANGES` asking for a split. Pool mode never picks Strict.
+
 Store `{PR_MAP}[PR_NUMBER].strictnessMode` per PR (or the override for all PRs).
 
 ---
 
 ## Step 11: Offer Persistence Audit (security PRs only)
 
-Skip unless `{IS_SECURITY_SENSITIVE}` is true. Full protocol in [references/persistence-audit-integration.md](references/persistence-audit-integration.md). Store choice as `{PERSISTENCE_AUDIT_ACTION}` (inline | top-level | show-first | skip).
+Skip unless `{IS_SECURITY_SENSITIVE}` is true, and always in pool mode (the PR is reviewed at Thorough instead). Full protocol in [references/persistence-audit-integration.md](references/persistence-audit-integration.md). Store choice as `{PERSISTENCE_AUDIT_ACTION}` (inline | top-level | show-first | skip).
 
 ---
 
@@ -249,6 +281,8 @@ For each PR in `{PR_LIST}` (parallel in batch mode), save the diff for analysis 
 - **github** — `gh pr diff {PR_NUMBER} --repo {OWNER}/{REPO} > /tmp/pr-{N}-diff.txt`
 - **gitlab** — `glab mr diff {PR_NUMBER} -R {OWNER}/{REPO}` or `GET projects/{ID}/merge_requests/{N}/changes`
 - **gitea / codeberg** — `curl .../api/v1/repos/{O}/{R}/pulls/{N}.diff` (raw unified diff)
+
+**Pool mode**: `gh pr diff` resolves the PR over GraphQL, which pool tokens cannot use. Fetch it over REST instead: `gh api -H "Accept: application/vnd.github.v3.diff" repos/{OWNER}/{REPO}/pulls/{PR_NUMBER} > /tmp/pr-{PR_NUMBER}-diff.txt` (the mega-PR fallback below still applies).
 
 **Mega-PR fallback** (>~300 files on github): `gh pr diff` and `Accept: application/vnd.github.v3.diff` both return HTTP 406 `too_large`. Use the paginated files API and concatenate the per-file `.patch` blobs — they preserve `@@ -old +new @@` headers:
 
@@ -276,7 +310,7 @@ Skip if `{IS_REREVIEW}` is true (Step 8 already fetched the list). Otherwise fet
 
 ## Step 14: Fetch Merged PR Context
 
-**Skip when `lane != full`.** Merged-PR context answers "was this already discussed
+**Skip when `lane != full`, and in pool mode below Thorough.** Merged-PR context answers "was this already discussed
 elsewhere?" — a question that was answered in round one and whose answer does not
 change between rounds.
 
@@ -294,6 +328,10 @@ Set `{HAS_MERGED_CONTEXT}=true` if any PRs were fetched, otherwise `false`.
 ## Step 15: Locate or Clone Repo for Deep Analysis
 
 Always run, per PR. A local clone lets the analysis subagent (Step 19) use Read / Grep / Glob across the codebase to verify cross-file claims — much faster and more reliable than fetching files via API one by one.
+
+**Pool mode**: no discovery, no prompt, no worktrees. Make a depth-1 clone at
+`{HEAD_SHA}` in a fresh temp directory as in [references/pool-mode.md](references/pool-mode.md) §5,
+and skip the rest of this step.
 
 Follow the full discovery + always-ask + clone protocol in [references/repo-discovery.md](references/repo-discovery.md). The clone-and-checkout commands differ per platform (see [references/git-host.md](references/git-host.md) §3.12) — `gh repo clone` (github), `glab repo clone` (gitlab), `git clone https://{host}/{owner}/{repo}.git` (gitea). PR head ref fetch is also platform-specific: `pull/{N}/head` (github+gitea) vs `merge-requests/{N}/head` (gitlab).
 
@@ -343,6 +381,12 @@ check still gets a local run before any finding is posted, because:
 docblock and the declaration — keepiq#678 (2026-09-11), where two of three reported
 methods carried correct `@spec` tags. Reproduce before asking an author to fix one.
 
+**Pool mode**: read the base branch's required checks (`gh api repos/{OWNER}/{REPO}/rules/branches/{BASE_REF}`).
+All required gate checks completed green on exactly `{HEAD_SHA}` → consume them, no local
+run, marker `gates ci`. Still running or red → run the gate runner locally, diff-scoped,
+marker `gates ran`. Local run impossible → `gates skipped`. Commands in
+[references/pool-mode.md](references/pool-mode.md) §4.
+
 **Lane gate.** On the `delta` lane, scope the gate run to the delta's files, not the
 full PR diff.
 
@@ -365,7 +409,7 @@ Follow the full protocol in [references/mechanical-gates.md](references/mechanic
 
 ## Step 17: Fix-Commit Delta Gates (re-reviews only)
 
-Skip on first reviews. On re-reviews with well-defined fix commits, run mechanical gates twice — at the LAST_REVIEWED_SHA and at the current HEAD — and diff the FAIL sets. Any new FAIL that appears only in the after-state is a **fix-commit regression**: the fix commit introduced a new gate failure that wasn't there before.
+Skip on first reviews, and in pool mode (the CI gate run on the new head covers it). On re-reviews with well-defined fix commits, run mechanical gates twice — at the LAST_REVIEWED_SHA and at the current HEAD — and diff the FAIL sets. Any new FAIL that appears only in the after-state is a **fix-commit regression**: the fix commit introduced a new gate failure that wasn't there before.
 
 Full protocol in [references/fix-commit-delta-gates.md](references/fix-commit-delta-gates.md).
 
@@ -374,6 +418,8 @@ Store on `{PR_MAP}[PR_NUMBER]`: `preFixGates`, `postFixGates`, `fixCommitRegress
 ---
 
 ## Step 18: Detect Content-Type Patterns and Stage Authoring Guides
+
+**Pool mode**: run this step at Thorough only; at Quick and Standard the analysis works from the diff and the clone.
 
 **Skip a pattern whose trigger files are untouched on this lane.** On the `delta`
 lane, evaluate the triggers against the delta's file list, not the full PR's. A guide
@@ -432,6 +478,13 @@ the orchestrator model — no separate choice).
 Run the analysis in an isolated context (a fresh general-purpose delegate).
 Follow the full briefing and instruction template in [references/analysis-brief.md](references/analysis-brief.md).
 
+**Pool mode**: under 200 hand-written lines the orchestrator reads the diff itself and
+spawns no subagent. From 200 lines up, one subagent with the budget from
+[references/pool-mode.md](references/pool-mode.md) §3 (Standard 30 tool calls, Thorough
+80), working in the Step 15 clone, and told to end its report with a
+`FILES_READ: <path>, ...` line before `TOOLCALLS:`. Keep the list of files read (§6 of
+the reference): a hand-written file left unread means no `APPROVE`.
+
 ---
 
 ## Step 20: Verify Subagent Load-Bearing Claims
@@ -468,12 +521,15 @@ See [references/finding-presentation.md](references/finding-presentation.md) for
 
 Use AskUserQuestion to confirm before posting. Single PR: "Post these findings and submit a formal review?" (Yes / Skip some / Edit first). Batch: "Post findings for all N PRs?" (Yes / Select PRs / Edit first / Cancel).
 
+**Pool mode**: no chat presentation and no confirmation; the findings go straight to
+`body.md` and `comments.json` (Steps 23 and 25).
+
 ---
 
 ## Step 22: Offer Local Testing (Optional)
 
 After presenting findings, optionally test the PR's changes against a local clone before
-submitting the verdict. Skip the rest of this step entirely if the user declines.
+submitting the verdict. Skip the rest of this step entirely if the user declines, and in pool mode.
 
 For each PR in `{PR_LIST}` (or once-globally for batch mode):
 
@@ -524,6 +580,12 @@ For each PR in `{PR_LIST}` (or once-globally for batch mode):
 
 ## Step 23: Post Inline Comments
 
+**Pool mode**: post nothing. Run the hunk pre-flight from
+[references/post-inline-comments.md](references/post-inline-comments.md) on the findings,
+write the anchored ones to `comments.json` (`[{path, line, side, body}]`, `[]` when none)
+and keep the rest in the body only. The stale-fetch guard is the worker's: `review-queue.py post`
+refuses when the head moved. Skip the rest of this step.
+
 Skip if `{INLINE_COMMENT_COUNT}` is 0. The body format and resolution flow are platform-independent, but the posting endpoint differs — github + gitea/codeberg share the `reviews` endpoint with `comments[]` array (gitea uses `new_position`/`old_position` where github uses `line`+`side`), while gitlab requires a SHA triplet from `/versions` and uses `discussions` with a `position` object. See [references/git-host.md](references/git-host.md) §3.6 for the exact per-platform shapes.
 
 **Stale-fetch guard** — Step 4's `{HEAD_SHA}`, commits-list **and PR state** can be 20+ minutes stale by the time Step 23 starts. Re-run the per-platform head-SHA query (§3.4 of git-host.md) once, just before the first `POST`, asking for `state` / `merged` in the same call — one request answers both halves. Then apply the two checks in order:
@@ -547,6 +609,11 @@ Follow the full posting protocol in [references/post-inline-comments.md](referen
 ## Step 24: Resolve Prior Threads (re-reviews only)
 
 **Always run on re-reviews — does NOT depend on `{INLINE_COMMENT_COUNT}`.** Skip on first reviews.
+
+**Pool mode**: no GraphQL and no resolve call. Apply the author-of-thread split below, and
+write one `{"comment_id": <id>, "body": "/resolve"}` per `{RESOLVED_SELF}` thread to
+`replies.json`; `{RESOLVED_OTHER}` threads are named in the body instead. The worker
+posts the replies, and the `resolve-review-threads` workflow resolves them.
 
 **Author-of-thread rule (platform-independent — hard invariant, applied before any resolve call).** For every candidate in `{ADDRESSED}` (the set of prior findings verified as addressed by `{HEAD_SHA}` — built in Step 8 per [references/re-review-context.md](references/re-review-context.md)), look up the author of the thread's top-level comment and split:
 
@@ -580,6 +647,11 @@ What differs per platform is the *mechanism* (see [references/git-host.md](refer
 **Skip any PR whose lane is `settled`** — whether it was settled in Step 7 or became
 settled in Step 23's state re-check. A settled PR gets a table row and, in the mid-flight
 case, one closing comment; it never gets a verdict.
+
+**Pool mode**: decide the verdict by the rules below, then submit nothing: write
+`body.md` and `result.json` as in [references/pool-mode.md](references/pool-mode.md) §7
+(`APPROVE` or `CHANGES`; `PROGRESS` when a hand-written file was left unread). The body
+lists the files read and "Not read: ..." for the rest, and ends with the marker line.
 
 Determine event type based on `{STRICTNESS_MODE}` (full rules in [references/strictness-modes.md](references/strictness-modes.md)):
 
@@ -615,14 +687,16 @@ Verdict-body wording (one or two sentences max, with markdown links to inline co
 **Marker line (every verdict body, every platform).** The body's last line is exactly:
 
 ```
-review-pr {SKILL_VERSION}: strictness {STRICTNESS_MODE}, {INLINE_COMMENT_COUNT} findings inline, gates {ran|skipped}
+review-pr {SKILL_VERSION}: strictness {STRICTNESS_MODE}, {INLINE_COMMENT_COUNT} findings inline, gates {ran|ci|skipped}
 ```
 
-`{SKILL_VERSION}` is `git -C .claude/skills/review-pr log -1 --format=%h -- .` (the SHA Step 27 records), or `unversioned` when the skill runs from a copy outside git. `{STRICTNESS_MODE}` is the mode confirmed in Step 10 (`Quick`, `Standard`, `Thorough` or `Strict`), `{INLINE_COMMENT_COUNT}` the number of comments Step 23 posted, and `gates ran` when Step 16 ran the mechanical gates. Pipelines that post the verdict on the skill's behalf check for this line and refuse an approval without it.
+`{SKILL_VERSION}` is `git -C .claude/skills/review-pr log -1 --format=%h -- .` (the SHA Step 27 records), or `unversioned` when the skill runs from a copy outside git; pool mode resolves it as in [references/pool-mode.md](references/pool-mode.md) §8. `{STRICTNESS_MODE}` is the mode confirmed in Step 10 (`Quick`, `Standard`, `Thorough` or `Strict`), `{INLINE_COMMENT_COUNT}` the number of comments Step 23 posted (in pool mode, the entries in `comments.json`), `gates ran` when Step 16 ran the mechanical gates, and `gates ci` when it consumed green required gate checks on exactly `{HEAD_SHA}` instead. Pipelines that post the verdict on the skill's behalf check for this line and refuse an approval without it.
 
 ---
 
 ## Step 26: Clone Cleanup (if Step 15 cloned)
+
+Skip in pool mode (the clone sits in the run's own temp directory).
 
 If any PR has `{PR_MAP}[PR_NUMBER].localRepoPath` set, apply the cleanup
 protocol in [references/repo-discovery.md](references/repo-discovery.md) §5:
@@ -676,7 +750,7 @@ unnormalised.
 before those existed (with `--recompute` / `--dedupe` as one-off repairs); `skill-metrics.py footprint` measures a skill edit without running
 a review at all. Method and caveats in [references/metrics.md](references/metrics.md).
 
-Skip only when the run never reached Step 21 — there is nothing to compare.
+Skip only when the run never reached Step 21 — there is nothing to compare — and in pool mode.
 
 ---
 
@@ -702,7 +776,7 @@ Full rationale, incident refs, and verification recipes in [references/guardrail
 
 - One comment per finding. Never post outside-diff, duplicate, or cross-repo without explicit confirmation.
 - Never submit COMMENT and REQUEST_CHANGES/APPROVE in one API call — inline comments go in a COMMENT review, verdict is a separate call.
-- Never skip isolated analysis for PRs >5 files.
+- Never skip isolated analysis for PRs >5 files (pool mode under 200 hand-written lines excepted, see Step 19).
 - Never fabricate findings — APPROVE with empty list when clean.
 - Verify author "pre-existing / out-of-scope" deferrals against the diff.
 - Verify group completeness — where else in the PR's diff does the same pattern appear?
