@@ -1772,14 +1772,26 @@ jobs:
         if: ${{ needs.changes.outputs.php_run != 'false' }}
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
+      # The changed PHP files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed PHP files to a file
+        run: |
+          cat > "$RUNNER_TEMP/php-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.php_files) }}
+          FILESEOF
+
       # Inputs the diff-scoped psalm and phpstan runs need beyond the changed
       # files, written to RUNNER_TEMP. A step of their own keeps the run step
       # below under the size tripwire (scripts/assert-run-steps-resolvable.py).
       - name: Prepare diff-scope inputs
         if: ${{ needs.changes.outputs.php_run != 'false' && needs.changes.outputs.scope == 'diff' && needs.changes.outputs.php_files != '*' }}
         env:
-          PHP_FILES: ${{ needs.changes.outputs.php_files }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
         run: |
+          if [ "${SCOPE:-full}" = "diff" ]; then PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"; fi
           mapfile -t LIB < <(printf '%s\n' "${PHP_FILES:-}" | grep '^lib/' || true)
           [ "${#LIB[@]}" -gt 0 ] || exit 0
           # PHPStan counts a trait's reads of a private property or constant
@@ -1849,9 +1861,9 @@ jobs:
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           PHP_RUN: ${{ needs.changes.outputs.php_run }}
-          PHP_FILES: ${{ needs.changes.outputs.php_files }}
           PER_LINE: ${{ needs.changes.outputs.per_line }}
         run: |
+          if [ "${SCOPE:-full}" = "diff" ]; then PHP_FILES="$(jq -r . "$RUNNER_TEMP/php-files.json")"; fi
           # Diff scope: each tool examines the changed files only. The static
           # analysers read lib/, as the full run does; `*` means the whole tree
           # because tool or CI configuration changed.
@@ -1898,6 +1910,8 @@ jobs:
                   *"phpmd analyze"*) paths="${LIB[*]}" ;;
                   *) paths="$(IFS=,; echo "${LIB[*]}")" ;;
                 esac
+                # Over 128 KiB one bash argument cannot start.
+                [ "${#paths}" -le 100000 ] || { composer phpmd || return $?; return 0; }
                 PATH="$PWD/vendor/bin:$PATH" bash -c "${script// lib / $paths }" || return $?
                 ;;
               *)
@@ -1945,7 +1959,7 @@ jobs:
             lint)
               require_script lint "the enable-php input" || return 1
               if [ "$DIFF" = true ]; then
-                printf '%s\0' "${CHANGED[@]}" | xargs -0 -r -n1 php -l || return $?
+                printf '%s\0' "${CHANGED[@]}" | xargs -0 -r -n1 -P"$(nproc)" php -l || return $?
                 return 0
               fi
               composer lint || return $?
@@ -2629,6 +2643,17 @@ jobs:
         if: ${{ needs.changes.outputs.frontend_run != 'false' }}
         run: npm ci
 
+      # The changed frontend files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed frontend files to a file
+        run: |
+          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.frontend_files) }}
+          FILESEOF
+
       # A prerelease and a push to main count only findings on the lines
       # the range changed (the `changes` job's per_line and changed-lines).
       - name: Fetch the diff-line classifier
@@ -2652,9 +2677,10 @@ jobs:
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           FE_RUN: ${{ needs.changes.outputs.frontend_run }}
-          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
           PER_LINE: ${{ needs.changes.outputs.per_line }}
         run: |
+          # Diff scope: the changed files, from the file the step before wrote.
+          if [ "${SCOPE:-full}" = "diff" ]; then FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"; fi
           # Diff scope: the linters examine the changed files only (paths
           # relative to frontend-path), inside the directories the fleet's lint
           # scripts cover; `*` means the whole tree because tool or CI
@@ -3394,6 +3420,18 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         run: npm ci
 
+      # The changed frontend files reach the next step as a file, never through
+      # `env:`: a very large diff passes the kernel's 128 KiB limit for one
+      # environment string and the step would not start ("Argument list too
+      # long"). toJSON writes the list as ONE quoted line, so no path can end
+      # the here-document and nothing in it is expanded.
+      - name: Write the changed frontend files to a file
+        if: steps.detect.outputs.run == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/frontend-files.json" <<'FILESEOF'
+          ${{ toJSON(needs.changes.outputs.frontend_files) }}
+          FILESEOF
+
       # Diff scope runs the tests related to the changed modules through the
       # runner's own related-file mode (vitest `related`, jest
       # `--findRelatedTests`); a script that uses neither runs in full.
@@ -3402,8 +3440,9 @@ jobs:
         env:
           SCRIPT: ${{ steps.detect.outputs.script }}
           SCOPE: ${{ needs.changes.outputs.scope }}
-          FE_FILES: ${{ needs.changes.outputs.frontend_files }}
         run: |
+          # Diff scope: the changed files, from the file the step before wrote.
+          if [ "${SCOPE:-full}" = "diff" ]; then FE_FILES="$(jq -r . "$RUNNER_TEMP/frontend-files.json")"; fi
           if [ "${SCOPE:-full}" != "diff" ] || [ "${FE_FILES:-}" = "*" ]; then
             npm run "$SCRIPT"
             exit
@@ -5503,9 +5542,16 @@ jobs:
           path: ${{ runner.temp }}/phpunit-shard-plan
 
       # In diff scope the same planner writes the configuration for the
-      # tests that cover the change (SELECT): one shard, the configured suites
-      # intersected with the selected files, so a selected file outside the
-      # suites is never run. Exit 3 is "none of them is in a suite".
+      # tests that cover the change (SELECT_FILE): one shard, the configured
+      # suites intersected with the selected files, so a selected file outside
+      # the suites is never run. Exit 3 is "none of them is in a suite".
+      #
+      # The selection reaches the planner as a file, never through `env:`: a
+      # pull request that touches widely used classes selects 2,000 test files
+      # or more, past the kernel's 128 KiB limit for one environment string,
+      # and then the step cannot even start ("Argument list too long").
+      # toJSON writes the list as ONE quoted line, so no path can end the
+      # here-document and nothing in it is expanded.
       - name: Plan this shard
         id: phpunit-shard-plan
         if: ${{ (fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) != 1 || (needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*')) && matrix.extra-database != true }}
@@ -5514,9 +5560,15 @@ jobs:
           SHARDS: ${{ fromJSON(needs.changes.outputs.phpunit_shards || format('{0}', inputs.phpunit-shards)) }}
           DURATIONS_SHA256: ${{ needs.phpunit-plan.outputs.durations-sha256 }}
           DURATIONS_FILE: ${{ runner.temp }}/phpunit-shard-plan/durations.json
-          SELECT: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' && needs.changes.outputs.phpunit_tests || '' }}
+          SELECTING: ${{ needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '' && needs.changes.outputs.phpunit_tests != '*' }}
         run: |
           cd server/apps/${{ inputs.app-name }}
+          if [ "${SELECTING:-}" = "true" ]; then
+            cat > "$RUNNER_TEMP/phpunit-select.json" <<'SELECTEOF'
+          ${{ toJSON(needs.changes.outputs.scope == 'diff' && needs.changes.outputs.phpunit_tests != '*' && needs.changes.outputs.phpunit_tests || '') }}
+          SELECTEOF
+            export SELECT_FILE="$RUNNER_TEMP/phpunit-select.json"
+          fi
           cat > "$RUNNER_TEMP/phpunit-shard-plan.py" <<'PYEOF'
           import hashlib, json, os, re, statistics, subprocess, sys
           from pathlib import Path
@@ -5525,7 +5577,20 @@ jobs:
 
           raw = os.environ.get("SHARDS", "")
           shards = int(raw) if raw.isdigit() else 0
-          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in os.environ.get("SELECT", "").splitlines() if l.strip()}
+          select_file = os.environ.get("SELECT_FILE") or ""
+          listed = ""
+          if select_file:
+              # The tests that cover the change, one path a line, written as a
+              # JSON string by the step (a file: see the comment on the step).
+              try:
+                  listed = json.loads(Path(select_file).read_text(encoding="utf-8"))
+              except (OSError, ValueError) as err:
+                  print(f"::error::Cannot read the selected tests from {select_file}: {err}")
+                  sys.exit(1)
+              if not isinstance(listed, str):
+                  print(f"::error::{select_file} holds no list of test files.")
+                  sys.exit(1)
+          select = {os.path.normpath(l.strip()).replace("\\", "/") for l in listed.splitlines() if l.strip()}
           if not (2 <= shards <= 8 or (select and shards == 1)):
               print(f"::error::phpunit-shards is '{raw}'. It must be a whole number from 1 to 8. This leg runs no tests, so the value you set is not in effect.")
               sys.exit(1)
@@ -5652,7 +5717,7 @@ jobs:
           text = re.sub(r'(<phpunit\b[^>]*?)\s+defaultTestSuite="[^"]*"', r"\1", text, count=1, flags=re.S)
           out.write_text(text, encoding="utf-8")
           PYEOF
-          if [ -n "${SELECT:-}" ]; then
+          if [ -n "${SELECT_FILE:-}" ]; then
             RC=0
             python3 "$RUNNER_TEMP/phpunit-shard-plan.py" || RC=$?
             if [ "$RC" -eq 3 ]; then
@@ -5674,13 +5739,15 @@ jobs:
           SHARD: ${{ matrix.shard }}
           COVERAGE_LEG: ${{ matrix.php-version == needs.nextcloud-matrix.outputs.coverage-php && matrix.nextcloud-ref == needs.nextcloud-matrix.outputs.single-server }}
           SCOPE: ${{ needs.changes.outputs.scope }}
-          SELECTED: ${{ needs.changes.outputs.phpunit_tests }}
+          # Only whether the selection is the whole suite: the list itself can
+          # be too long for an environment string.
+          SELECTED_ALL: ${{ needs.changes.outputs.phpunit_tests == '*' }}
           NO_SELECTED_IN_SUITE: ${{ steps.phpunit-shard-plan.outputs.none }}
         run: |
           cd server/apps/${{ inputs.app-name }}
           # Diff scope: the tests that cover the change, from the configuration
           # the planner wrote; `*` runs the whole suite on this one leg.
-          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED:-}" != "*" ]; then
+          if [ "${SCOPE:-full}" = "diff" ] && [ "${SELECTED_ALL:-}" != "true" ]; then
             if [ "${NO_SELECTED_IN_SUITE:-}" = "true" ]; then
               echo "Diff scope: no configured suite holds a test that covers this change, so PHPUnit has nothing to run."
               exit 0
@@ -11226,9 +11293,9 @@ jobs:
             # base was simply wrong.
             #
             # So for a promotion the base is the branch being promoted FROM.
-            # That keeps the gates real rather than skipping them: a hotfix
+            # That keeps the gates real rather than skipping them: a promotion
             # carrying genuinely new code still shows that code in the diff
-            # against beta, and is still judged on it. What disappears is only
+            # against its source, and is still judged on it. What disappears is only
             # the re-litigation of commits that already passed.
             IS_PROMOTION=no
             case "${PR_HEAD_REF:-}" in
@@ -11249,8 +11316,15 @@ jobs:
               # commits, is NOT matched. That targets development as ordinary
               # work and must keep being judged against it.
               development|beta|release/beta-to-main-*) IS_PROMOTION=yes ;;
-              # A hotfix into `main` is cut from `beta` (the release line) and
-              # is a promotion of that line plus the fix, so `beta` is its base.
+              # A hotfix into `main` is NOT a promotion either. Since
+              # 24 Dec 2026 `beta` and `development` are read-only and a
+              # hotfix is cut from `main` itself, so it carries only the fix
+              # and `main` is its base. Judging it against `beta` asks what
+              # main gained since beta froze, which is every merge since.
+              # Measured 2026-12-26 on portaliq#5251 (hotfix/... -> main, a
+              # one-line test change): 6806 changed files against beta,
+              # gate-16 reported 338 methods missing @spec and gate-122
+              # 2753 maintainability units, none of them in the pull request.
               #
               # A hotfix into `beta` is NOT a promotion: it is cut from `beta`
               # itself and carries only the fix. Judging it against
@@ -11264,11 +11338,6 @@ jobs:
               # beta had already cleared and the pull request did not touch.
               # The same branch judged against `beta` reports one changed
               # file and passes both gates. So the target stays the base.
-              hotfix/*)
-                case "${BASE_REF:-}" in
-                  main) IS_PROMOTION=yes ;;
-                esac
-                ;;
             esac
 
             if [ "$IS_PROMOTION" = yes ]; then

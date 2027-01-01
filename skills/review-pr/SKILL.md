@@ -612,6 +612,14 @@ Three independent state fields drive the right verdict shape — `reviewDecision
 
 Verdict-body wording (one or two sentences max, with markdown links to inline comments) lives in [references/strictness-modes.md](references/strictness-modes.md).
 
+**Marker line (every verdict body, every platform).** The body's last line is exactly:
+
+```
+review-pr {SKILL_VERSION}: strictness {STRICTNESS_MODE}, {INLINE_COMMENT_COUNT} findings inline, gates {ran|skipped}
+```
+
+`{SKILL_VERSION}` is `git -C .claude/skills/review-pr log -1 --format=%h -- .` (the SHA Step 27 records), or `unversioned` when the skill runs from a copy outside git. `{STRICTNESS_MODE}` is the mode confirmed in Step 10 (`Quick`, `Standard`, `Thorough` or `Strict`), `{INLINE_COMMENT_COUNT}` the number of comments Step 23 posted, and `gates ran` when Step 16 ran the mechanical gates. Pipelines that post the verdict on the skill's behalf check for this line and refuse an approval without it.
+
 ---
 
 ## Step 26: Clone Cleanup (if Step 15 cloned)
