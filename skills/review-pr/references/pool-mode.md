@@ -8,6 +8,10 @@ posts them with `bin/review-queue.py post` (ConductionNL/openregister branch
 Interactive use by a person is unchanged: without the selector below, every step runs
 as written in SKILL.md.
 
+The body is rendered by `scripts/pool-body.py` from what the session recorded and what
+the GitHub API answers (§6, §7), never typed: the marker line, the list of files read
+and the check state all come from it.
+
 ---
 
 ## 1. Selecting it
@@ -30,6 +34,9 @@ Optional tokens after the PR reference, in any order:
 
 Pool mode reviews **exactly one PR**. When more references are given, review the first
 and list the others under `ignored:` in `result.json`.
+
+Pool mode never asks a question: where an interactive run would ask, it takes the rule
+in this file, and where no rule applies it writes `verdict: "NONE"` with the reason.
 
 ---
 
@@ -57,11 +64,11 @@ and list the others under `ignored:` in `result.json`.
 | 18 Guides and ADRs | Thorough only. |
 | 19 Analysis subagent | By size (§3), with a call budget. |
 | 20 Claim verification | Kept, every 🔴. |
-| 21 Present findings | No prompt; the findings go to the body file. |
+| 21 Present findings | No prompt; the findings go to `facts.json` (§6). |
 | 22 Local testing | Skipped. |
 | 23 Inline comments | Written to `comments.json`, not posted. The hunk pre-flight is kept. |
 | 24 Resolve threads | No GraphQL: thread authors come from REST `pulls/{N}/comments` (`user.login`, `in_reply_to_id`). Addressed threads of my own go to `replies.json` as `/resolve` replies. |
-| 25 Verdict | Written to `body.md` and `result.json`, not submitted. |
+| 25 Verdict | Derived and rendered by `scripts/pool-body.py` into `body.md` (or `hold.md`) and `result.json` (§7), not submitted. |
 | 26 Cleanup | Skipped (the clone lives in the run's own temp directory). |
 | 27 Metrics | Skipped. |
 
@@ -129,7 +136,9 @@ name, latest `completed_at`).
 | Any `failure`, `cancelled` or `timed_out` | Run it locally, diff-scoped, before any gate finding goes into the body. | `ran` |
 | Local run impossible (exit 97/98/99, missing runner) | Note it in the body. | `skipped` |
 
-A green check on an earlier commit proves nothing about this head.
+A green check on an earlier commit proves nothing about this head. A required check that
+is red on the head never goes with `APPROVE`: the findings the local run explains make it
+`CHANGES`, and without such a finding the verdict is `HOLD` (§7).
 
 Local run, in the §5 clone:
 
@@ -161,76 +170,139 @@ times, else `gates skipped`). The subagent uses this clone as its working root.
 
 ---
 
-## 6. Honest read
+## 6. Honest read: every sentence is something this session did
 
-Every body lists what this session actually read. Keep two lists while reviewing:
+Workers run in Claude Code's auto mode, and its classifier refuses a post as
+**[Deception]** when the body claims more than the session did. On 1 Jan 2027, 122
+worker runs ended with a refused review post: bodies said "reviewed the whole diff" after a
+read that stopped at a cut-off, asserted changes on the base branch nobody had
+fetched, carried a marker line typed by hand, were copied from another PR, or
+approved over a red required check. So the body is not written by hand. The session
+records what it did in `facts.json` and `scripts/pool-body.py` renders the body from
+those facts plus what it reads from the GitHub API itself.
 
-- `FILES_READ`: every changed file whose whole diff the orchestrator or the subagent
-  read. Brief the subagent to end its report with `FILES_READ: <path>, <path>, ...`
-  before its `TOOLCALLS:` line, and merge that list into yours.
-- `NOT_READ`: every other changed file, split into excluded files (§3) and hand-written
-  files that were not read.
+Keep `facts.json` in the output directory while reviewing:
 
-When a hand-written file is left unread, the verdict cannot be `APPROVE`: write
-`verdict: "PROGRESS"` (§7). Never write "the whole diff" or "every file" in a body
-unless `NOT_READ` has no hand-written file.
+- `files`: one entry per changed file the session opened, with `read`:
+  - `full`: every hunk of that file's diff was read (by the orchestrator, or by the
+    subagent, which ends its report with `FILES_READ: <path>, ...` and
+    `FILES_PARTIAL: <path> <hunks> (<reason>)`);
+  - `partial`: only the hunks named in `hunks` were read; `reason` says why (time,
+    context, the subagent budget);
+  - `searched`: the file was only grepped or searched; `reason` says for what.
+  A file the session did not open is left out: the script lists it as "Not opened in
+  this session" from the PR's real file list, so nobody has to remember it.
+- `other_reads`: anything else read, with its source (a Dependabot bump's release
+  notes and their URL, the story, an ADR).
+- `base_facts`: any statement about the base branch or another PR ("this hunk is
+  already on main", "duplicates #123"), each with the `source` call that measured it
+  in this session (`gh api repos/o/r/compare/main...<sha>`). No call, no statement.
+- `findings`: severity, text, `inline` (`path:line`) when it is in `comments.json`.
+  A finding describes only code that was read. A claim the PR makes and the session
+  did not test is attributed to the PR: "the PR says the suite passes".
+- `summary`, `strictness`, `gates`, `gates_note`, `spec`.
+
+The script refuses (exit 2, naming the field) facts that claim more than a session
+can measure: "the whole diff", "read all files", "reviewed everything", "all good",
+"LGTM", "all checks green", "nothing else", "fully reviewed", "no regressions",
+"safe to merge", and base claims outside `base_facts`. Rewrite the field to name
+what was read and run it again. Never work around the refusal by editing `body.md`.
 
 ---
 
 ## 7. Output
 
 Directory: `out=<dir>` when given, else `${REVIEW_PR_OUT:-$HOME/review-pr-out}/{OWNER}__{REPO}__{PR_NUMBER}/`.
-Create it fresh (`mkdir -p`; overwrite the files in it). Four files:
+Create it fresh (`mkdir -p`; overwrite the files in it). Write `comments.json` (and
+`replies.json`) first, then render:
 
-**`body.md`**, the verdict body without an opening line and without a signature
-(`review-queue.py post` adds `Approved.` / `Changes requested.` before it and
-`Reviewed by <worker> at <sha>.` after it):
+```bash
+python3 "{SKILL_DIR}/scripts/pool-body.py" --ref "{OWNER}/{REPO}#{PR_NUMBER}" --head "{HEAD_SHA}" \
+  --facts "{OUT}/facts.json" --out "{OUT}" --version "{SKILL_VERSION}" \
+  [--fixed <sha> ...]          # FIXED: the fix commits, checked against the PR's commits
+  [--promo-check <file>]       # promotion PRs: the saved output of review-queue.py promo-check
+```
+
+Exit 0 writes `result.json` and either `body.md` (to post) or `hold.md` (not to
+post); 2 refuses the facts (fix them, run again); 3 the API could not be read (write
+`verdict: "NONE"`, `reason: "api"`); 4 the head moved (review the new head or stop).
+
+The script reads the PR's file list and the base branch's required checks on exactly
+`{HEAD_SHA}` itself, so the **What I read** and **Checks** sections come from this
+session's own calls. The body it writes:
 
 ```
-<one or two sentences: what the PR does and the verdict reason>
+<summary>
 
-Findings:
-- 🔴 <finding> (inline on `path:line`)        # or "No findings."
-- 🟡 ...
-- 🟢 ...
+**What I read** (this session, head <sha12>)
+- Full diff of <n> file(s): `a`, `b`
+- Part of `c`: hunks @@ ... @@ only (<reason>)
+- Searched, not read: `d` (<reason>)
+- Not opened in this session: `e`
+- Left out by rule (lock, generated, baseline or build output): `composer.lock`
+- Also read: <what> (<source>)
+- Checked against: <spec or story, or "no spec or story named by the PR">
+- Measured on the base: <text> (<source call>)
 
-Checked against: <spec or story named by the PR, or "no spec named">
-Gates: <ci: names@sha7 | ran locally: n failed | skipped: reason>
-Read: <path>, <path>, ...
-Not read: <path>, ... (generated, lock or build output)      # omit when empty
-Not read: <path>, ...                                          # hand-written; PROGRESS only
+**Checks** (required checks of `<base>` on <sha12>, read from the GitHub API at <UTC>)
+- red: ... / pending: ... / missing: ... / green: ...
+- Gates: <ci|ran|skipped> (<gates_note>)
+
+**Findings**
+- 🔴 ... (inline on `path:line`)
+- None in the parts listed under What I read.      # when there are none
+
+**Verdict**: <VERDICT>, because <reason derived below>. <n> hand-written lines in the PR.
 
 review-pr {SKILL_VERSION}: strictness {STRICTNESS_MODE}, {INLINE_COMMENT_COUNT} findings inline, gates {ran|ci|skipped}
 ```
 
-The marker is the last line, exactly as in Step 25. `{INLINE_COMMENT_COUNT}` is the
-number of entries in `comments.json`. Findings that could not be anchored in the diff
-stay in the body only.
+`review-queue.py post` adds `Approved.` / `Changes requested.` / `Fixed and handed
+back.` before it and `Reviewed by <worker> at <sha>.` after it. The marker stays the
+last line of `body.md`; `{INLINE_COMMENT_COUNT}` is the number of entries in
+`comments.json`. `gates ci` is refused unless every required check is green on the
+head.
+
+**The verdict follows from the facts, in this order** (the script applies it):
+
+| Condition | Verdict | What the worker does |
+|---|---|---|
+| a 🔴 finding (Strict: or 🟡) not fixed | `CHANGES` | post `body.md` |
+| a hand-written file not read in full, PR opened before 2026-12-30T20:00Z or a promotion | `PROGRESS` | post `body.md` as a plain comment (it opens `Review progress (head <sha>):`, no marker), keep the claim |
+| a hand-written file not read in full, above 1,000 hand-written lines | `CHANGES` | post `body.md`: it says what was read and asks for a split |
+| a hand-written file not read in full, otherwise | `HOLD` | post nothing, unclaim |
+| a required check red on the head | `HOLD` | post nothing, unclaim; the PR is not approved over a red check |
+| `--fixed` given, every 🔴 fixed in a listed commit | `FIXED` | post `body.md` |
+| otherwise | `APPROVE` | post `body.md` |
+
+A required check still pending is listed as pending and does not block `APPROVE`
+(the merge round waits for it); the gates then ran locally (§4), so the marker says
+`gates ran`. Never post a verdict the script did not write, and never edit `body.md`
+after it did.
 
 **`comments.json`**, a JSON array for the GitHub review `comments` field, after the
 hunk pre-flight of [post-inline-comments.md](post-inline-comments.md):
 `[{"path": "...", "line": 42, "side": "RIGHT", "body": "🔴 ..."}]`. Use `[]` when there
 are none. One bad line makes GitHub reject the whole review, so never skip the pre-flight.
+Each inline comment is about a line the session read.
 
 **`replies.json`**, re-reviews only: `[{"comment_id": 123, "body": "/resolve"}]` for
 threads this login opened that `{HEAD_SHA}` addresses. `[]` otherwise.
 
-**`result.json`**:
+**`result.json`** (written by the script): `ref`, `head`, `verdict`
+(`APPROVE|CHANGES|FIXED|PROGRESS|HOLD`, or `SETTLED|NONE` written by the skill without
+a body), `reason`, `strictness`, `hand_lines`, `gates`, `findings_inline`, `checks`,
+`unread`, `fixed`, `post`, `ignored`.
 
-```json
-{"ref": "{OWNER}/{REPO}#{PR_NUMBER}", "head": "{HEAD_SHA}", "verdict": "APPROVE|CHANGES|PROGRESS|SETTLED|NONE",
- "strictness": "Standard", "hand_lines": 412, "gates": "ci", "findings_inline": 2,
- "reason": "", "ignored": []}
-```
+The last message of the skill in pool mode is the script's one line, e.g.
+`review-pr pool: CHANGES, 3 inline, gates ci -> ~/review-pr-out/ConductionNL__dossiq__812/ (...)`.
 
-Verdicts: `APPROVE` and `CHANGES` follow Step 25's table (Quick, Standard and Thorough
-rules, plus the CI and protected-gate overrides). `PROGRESS` means the read is
-incomplete: `body.md` then opens with `Review progress (head {HEAD_SHA[:12]}): ` and has
-no marker line; the worker posts it as a plain PR comment and the next run continues
-from it. `SETTLED` and `NONE` write no body.
+### Large PRs and the clock
 
-The last message of the skill in pool mode is one line naming the output directory and
-the verdict, e.g. `review-pr pool: CHANGES, 3 inline, gates ci -> ~/review-pr-out/ConductionNL__dossiq__812/`.
+Read the diff file by file and record each file in `facts.json` as you finish it. When
+the time a worker has left (the minutes in §3) runs out before every hand-written file
+is read, stop reading and render: the script turns the partial read into `PROGRESS`,
+`CHANGES` (above 1,000 lines, asking for a split) or `HOLD`, never `APPROVE`.
 
 ---
 
