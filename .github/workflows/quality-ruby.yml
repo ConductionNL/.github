@@ -278,6 +278,12 @@ jobs:
         run: |
           set -euo pipefail
           gem install --no-document bundler-audit >/dev/null
+          # A plugin with only a gemspec has no Gemfile: audit what its gemspec
+          # declares, through a Gemfile that holds just `gemspec`.
+          if [ ! -f Gemfile ]; then
+            printf 'source "https://rubygems.org"\ngemspec\n' > Gemfile
+            echo "- bundler-audit: no Gemfile, audited the gemspec's dependencies" >> "$GITHUB_STEP_SUMMARY"
+          fi
           # A plugin usually commits no Gemfile.lock; resolving one shows the
           # versions a fresh install would get, and those are what is audited.
           if [ ! -f Gemfile.lock ]; then
