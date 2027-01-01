@@ -2416,7 +2416,8 @@ def _schemas_with_authorization(root: str) -> set:
 
     Reads the app's own register JSON — ``lib/Settings/*register*.json`` plus
     any ``lib/Settings/register.d/*.json`` fragments — and collects the slug of
-    each schema carrying ``x-openregister.authorization``.
+    each schema carrying a non-empty ``authorization`` block, at the top level
+    (where OpenRegister reads it) or under ``x-openregister``.
 
     Why this exists (measured, decidesk 2026-08-20).  Pattern 2b clears a
     routed method because its collaborator reaches OpenRegister's facade with
@@ -2466,8 +2467,14 @@ def _schemas_with_authorization(root: str) -> set:
         for _name, body in schemas.items():
             if not isinstance(body, dict):
                 continue
+            # OpenRegister reads the top-level `authorization` block (gate 121
+            # checks that spelling); `x-openregister.authorization` is kept
+            # for the registers that carry it there.
             xo = body.get("x-openregister") or {}
-            if isinstance(xo, dict) and xo.get("authorization"):
+            declared = body.get("authorization") or (
+                xo.get("authorization") if isinstance(xo, dict) else None
+            )
+            if declared:
                 slug = body.get("slug")
                 if isinstance(slug, str) and slug:
                     slugs.add(slug)

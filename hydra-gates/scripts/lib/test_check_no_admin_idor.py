@@ -4507,5 +4507,52 @@ class LocalCollaboratorGuardTest(unittest.TestCase):
         self.assertEqual(len(_scan_app(src, _LOCAL_CLASSES)), 1)
 
 
+class SchemasWithAuthorizationTest(unittest.TestCase):
+    """Which schemas count as declaring authorization (.github#1447).
+
+    OpenRegister reads a schema's access rules from its top-level
+    ``authorization`` block, the spelling gate 121 accepts. Learniq declares
+    every schema that way, and gate 7 used to look only under
+    ``x-openregister``, so every learniq endpoint that relies on OpenRegister's
+    RBAC read as an IDOR (learniq#4618).
+    """
+
+    def _slugs(self, schemas: dict) -> set:
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            settings = Path(root) / "lib" / "Settings"
+            settings.mkdir(parents=True)
+            (settings / "app_register.json").write_text(
+                json.dumps({"components": {"schemas": schemas}}), encoding="utf-8"
+            )
+            cni._AUTHORISED_SCHEMAS_CACHE.clear()
+            try:
+                return cni._schemas_with_authorization(root)
+            finally:
+                cni._AUTHORISED_SCHEMAS_CACHE.clear()
+
+    def test_top_level_authorization_counts(self):
+        self.assertEqual(
+            self._slugs({"Portfolio": {"slug": "portfolio", "authorization": {"read": ["instructors"]}}}),
+            {"portfolio"},
+        )
+
+    def test_x_openregister_authorization_still_counts(self):
+        self.assertEqual(
+            self._slugs({"Item": {"slug": "item", "x-openregister": {"authorization": {"read": ["staff"]}}}}),
+            {"item"},
+        )
+
+    def test_no_or_empty_authorization_does_not_count(self):
+        self.assertEqual(
+            self._slugs({
+                "Open": {"slug": "open"},
+                "Empty": {"slug": "empty", "authorization": {}},
+                "EmptyX": {"slug": "empty-x", "x-openregister": {"authorization": []}},
+            }),
+            set(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
