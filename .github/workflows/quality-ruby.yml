@@ -1,0 +1,611 @@
+# SPDX-License-Identifier: EUPL-1.2
+# SPDX-FileCopyrightText: 2026 Conduction B.V. <info@conduction.nl>
+#
+# quality-ruby.yml: the reusable quality workflow for OpenProject plugins, the Ruby
+# sibling of quality.yml (openspec/changes/code-quality-ruby, design.md Decision 3).
+# A plugin calls it from its ci.yml job `quality`, so the check names read
+# `quality / Ruby Quality (rubocop)` and so on.
+#
+# It has the run lane, the Ruby Quality, unit, security, REUSE, Hydra Gates and E2E legs
+# (both editions) and the report (ConductionNL/.github#1410).
+#
+# What a plugin's Playwright suite receives: PLAYWRIGHT_BASE_URL (http://localhost:8080),
+# E2E_ADMIN_USER (admin) and E2E_ADMIN_PASSWORD (a masked throwaway password, also given to
+# the compose file as OPENPROJECT_SEED_ADMIN_USER_PASSWORD).
+
+name: Quality (Ruby)
+
+on:
+  workflow_call:
+    inputs:
+      plugin-name:
+        description: The plugin's gem name, for example openproject-thematiq.
+        type: string
+        required: true
+      openproject-image-file:
+        description: File that holds the OpenProject image as tag@digest (ADR-146 Decision 2).
+        type: string
+        default: .github/openproject-image
+      unit-test-command:
+        description: Command the unit leg runs inside the image.
+        type: string
+        default: bin/test
+      e2e:
+        description: Run the Playwright leg.
+        type: boolean
+        default: true
+      e2e-compose-file:
+        description: Compose file that starts OpenProject with the plugin.
+        type: string
+        default: docker/compose.yml
+      e2e-dir:
+        description: The Playwright suite.
+        type: string
+        default: test/e2e
+      coverage-floor:
+        description: Minimum line coverage in percent; 0 while it only reports.
+        type: number
+        default: 0
+      hydra-gates-ref:
+        description: Ref of ConductionNL/.github whose hydra-gates package runs. Leave it at main, as quality.yml does.
+        type: string
+        default: main
+    secrets:
+      OPENPROJECT_ENTERPRISE_TOKEN:
+        description: Only for a plugin whose gemspec declares enterprise.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  route:
+    name: Run lane
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.lane.outputs.run }}
+      edition: ${{ steps.lane.outputs.edition }}
+      image: ${{ steps.lane.outputs.image }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - id: lane
+        name: Read the draft state, the edition and the pinned image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          IMAGE_FILE: ${{ inputs.openproject-image-file }}
+          PLUGIN: ${{ inputs.plugin-name }}
+        run: |
+          set -euo pipefail
+          # A draft pull request runs nothing (ADR-144). The draft state is read live
+          # from the API, as quality.yml does, because the event payload can be stale.
+          run=true
+          if [ -n "${PR_NUMBER:-}" ]; then
+            draft=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .draft)
+            [ "$draft" = "true" ] && run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+          # The edition comes from the gemspec's metadata["openproject_edition"]: a
+          # plugin that declares enterprise also gets the enterprise legs.
+          edition=community
+          if grep -qE 'metadata\[["'"'"']openproject_edition["'"'"']\][[:space:]]*=[[:space:]]*["'"'"']enterprise["'"'"']' "${PLUGIN}.gemspec" 2>/dev/null; then
+            edition=enterprise
+          fi
+          echo "edition=$edition" >> "$GITHUB_OUTPUT"
+
+          # One pinned image for the syntax, unit and e2e legs. A missing file fails
+          # those legs; there is no fallback tag.
+          image=""
+          if [ -s "$IMAGE_FILE" ]; then
+            image=$(tr -d '[:space:]' < "$IMAGE_FILE")
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Run lane"
+            echo "- runs: $run"
+            echo "- edition: $edition"
+            echo "- image: ${image:-missing (${IMAGE_FILE})}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rubocop:
+    name: Ruby Quality (rubocop)
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - name: RuboCop in the pinned OpenProject image
+        env:
+          IMAGE: ${{ needs.route.outputs.image }}
+        run: |
+          set -euo pipefail
+          echo "Image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          docker run --rm -v "$PWD:/plugin" -w /plugin --entrypoint bash "$IMAGE" -c \
+            'gem install --no-document rubocop rubocop-rails rubocop-performance >/dev/null && rubocop --format github'
+
+  syntax:
+    name: Ruby Quality (syntax)
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - name: Ruby, locale YAML and ERB compile in the pinned image
+        env:
+          IMAGE: ${{ needs.route.outputs.image }}
+        run: |
+          set -euo pipefail
+          echo "Image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          cat > "$RUNNER_TEMP/erb-check.rb" <<'RUBY'
+          require "action_view"
+          status = 0
+          ARGV.each do |file|
+            source = ActionView::Template::Handlers::ERB::Erubi.new(File.read(file), trim: true).src
+            RubyVM::InstructionSequence.compile(source)
+          rescue SyntaxError => e
+            puts "::error file=#{file}::template does not compile: #{e.message.lines.first.to_s.strip}"
+            status = 1
+          end
+          exit status
+          RUBY
+          docker run --rm -v "$PWD:/plugin" -v "$RUNNER_TEMP/erb-check.rb:/erb-check.rb:ro" -w /plugin --entrypoint bash "$IMAGE" -c '
+            set -euo pipefail
+            status=0
+            while IFS= read -r -d "" f; do ruby -c "$f" >/dev/null || status=1; done \
+              < <(find . -path ./node_modules -prune -o -name "*.rb" -print0)
+            while IFS= read -r -d "" f; do
+              ruby -ryaml -e "YAML.safe_load_file(ARGV[0], aliases: true)" "$f" || { echo "::error file=$f::locale does not load"; status=1; }
+            done < <(find config/locales -name "*.yml" -print0 2>/dev/null)
+            # Rails templates use block helpers (`<%= form_with ... do %>`) that plain ERB cannot
+            # compile, so they go through ActionView'"'"'s own Erubi handler, from the image'"'"'s bundle.
+            if ruby -e "require %q(action_view)" 2>/dev/null; then
+              RUBY_WITH_VIEW=(ruby)
+            else
+              RUBY_WITH_VIEW=(env BUNDLE_GEMFILE=/app/Gemfile bundle exec ruby)
+            fi
+            if find app -name "*.erb" -print -quit 2>/dev/null | grep -q .; then
+              find app -name "*.erb" -print0 | xargs -0 "${RUBY_WITH_VIEW[@]}" /erb-check.rb || status=1
+            fi
+            exit $status'
+
+  ruby-tests:
+    name: Ruby Tests (unit, community)
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - name: Unit tests with coverage in the pinned image
+        env:
+          IMAGE: ${{ needs.route.outputs.image }}
+          UNIT_COMMAND: ${{ inputs.unit-test-command }}
+        run: |
+          set -euo pipefail
+          echo "Image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          # COVERAGE=1 asks the plugin's test helper to start SimpleCov, which
+          # writes coverage/.resultset.json into the mounted checkout.
+          docker run --rm -v "$PWD:/plugin" -w /plugin -e COVERAGE=1 -e UNIT_COMMAND \
+            --entrypoint bash "$IMAGE" -c 'set -euo pipefail; eval "$UNIT_COMMAND"'
+      - name: Line coverage against the floor
+        env:
+          FLOOR: ${{ inputs.coverage-floor }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+
+          floor = float(os.environ["FLOOR"])
+          path = "coverage/.resultset.json"
+          summary = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          if not os.path.exists(path):
+              # Only a floor above zero needs the file; at 0 the leg only reports.
+              summary.write(f"- coverage: no {path} (floor {floor:g}%)\n")
+              if floor > 0:
+                  print(f"::error::{path} is missing, so coverage cannot be held to the floor of {floor:g}%.")
+                  sys.exit(1)
+              sys.exit(0)
+
+          covered = relevant = 0
+          for run in json.load(open(path)).values():
+              for lines in run.get("coverage", {}).values():
+                  # SimpleCov 0.18+ nests the line array under "lines"; older versions do not.
+                  lines = lines.get("lines", []) if isinstance(lines, dict) else lines
+                  for hits in lines:
+                      if hits is None:
+                          continue
+                      relevant += 1
+                      covered += 1 if hits > 0 else 0
+          percent = 100.0 * covered / relevant if relevant else 0.0
+          summary.write(f"- line coverage: {percent:.2f}% ({covered} of {relevant} lines), floor {floor:g}%\n")
+          print(f"Line coverage {percent:.2f}% ({covered} of {relevant} lines), floor {floor:g}%")
+          if percent < floor:
+              print(f"::error::Line coverage {percent:.2f}% is below the floor of {floor:g}%.")
+              sys.exit(1)
+          PY
+
+  ruby-tests-enterprise:
+    name: Ruby Tests (unit, enterprise)
+    needs: route
+    # Scheduled only for an enterprise plugin, so a community plugin's run never passes the secret to a step.
+    if: needs.route.outputs.run == 'true' && needs.route.outputs.edition == 'enterprise'
+    runs-on: ubuntu-latest
+    outputs:
+      skipped: ${{ steps.key.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - id: key
+        name: Is the licence key available to this run
+        env:
+          HAS_KEY: ${{ secrets.OPENPROJECT_ENTERPRISE_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_KEY" = "true" ]; then
+            echo "skipped=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skipped=true" >> "$GITHUB_OUTPUT"
+          echo "SKIPPED (wiring): OPENPROJECT_ENTERPRISE_TOKEN is not available to this run" >> "$GITHUB_STEP_SUMMARY"
+          # On main the secret must exist; a fork pull request legitimately has none.
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "::error::OPENPROJECT_ENTERPRISE_TOKEN is not set for a push to main of an enterprise plugin."
+            exit 1
+          fi
+          echo "::notice::SKIPPED (wiring): OPENPROJECT_ENTERPRISE_TOKEN is not available to this run"
+      - name: Unit tests with the licence key in the pinned image
+        if: steps.key.outputs.skipped == 'false'
+        env:
+          IMAGE: ${{ needs.route.outputs.image }}
+          UNIT_COMMAND: ${{ inputs.unit-test-command }}
+          OPENPROJECT_ENTERPRISE_TOKEN: ${{ secrets.OPENPROJECT_ENTERPRISE_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$OPENPROJECT_ENTERPRISE_TOKEN"
+          echo "Image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          # The key reaches the container only as an environment variable, passed
+          # by name so it is not on the command line; it is never written to a file.
+          docker run --rm -v "$PWD:/plugin" -w /plugin -e UNIT_COMMAND -e OPENPROJECT_ENTERPRISE_TOKEN \
+            --entrypoint bash "$IMAGE" -c 'set -euo pipefail; eval "$UNIT_COMMAND"'
+
+  security:
+    name: Security (bundler)
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ruby/setup-ruby@3ff19f5e2baf30647122352b96108b1fbe250c64 # v1.299.0
+        with:
+          ruby-version: '3.4'
+      - name: bundler-audit against the plugin's Gemfile
+        run: |
+          set -euo pipefail
+          gem install --no-document bundler-audit >/dev/null
+          # A plugin with only a gemspec has no Gemfile: audit what its gemspec
+          # declares, through a Gemfile that holds just `gemspec`.
+          if [ ! -f Gemfile ]; then
+            printf 'source "https://rubygems.org"\ngemspec\n' > Gemfile
+            echo "- bundler-audit: no Gemfile, audited the gemspec's dependencies" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # A plugin usually commits no Gemfile.lock; resolving one shows the
+          # versions a fresh install would get, and those are what is audited.
+          if [ ! -f Gemfile.lock ]; then
+            bundle lock
+          fi
+          bundle-audit check --update
+      - name: npm audit for the end-to-end suite
+        if: inputs.e2e
+        env:
+          E2E_DIR: ${{ inputs.e2e-dir }}
+        run: |
+          set -euo pipefail
+          if [ -f "$E2E_DIR/package-lock.json" ]; then
+            (cd "$E2E_DIR" && npm audit --omit=dev)
+          elif [ -f package-lock.json ]; then
+            npm audit --omit=dev
+          else
+            echo "- npm audit: no package-lock.json for the e2e suite" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  license:
+    name: REUSE compliance
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: reuse lint
+        uses: fsfe/reuse-action@bb774aa972c2a89ff34781233d275075cbddf542 # v5.0.0
+
+  hydra-gates:
+    name: Hydra Gates
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: app
+          fetch-depth: 0
+      - name: Check out the gate package
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ConductionNL/.github
+          ref: ${{ inputs.hydra-gates-ref }}
+          path: gates
+      - name: Run the Hydra gates on the plugin
+        env:
+          EVENT: ${{ github.event_name }}
+          GATES_REF: ${{ inputs.hydra-gates-ref }}
+          PR_BASE: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          # The runner reads reason-bearing opt-outs from the PR body; on a push it reads the pushed commit.
+          HYDRA_GATE_PR_BODY: ${{ github.event.pull_request.body }}
+          HYDRA_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Detected from the gemspec once ConductionNL/.github#1409 is in; forcing it here is explicit,
+          # and a runner that predates stack detection ignores the variable.
+          HYDRA_STACK: openproject-plugin
+          # Gates 19 and 58 read the Playwright suite from here (tasks.md 2.4).
+          HYDRA_E2E_DIR: ${{ inputs.e2e-dir }}
+        run: |
+          set -uo pipefail
+          # A pull request is judged on its diff against the target branch (ADR-020), a push on the
+          # commits it added, and anything else (a manual run, a schedule) on the whole tree.
+          ARGS="--app-dir ${GITHUB_WORKSPACE}/app"
+          SCOPE=full
+          if [ "$EVENT" = pull_request ] && [ -n "$PR_BASE" ]; then
+            export HYDRA_GATE_BASE_REF="origin/${PR_BASE}"
+            SCOPE=diff
+          elif [ "$EVENT" = push ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] \
+            && git -C app cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            export HYDRA_GATE_BASE_REF="$PUSH_BEFORE"
+            SCOPE=diff
+          else
+            ARGS="$ARGS --full"
+          fi
+          OUT="${RUNNER_TEMP}/hydra-gates-output.txt"
+          # Output goes to a file, not a pipe, so the exit code (the number of failed gates) survives.
+          # shellcheck disable=SC2086
+          bash "${GITHUB_WORKSPACE}/gates/hydra-gates/bin/hydra-gates" $ARGS > "$OUT" 2>&1 && RC=0 || RC=$?
+          cat "$OUT"
+          # Written after the run: the runner may rewrite the step summary itself.
+          echo "- Hydra Gates scope: ${SCOPE}${HYDRA_GATE_BASE_REF:+ against ${HYDRA_GATE_BASE_REF}}, package ref ${GATES_REF}" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^\[hydra-gates\] (stack|COVERAGE):' "$OUT" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::Hydra Gates exited ${RC} (failed gates, or 99 when nothing could be checked)."
+            exit 1
+          fi
+          # A green over nothing is not a green: a full run must show that at least one gate reported.
+          if [ "$SCOPE" = full ]; then
+            REPORTED="$(sed -n 's/^\[hydra-gates\] COVERAGE: \([0-9][0-9]*\) of .*/\1/p' "$OUT" | head -1)"
+            if [ -z "$REPORTED" ] || [ "$REPORTED" -eq 0 ]; then
+              echo "::error::A full-tree run exited 0 but no gate reported a result (COVERAGE: ${REPORTED:-missing}); nothing was measured."
+              exit 1
+            fi
+          fi
+
+  e2e:
+    name: E2E Tests (Playwright, community)
+    needs: route
+    if: needs.route.outputs.run == 'true' && inputs.e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Start OpenProject with the plugin
+        env:
+          OPENPROJECT_IMAGE: ${{ needs.route.outputs.image }}
+          COMPOSE_FILE: ${{ inputs.e2e-compose-file }}
+        run: |
+          set -euo pipefail
+          echo "Image: $OPENPROJECT_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          # A throwaway admin password for this run only; it is masked in the log.
+          password=$(openssl rand -base64 24 | tr -d '/+=')
+          echo "::add-mask::$password"
+          echo "OPENPROJECT_SEED_ADMIN_USER_PASSWORD=$password" >> "$GITHUB_ENV"
+          export OPENPROJECT_SEED_ADMIN_USER_PASSWORD="$password"
+          docker compose -f "$COMPOSE_FILE" up -d --build
+          for i in $(seq 1 120); do
+            if curl -sf -o /dev/null http://localhost:8080/login; then
+              echo "OpenProject answers /login after about $((i * 5)) seconds."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::OpenProject did not answer /login within 10 minutes."
+          docker compose -f "$COMPOSE_FILE" logs --tail 200
+          exit 1
+      - name: Run the Playwright suite
+        env:
+          E2E_DIR: ${{ inputs.e2e-dir }}
+          PLAYWRIGHT_BASE_URL: http://localhost:8080
+          E2E_ADMIN_USER: admin
+        run: |
+          set -euo pipefail
+          export E2E_ADMIN_PASSWORD="$OPENPROJECT_SEED_ADMIN_USER_PASSWORD"
+          cd "$E2E_DIR"
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npx playwright install --with-deps chromium
+          npx playwright test --trace off
+      - name: Keep the Playwright report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report-community
+          path: ${{ inputs.e2e-dir }}/playwright-report
+          if-no-files-found: ignore
+      - name: Stop OpenProject
+        if: always()
+        env:
+          COMPOSE_FILE: ${{ inputs.e2e-compose-file }}
+        run: docker compose -f "$COMPOSE_FILE" down -v || true
+
+  e2e-enterprise:
+    name: E2E Tests (Playwright, enterprise)
+    needs: route
+    # Scheduled only for an enterprise plugin, so a community plugin's run never passes the secret to a step.
+    if: needs.route.outputs.run == 'true' && inputs.e2e && needs.route.outputs.edition == 'enterprise'
+    outputs:
+      skipped: ${{ steps.key.outputs.skipped }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Fail without a pinned image
+        if: needs.route.outputs.image == ''
+        run: |
+          echo "::error::${{ inputs.openproject-image-file }} is missing or empty: the image is pinned as tag@digest, with no fallback."
+          exit 1
+      - id: key
+        name: Is the licence key available to this run
+        env:
+          HAS_KEY: ${{ secrets.OPENPROJECT_ENTERPRISE_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_KEY" = "true" ]; then
+            echo "skipped=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skipped=true" >> "$GITHUB_OUTPUT"
+          echo "SKIPPED (wiring): OPENPROJECT_ENTERPRISE_TOKEN is not available to this run" >> "$GITHUB_STEP_SUMMARY"
+          # On main the secret must exist; a fork pull request legitimately has none.
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "::error::OPENPROJECT_ENTERPRISE_TOKEN is not set for a push to main of an enterprise plugin."
+            exit 1
+          fi
+          echo "::notice::SKIPPED (wiring): OPENPROJECT_ENTERPRISE_TOKEN is not available to this run"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.key.outputs.skipped == 'false'
+        with:
+          node-version: '22'
+      - name: Start OpenProject with the plugin and the licence key
+        if: steps.key.outputs.skipped == 'false'
+        env:
+          OPENPROJECT_ENTERPRISE_TOKEN: ${{ secrets.OPENPROJECT_ENTERPRISE_TOKEN }}
+          OPENPROJECT_IMAGE: ${{ needs.route.outputs.image }}
+          COMPOSE_FILE: ${{ inputs.e2e-compose-file }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$OPENPROJECT_ENTERPRISE_TOKEN"
+          # The compose file hands the key to the container from this step's environment; it is never written to a file.
+          echo "Image: $OPENPROJECT_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          # A throwaway admin password for this run only; it is masked in the log.
+          password=$(openssl rand -base64 24 | tr -d '/+=')
+          echo "::add-mask::$password"
+          echo "OPENPROJECT_SEED_ADMIN_USER_PASSWORD=$password" >> "$GITHUB_ENV"
+          export OPENPROJECT_SEED_ADMIN_USER_PASSWORD="$password"
+          docker compose -f "$COMPOSE_FILE" up -d --build
+          for i in $(seq 1 120); do
+            if curl -sf -o /dev/null http://localhost:8080/login; then
+              echo "OpenProject answers /login after about $((i * 5)) seconds."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::OpenProject did not answer /login within 10 minutes."
+          docker compose -f "$COMPOSE_FILE" logs --tail 200
+          exit 1
+      - name: Run the Playwright suite
+        if: steps.key.outputs.skipped == 'false'
+        env:
+          E2E_DIR: ${{ inputs.e2e-dir }}
+          PLAYWRIGHT_BASE_URL: http://localhost:8080
+          E2E_ADMIN_USER: admin
+        run: |
+          set -euo pipefail
+          export E2E_ADMIN_PASSWORD="$OPENPROJECT_SEED_ADMIN_USER_PASSWORD"
+          cd "$E2E_DIR"
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npx playwright install --with-deps chromium
+          npx playwright test --trace off
+      - name: Keep the Playwright report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report-enterprise
+          path: ${{ inputs.e2e-dir }}/playwright-report
+          if-no-files-found: ignore
+      - name: Stop OpenProject
+        if: always()
+        env:
+          COMPOSE_FILE: ${{ inputs.e2e-compose-file }}
+        run: docker compose -f "$COMPOSE_FILE" down -v || true
+
+  report:
+    name: Quality Report
+    needs: [route, rubocop, syntax, ruby-tests, ruby-tests-enterprise, security, license, hydra-gates, e2e, e2e-enterprise]
+    if: always() && needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Applicable, ran and passed per leg
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          E2E_ENABLED: ${{ inputs.e2e }}
+          EDITION: ${{ needs.route.outputs.edition }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["RESULTS"])
+          legs = [
+              ("rubocop", "Ruby Quality (rubocop)", True),
+              ("syntax", "Ruby Quality (syntax)", True),
+              ("ruby-tests", "Ruby Tests (unit, community)", True),
+              ("ruby-tests-enterprise", "Ruby Tests (unit, enterprise)", os.environ["EDITION"] == "enterprise"),
+              ("security", "Security (bundler)", True),
+              ("license", "REUSE compliance", True),
+              ("hydra-gates", "Hydra Gates", True),
+              ("e2e", "E2E Tests (Playwright, community)", os.environ["E2E_ENABLED"] == "true"),
+              ("e2e-enterprise", "E2E Tests (Playwright, enterprise)", os.environ["E2E_ENABLED"] == "true" and os.environ["EDITION"] == "enterprise"),
+          ]
+          rows = ["| Leg | Applicable | Ran | Passed |", "|---|---|---|---|"]
+          failed = []
+          for job, name, applicable in legs:
+              result = needs.get(job, {}).get("result", "skipped")
+              # A leg without its licence key reports success with skipped=true: it is not counted as passed.
+              wiring = needs.get(job, {}).get("outputs", {}).get("skipped") == "true"
+              ran = result in ("success", "failure") and not wiring
+              passed = result == "success" and not wiring
+              note = " (SKIPPED, wiring)" if wiring else ""
+              rows.append(f"| {name}{note} | {'yes' if applicable else 'no'} | {'yes' if ran else 'no'} | {'yes' if passed else 'no'} |")
+              # An applicable leg that did not pass fails the report, also when it was cancelled or skipped.
+              # A wiring skip does not: the leg already failed itself where the key must exist (a push to main).
+              if applicable and not passed and not wiring:
+                  failed.append(f"{name} ({result})")
+          table = "\n".join(rows)
+          print(table)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("### Quality Report\n\n" + table + "\n")
+          if failed:
+              print("::error::Legs that did not pass: " + ", ".join(failed))
+              sys.exit(1)
+          PY
