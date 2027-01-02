@@ -119,6 +119,26 @@ class PoolBody(unittest.TestCase):
         self.assertTrue(body.startswith("Review progress (head aaaaaaaaaaaa)"))
         self.assertNotIn("review-pr abc1234", body)
 
+    def test_snapshot_promotion_accepts_promo_check_and_approves(self):
+        promo = os.path.join(self.tmp.name, "promo.txt")
+        with open(promo, "w") as f:
+            f.write("ConductionNL/x#7: 2 merged PRs into feature/refactoring: #1 #2\n")
+        files = FILES + [{"filename": "lib/B.php", "additions": 50, "deletions": 0}]
+        facts = dict(FACTS, strictness="Quick")
+        code, out, result, body = self.go(facts, files=files, extra=("--promo-check", promo),
+                                          head_ref="feature/promote/refactoring-20270102-0740")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(result["verdict"], "APPROVE")
+        self.assertIn("promo-check", body)
+
+    def test_promo_check_on_a_feature_branch_is_refused(self):
+        promo = os.path.join(self.tmp.name, "promo.txt")
+        with open(promo, "w") as f:
+            f.write("ConductionNL/x#7: 1 merged PR\n")
+        code, out, _, _ = self.go(FACTS, extra=("--promo-check", promo), head_ref="feature/promote/other-20270102-0740")
+        self.assertEqual(code, 2)
+        self.assertIn("promotion PRs only", out)
+
     def test_red_required_check_holds_instead_of_approving(self):
         code, _, result, _ = self.go(dict(FACTS, gates="ran"), runs=[run_("gates", "timed_out")])
         self.assertEqual(result["verdict"], "HOLD")
