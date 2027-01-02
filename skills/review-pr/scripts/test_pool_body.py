@@ -190,6 +190,14 @@ class PoolBody(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("not a commit of this PR", out)
 
+    def test_generated_api_description_and_newman_collection_are_not_hand_written(self):
+        for name in ("openapi.json", "openapi-full.json", "openapi-administration.json",
+                     "src/types/openapi/openapi.ts", "tests/postman/tables-app-builder.postman_collection.json"):
+            self.assertTrue(pb.EXCLUDED.search(name), name)
+        for name in ("lib/Controller/OpenApiController.php", "tests/postman/build-collection.mjs",
+                     "tests/postman/use-cases.json", "lib/Service/Resources/meta/openapi-3.1.0.json"):
+            self.assertFalse(pb.EXCLUDED.search(name), name)
+
     def test_stale_head_stops(self):
         pb.gh = fake_api(FILES, [run_("gates")])
         path = os.path.join(self.tmp.name, "f.json")
