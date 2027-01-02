@@ -471,6 +471,27 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn(f"lib/Service/Fresh.php:6 Fresh::big: NLOC > 60: {nloc(71)} (was {nloc(70)})", out)
 
+    def copy_one(self, tag="c"):
+        return php_method("copyOne", lines=1, tag=tag).replace("        return 0;", DUP_BLOCK + "        return 0;")
+
+    def test_a_clone_moved_to_another_class_is_inherited(self):
+        # launchpad#5310: a class split moved a method whose body was already
+        # duplicated in another mapper, and the moved copy counted as a new clone.
+        self.with_twin_on_base()
+        self.edit(self.copy_one(), "")
+        self.add_class([self.copy_one()])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("moved (it was already duplicated at the base)", out.split("inherited, not counted")[1])
+        self.assertIn("1 duplicated fragment(s) moved, already duplicated at the base", out)
+
+    def test_a_third_copy_of_a_clone_that_existed_at_the_base_is_new(self):
+        self.with_twin_on_base()
+        self.add_class([self.copy_one(tag="z")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("duplicated fragment of 6+ lines", out.split("inherited, not counted")[0])
+
     def test_a_new_unit_does_not_borrow_a_departed_unit_of_another_name(self):
         self.edit(php_method("big", lines=70, tag="a"), "")
         self.add_class([php_method("other", lines=70, tag="a")])
