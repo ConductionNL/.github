@@ -1970,6 +1970,25 @@ def is_constructor(lang, name):
     return lang == "php" and name.rsplit("::", 1)[-1] == "__construct"
 
 
+OVERRIDE_ATTRIBUTE = re.compile(r"#\[\s*\\?Override\s*[\],(]")
+
+
+def overrides_a_parent(lang, lines, start):
+    """True for a PHP method marked #[Override]: its parameters are the parent's signature, not a choice.
+
+    Looks at the lines between the previous statement and the function line (attributes, a docblock), so an
+    attribute of an earlier method never counts. `start` is the unit's 1-based first line."""
+    if lang != "php":
+        return False
+    for line in reversed(lines[:max(start - 1, 0)]):
+        text = line.strip()
+        if OVERRIDE_ATTRIBUTE.search(text):
+            return True
+        if text.endswith(("}", ";", "{")):
+            return False
+    return False
+
+
 PHP_TYPE_LINE = re.compile(r"^\s*(?:(?:final|abstract|readonly)\s+)*(?:class|interface|trait|enum)\b")
 
 
@@ -2048,7 +2067,15 @@ def cmd_ratchet(args, lizard, jscpd_exe):
                     # A constructor's parameters are its injected dependencies: a note, never blocking.
                     # The report and the floor still count them.
                     if touched:
-                        notes.append({"file": rel, "line": u["start"], "unit": u["name"], "value": u[key]})
+                        notes.append({"file": rel, "line": u["start"], "unit": u["name"], "value": u[key],
+                                      "why": "constructor", "reason": "injected dependencies"})
+                    continue
+                if key == "params" and overrides_a_parent(lang, head_lines, u["start"]):
+                    # An #[Override] method's parameters are its interface's or parent's signature: a note, never
+                    # blocking. Its NLOC and McCabe still count.
+                    if touched:
+                        notes.append({"file": rel, "line": u["start"], "unit": u["name"], "value": u[key],
+                                      "why": "#[Override] method", "reason": "the signature it overrides"})
                     continue
                 f = {"file": rel, "line": u["start"], "unit": u["name"], "metric": key,
                      "value": u[key], "rule": labels[key],
@@ -2087,8 +2114,8 @@ def cmd_ratchet(args, lizard, jscpd_exe):
         extra = f", same as {f['other']}" if f.get("other") else ""
         print(f"  {f['file']}:{f['line']} {f['unit']}: {f['rule']}: {f['value']}{was}{extra}")
     for f in notes:
-        print(f"  note (not blocking): {f['file']}:{f['line']} {f['unit']}: constructor with {f['value']} parameters "
-              f"(injected dependencies)")
+        print(f"  note (not blocking): {f['file']}:{f['line']} {f['unit']}: {f['why']} with {f['value']} parameters "
+              f"({f['reason']})")
     if inherited:
         print(f"  inherited, not counted: {len(inherited)} finding(s) on units this change did not touch "
               f"or did not make worse")
