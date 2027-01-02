@@ -7943,6 +7943,15 @@ jobs:
               --admin-user admin \
               --admin-pass admin
           fi
+          # Background jobs run from the command line, never from the browser.
+          # In the default AJAX mode every page load can fire `GET /cron.php`
+          # (30 times, 300 to 888 ms each, in the integriq beta.24 budget run),
+          # which lands inside the ADR-124 page-budget measurement and can
+          # leave the floor page "not usable" while a cron request is pending.
+          # The step before the suite runs the jobs that are due once, so a
+          # spec that relies on a background job having run still finds it
+          # done; a spec that needs one later runs `php cron.php` itself.
+          php occ background:cron
           # A REQUIRED additional app that does not enable is an ENVIRONMENT
           # failure, and it must not be allowed to resurface as APPLICATION
           # failures. It used to: `|| echo "::warning::…, continuing"` let the
@@ -9004,6 +9013,16 @@ jobs:
             exit "$SEED_RC"
           fi
           echo "Seed command completed (exit 0)."
+
+      # Nextcloud runs in cron mode here (see Install Nextcloud), so nothing
+      # runs a background job unless we do. Run the jobs that are due once,
+      # after the seed, so specs and the page budget see the same server
+      # state as before without a browser-triggered `cron.php` in the loads.
+      - name: Run due background jobs
+        if: ${{ inputs.e2e-server != 'none' }}
+        run: |
+          cd server
+          php cron.php || echo "::warning::php cron.php exited non-zero; continuing"
 
       # `e2e-blocking: false` makes THIS step, and only this step, non-fatal:
       # failing tests leave the job green, so the report has to be told. The
