@@ -188,5 +188,60 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(len(render.weekly_cron('dossiq').split()), 5)
 
 
+class PinCheckTest(unittest.TestCase):
+    OLD = 'b' * 40
+    NEW = 'c' * 40
+
+    def app_dir(self, pin):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, 'ci.yml'), 'w', encoding='utf-8') as fh:
+            fh.write(f'jobs:\n  quality:\n    uses: ConductionNL/.github/.github/workflows/quality.yml@{pin}\n')
+        return d
+
+    def test_an_older_run_pin_is_a_rollback(self):
+        d = self.app_dir(self.NEW)
+        found = render.rollback(d, self.OLD, '.', is_ancestor=lambda r, a, b: (a, b) == (self.OLD, self.NEW),
+                                is_unknown=lambda r, sha: False)
+        self.assertEqual(found, self.NEW)
+
+    def test_a_newer_run_pin_is_not_a_rollback(self):
+        d = self.app_dir(self.OLD)
+        found = render.rollback(d, self.NEW, '.', is_ancestor=lambda r, a, b: False, is_unknown=lambda r, sha: False)
+        self.assertIsNone(found)
+
+    def test_the_same_pin_is_not_a_rollback(self):
+        d = self.app_dir(self.NEW)
+        self.assertIsNone(render.rollback(d, self.NEW, '.', is_ancestor=lambda r, a, b: True, is_unknown=lambda r, sha: True))
+
+    def test_an_app_pin_the_checkout_has_never_seen_counts_as_newer(self):
+        d = self.app_dir(self.NEW)
+        found = render.rollback(d, self.OLD, '.', is_ancestor=lambda r, a, b: False, is_unknown=lambda r, sha: True)
+        self.assertEqual(found, self.NEW)
+
+    def test_an_app_without_a_synced_ci_is_never_skipped(self):
+        self.assertIsNone(render.rollback(tempfile.mkdtemp(), self.OLD, '.'))
+
+    def test_the_cli_skips_and_writes_nothing_for_a_rollback(self):
+        import io
+        import contextlib
+        import subprocess
+        repo = tempfile.mkdtemp()
+        env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+        subprocess.run(['git', 'init', '-q', repo], check=True)
+        shas = []
+        for n in range(2):
+            subprocess.run(['git', '-C', repo, 'commit', '-q', '--allow-empty', '-m', str(n)], check=True, env=env)
+            shas.append(subprocess.run(['git', '-C', repo, 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip())
+        existing = self.app_dir(shas[1])
+        out = os.path.join(tempfile.mkdtemp(), 'out')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = render.main(['--config', os.path.join(HERE, 'dossiq.workflow-sync.yml'), '--pin', shas[0],
+                                '--out', out, '--existing', existing, '--checkout', repo])
+        self.assertEqual(code, 0)
+        self.assertEqual(buf.getvalue().strip(), f'skip pin {shas[0]} is older than the app pin {shas[1]}')
+        self.assertFalse(os.path.exists(out))
+
+
 if __name__ == '__main__':
     unittest.main()

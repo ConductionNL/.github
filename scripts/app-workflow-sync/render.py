@@ -9,6 +9,9 @@ Writes ci.yml, release.yml, mirror.yml and resolve-review-threads.yml into
 one line per retired workflow file the sync would delete there (`RETIRED`,
 today issue-triage.yml, unless the config's `keep:` list names it), and exits 0.
 An app's own workflows are never deleted, whether or not they are on `keep:`.
+With --existing and --checkout (the .github checkout), an app whose ci.yml already
+calls a newer `.github` commit than --pin is skipped: the script prints one line
+`skip pin <pin> is older than the app pin <its pin>`, writes nothing and exits 0.
 
 The config (the app's .github/workflow-sync.yml) holds facts only:
 
@@ -24,6 +27,7 @@ import argparse
 import hashlib
 import os
 import re
+import subprocess
 import sys
 
 import yaml
@@ -123,16 +127,64 @@ def deletions(existing_dir, keep):
     return [n for n in RETIRED if n in present and n not in keep]
 
 
+PIN_RE = re.compile(r'ConductionNL/\.github/\.github/workflows/[\w.-]+\.yml@([0-9a-f]{40})')
+
+
+def app_pin(existing_dir):
+    """The `.github` commit the app's synced ci.yml calls today, or None (no ci.yml or no pin)."""
+    path = os.path.join(existing_dir, 'ci.yml')
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding='utf-8') as fh:
+        found = PIN_RE.search(fh.read())
+    return found.group(1) if found else None
+
+
+def git_ancestor(repo, older, newer):
+    """True when `older` is an ancestor of `newer` in the checkout; False when it is not or a commit is unknown."""
+    if older == newer:
+        return False
+    done = subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', older, newer],
+                          capture_output=True, check=False)
+    return done.returncode == 0
+
+
+def unknown_commit(repo, sha):
+    """True when the checkout does not hold the commit (so it is newer than the run's checkout)."""
+    done = subprocess.run(['git', '-C', repo, 'cat-file', '-e', sha + '^{commit}'], capture_output=True, check=False)
+    return done.returncode != 0
+
+
+def rollback(existing_dir, pin, repo, is_ancestor=git_ancestor, is_unknown=unknown_commit):
+    """The app's current pin when writing `pin` would roll it back, else None.
+
+    A rollback is an app pin that the run's pin is an ancestor of, or one the
+    run's checkout has never seen (it was made after this run's commit).
+    """
+    current = app_pin(existing_dir)
+    if current is None or current == pin:
+        return None
+    if is_unknown(repo, current) or is_ancestor(repo, pin, current):
+        return current
+    return None
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument('--config', required=True)
     p.add_argument('--pin', required=True)
     p.add_argument('--out', required=True)
     p.add_argument('--existing')
+    p.add_argument('--checkout', help='the .github checkout, for the pin comparison (with --existing)')
     a = p.parse_args(argv)
     with open(a.config, encoding='utf-8') as fh:
         config = yaml.safe_load(fh) or {}
     files = render(config, a.pin)
+    if a.existing and a.checkout:
+        newer = rollback(a.existing, a.pin, a.checkout)
+        if newer:
+            print(f'skip pin {a.pin} is older than the app pin {newer}')
+            return 0
     os.makedirs(a.out, exist_ok=True)
     for name, text in files.items():
         with open(os.path.join(a.out, name), 'w', encoding='utf-8') as fh:
