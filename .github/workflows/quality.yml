@@ -458,6 +458,22 @@ on:
         required: false
         type: string
         default: "[]"
+      e2e-browser-cron:
+        description: |
+          Let Nextcloud's browser-triggered (AJAX) cron run in the Playwright job.
+          Default false: the job switches Nextcloud to system cron mode
+          (`occ background:cron`), so the browser never fires `GET /cron.php`
+          during a page load. With AJAX cron on, background jobs fire during the
+          ADR-124 page-budget measurement and add 300-900 ms requests to the page
+          (integriq beta.24: 30 cron.php calls, one pending on the floor page).
+          Background jobs still run: the job executes `php cron.php` once after
+          Nextcloud is installed and the apps are enabled, and a spec or seed that
+          needs more can run `php occ background-job:worker` or `php cron.php`
+          itself. Set true only for an app whose specs depend on the browser
+          triggering jobs.
+        required: false
+        type: boolean
+        default: false
       e2e-skip-blocking:
         description: "Make the E2E skip-discipline check a hard failure for this app. It reads the RUN's Playwright report — the only place a runtime `test.skip(cond, reason)` is visible — and reports three things: a spec file that executed ZERO tests, a skip deferring to a deploy state CI itself decides ('not deployed', 'deploy drift', 'predates'), and a skip carrying no reason. A skip naming a genuinely absent optional app or external service is allowed. Default false because eight apps carry findings today (measured 2026-08-24: 298/3210 tests skipped fleet-wide, 27 zero-test spec files) and a gate that turns them all red at once is a gate nobody can turn on — same reasoning as check-code-blocking. Flip it per app once that app is worked down; it can then only stay clean. Whether the E2E suite's own failures fail the Quality Report is `e2e-blocking`, a different switch."
         required: false
@@ -7995,6 +8011,19 @@ jobs:
               php occ app:enable "$name" || echo "::warning::e2e-additional-apps: '$name' did not enable; the specs that need it will fail."
             done
           fi
+
+      # Page budgets are measured without browser-triggered cron. AJAX cron makes
+      # the browser request /cron.php during page loads; those requests (300-900 ms)
+      # land in the measured window and the floor page was once reported unusable
+      # on a pending cron.php. System cron mode stops that; one `php cron.php`
+      # run keeps the jobs the install and app enables queued from staying
+      # pending. Opt out with `e2e-browser-cron: true`.
+      - name: Switch Nextcloud to system cron
+        if: ${{ inputs.e2e-server != 'none' && !inputs.e2e-browser-cron }}
+        run: |
+          cd server
+          php occ background:cron
+          php cron.php || echo "::warning::php cron.php exited non-zero; the first jobs stay queued for the specs."
 
       # ── Give Nextcloud a cache backend ────────────────────────────────────
       #
