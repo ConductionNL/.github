@@ -139,4 +139,24 @@ else
 fi
 rm -f "$S"
 
-echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing), knowledge $(git -C "$K" log -1 --format=%h 2>/dev/null || echo missing)"
+# 10. A Docker daemon for the workspace-demo setups (ConductionNL/.github#1351). The client and dockerd are in the
+#     image but nothing starts the daemon, so `./demo build` failed on a missing /var/run/docker.sock. Started in the
+#     background with the session's proxy environment (image pulls go through the agent proxy); idempotent: a daemon
+#     that already answers is left alone. Measured 29 Dec 2026: ready in about 10 seconds, overlayfs on cgroup v1.
+DOCKER="no daemon"
+if command -v dockerd >/dev/null 2>&1; then
+	if ! docker info >/dev/null 2>&1; then
+		nohup dockerd >/var/log/dockerd.log 2>&1 &
+		echo $! >/var/run/dockerd-setup.pid
+		for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+	fi
+	if docker info >/dev/null 2>&1; then
+		DOCKER="docker $(docker info --format '{{.ServerVersion}}' 2>/dev/null)"
+	else
+		DOCKER="docker not available: dockerd did not start ($(tail -1 /var/log/dockerd.log 2>/dev/null | cut -c1-160))"
+	fi
+else
+	DOCKER="docker not available: dockerd is not installed in this image"
+fi
+
+echo "setup: php $(php -r 'echo PHP_VERSION;'), $(ls -d /opt/nextcloud-35 2>/dev/null || echo 'no nextcloud'), gitleaks $(command -v gitleaks || echo missing), knowledge $(git -C "$K" log -1 --format=%h 2>/dev/null || echo missing), $DOCKER"
