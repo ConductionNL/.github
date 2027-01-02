@@ -379,6 +379,32 @@ class Ratchet(unittest.TestCase):
         self.assertNotIn("__construct: 5 or more parameters", out)
         self.assertIn("FAIL: 1 finding(s)", out)
 
+    def test_a_wide_override_is_a_note_and_a_wide_method_without_it_is_not(self):
+        override = "    #[\\Override]\n" + php_method("check", params=6, tag="o")
+        self.add_class([php_method("wide", params=6, tag="w"), override])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::wide: 5 or more parameters: 6", out)
+        self.assertIn("Fresh::check: #[Override] method with 6 parameters (the signature it overrides)", out)
+        self.assertNotIn("check: 5 or more parameters", out)
+        self.assertIn("FAIL: 1 finding(s)", out)
+
+    def test_an_override_alone_passes_but_its_length_still_blocks(self):
+        self.add_class(["    #[Override]\n" + php_method("check", params=6, tag="o")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.add_class(["    #[Override]\n" + php_method("check", lines=62, params=6, tag="o")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"Fresh::check: NLOC > 60: {nloc(62)}", out)
+        self.assertNotIn("check: 5 or more parameters", out)
+
+    def test_an_earlier_methods_override_does_not_carry_over(self):
+        self.add_class(["    #[Override]\n" + php_method("first", tag="a"), php_method("wide", params=6, tag="w")])
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Fresh::wide: 5 or more parameters: 6", out)
+
     def test_a_shared_use_list_is_not_a_new_clone(self):
         uses = "".join(f"use OCA\\Fx\\Model\\Thing{i}Mapper;\n" for i in range(12))
         def with_uses(name, tag):
