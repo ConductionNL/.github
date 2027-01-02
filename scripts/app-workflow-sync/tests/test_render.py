@@ -96,11 +96,19 @@ class RenderTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             render.render(cfg, PIN)
 
-    def test_deletions_spare_callers_and_keep_list(self):
+    def test_deletions_spare_callers_app_workflows_and_the_keep_list(self):
         with tempfile.TemporaryDirectory() as d:
-            for n in ('ci.yml', 'code-quality.yml', 'l10n.yml', 'packages.yml', 'README.md'):
+            for n in ('ci.yml', 'code-quality.yml', 'l10n.yml', 'packages.yml', 'README.md',
+                      'shacl-conformance.yml', 'einvoice-conformance.yml'):
                 open(os.path.join(d, n), 'w').close()
-            self.assertEqual(render.deletions(d, ['packages.yml']), ['code-quality.yml', 'l10n.yml'])
+            self.assertEqual(render.deletions(d, ['packages.yml']), [])
+
+    def test_the_retired_triage_file_is_the_only_deletion(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ('ci.yml', 'issue-triage.yml', 'shacl-conformance.yml', 'einvoice-conformance.yml'):
+                open(os.path.join(d, n), 'w').close()
+            self.assertEqual(render.deletions(d, []), ['issue-triage.yml'])
+            self.assertEqual(render.deletions(d, ['shacl-conformance.yml']), ['issue-triage.yml'])
 
     def test_triage_job_calls_issue_triage_at_the_pin(self):
         on = self.ci[True]

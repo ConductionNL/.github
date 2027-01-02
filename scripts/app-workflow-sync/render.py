@@ -6,8 +6,9 @@
 
 Writes ci.yml, release.yml, mirror.yml and resolve-review-threads.yml into
 --out. With --existing, prints
-one line per workflow file the sync would delete there (every file that is not
-one of the callers and not on the config's `keep:` list), and exits 0.
+one line per retired workflow file the sync would delete there (`RETIRED`,
+today issue-triage.yml, unless the config's `keep:` list names it), and exits 0.
+An app's own workflows are never deleted, whether or not they are on `keep:`.
 
 The config (the app's .github/workflow-sync.yml) holds facts only:
 
@@ -32,6 +33,9 @@ TEMPLATES = os.path.join(HERE, '..', '..', 'templates', 'app-workflows')
 CALLERS = ('ci.yml', 'release.yml', 'mirror.yml', 'resolve-review-threads.yml')
 CHECKS_KEYS = {'php-version', 'codeql-languages', 'l10n'}
 TRIAGE_KEYS = {'app-name', 'project-number', 'project-owner'}
+# The only files the sync deletes: workflows it once owned and has retired.
+# An app's own workflow (conformance or speed checks) is never listed here.
+RETIRED = ('issue-triage.yml',)
 
 
 def with_block(mapping, indent):
@@ -115,8 +119,8 @@ def render(config, pin):
 
 def deletions(existing_dir, keep):
     keep = set(keep or [])
-    names = sorted(n for n in os.listdir(existing_dir) if n.endswith(('.yml', '.yaml')))
-    return [n for n in names if n not in CALLERS and n not in keep]
+    present = set(os.listdir(existing_dir))
+    return [n for n in RETIRED if n in present and n not in keep]
 
 
 def main(argv=None):
