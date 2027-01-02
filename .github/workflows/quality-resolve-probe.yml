@@ -201,6 +201,10 @@ jobs:
       - name: "Assert the release wait passes on green, fails on red and names the base"
         run: python3 scripts/test-release-wait.py .github/workflows/release.yml
 
+      # ConductionNL/launchpad#4763: a package without a migration class must not be released.
+      - name: "Assert the release refuses a package that lacks a migration class"
+        run: python3 scripts/test-release-migration-check.py
+
   consolidated-tool-legs:
     name: "A consolidated tool family cannot swallow a failure"
     runs-on: ubuntu-latest

@@ -1779,6 +1779,32 @@ jobs:
 
           echo "✓ Package vendor directory verified"
 
+      # A tarball without one of its migration classes installs as "Could not
+      # resolve ...Migration\Version...! Class can not be instantiated"
+      # (ConductionNL/launchpad#4763). Compare against the source tree before
+      # anything is signed or published.
+      - name: Every migration in the source is in the package
+        env:
+          APP_NAME: ${{ inputs.app-name }}
+        run: |
+          missing=0
+          count=0
+          for src in lib/Migration/Version*.php; do
+            [ -e "$src" ] || continue
+            count=$((count + 1))
+            packaged="package/${APP_NAME}/${src}"
+            class="$(basename "$src" .php)"
+            if [ ! -f "$packaged" ]; then
+              echo "::error::${src} is missing from the package"
+              missing=1
+            elif ! grep -Eq "^[[:space:]]*(final[[:space:]]+|abstract[[:space:]]+)?class[[:space:]]+${class}([[:space:]]|$)" "$packaged"; then
+              echo "::error::${packaged} does not declare class ${class}"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          echo "✓ ${count} migration file(s) are in the package"
+
       # ── Sign & Release ──
 
       - name: Prepare signing credentials
