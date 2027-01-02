@@ -90,15 +90,22 @@ jobs:
     uses: ConductionNL/.github/.github/workflows/issue-keywords.yml@@@PIN@@
 
   checks:
+    # The ceiling for the orchestrator's legs; each leg asks for less where it
+    # can. contents/packages write is for the docs deploy, id-token for Scorecard.
     # A draft pull request runs no CI (ADR-144).
     if: github.event_name != 'issues' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     permissions:
-      contents: read
+      contents: write
+      packages: write
       security-events: write
+      id-token: write
       actions: read
     uses: ConductionNL/.github/.github/workflows/ci.yml@@@PIN@@
     with:
 @@CHECKS_WITH@@
+    secrets:
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
 
   # @@TRIAGE_BEGIN@@
   # Issue triage: a new or relabelled issue, or a manual run that asks for the

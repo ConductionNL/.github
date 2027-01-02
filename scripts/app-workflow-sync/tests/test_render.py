@@ -96,11 +96,41 @@ class RenderTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             render.render(cfg, PIN)
 
+    def test_every_checks_key_is_an_orchestrator_input(self):
+        path = os.path.join(HERE, '..', '..', '..', '.github', 'workflows', 'ci.yml')
+        with open(path, encoding='utf-8') as fh:
+            inputs = yaml.safe_load(fh)[True]['workflow_call']['inputs']
+        self.assertEqual(render.CHECKS_KEYS | {'app-name'}, set(inputs))
+
+    def test_spec_validation_and_extra_checks_pass_through(self):
+        cfg = load('dossiq.workflow-sync.yml')
+        cfg['checks']['spec-validation'] = True
+        cfg['checks']['extra-checks'] = ['check:manifest', 'check:registers']
+        w = yaml.safe_load(render.render(cfg, PIN)['ci.yml'])['jobs']['checks']['with']
+        self.assertIs(w['spec-validation'], True)
+        self.assertEqual(w['extra-checks'], '["check:manifest", "check:registers"]')
+
+    def test_checks_get_only_the_docs_secrets(self):
+        # Never `secrets: inherit`: that would hand the signing and appstore keys to every leg.
+        self.assertEqual(sorted(self.ci['jobs']['checks']['secrets']), ['CF_ACCOUNT_ID', 'CF_API_TOKEN'])
+
+    def test_rejects_extra_checks_that_are_not_script_names(self):
+        cfg = load('dossiq.workflow-sync.yml')
+        cfg['checks']['extra-checks'] = ['']
+        with self.assertRaises(ValueError):
+            render.render(cfg, PIN)
+
     def test_deletions_spare_callers_and_keep_list(self):
         with tempfile.TemporaryDirectory() as d:
             for n in ('ci.yml', 'code-quality.yml', 'l10n.yml', 'packages.yml', 'README.md'):
                 open(os.path.join(d, n), 'w').close()
             self.assertEqual(render.deletions(d, ['packages.yml']), ['code-quality.yml', 'l10n.yml'])
+
+    def test_deletions_never_touch_backport(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ('ci.yml', 'backport.yml', 'codeql.yml'):
+                open(os.path.join(d, n), 'w').close()
+            self.assertEqual(render.deletions(d, []), ['codeql.yml'])
 
     def test_triage_job_calls_issue_triage_at_the_pin(self):
         on = self.ci[True]
