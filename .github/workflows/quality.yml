@@ -302,6 +302,11 @@ on:
         required: false
         type: boolean
         default: true
+      newman-redis:
+        description: "Run a Redis service in the Newman job and point `memcache.distributed` and `memcache.locking` at it before the seed, so the eight `php -S` workers share one distributed cache. Default false: the distributed cache follows `memcache.local` (APCu), which every `php -S` worker holds for itself, so a value one worker caches (OpenRegister's relation index, for one) is rebuilt by the next worker and the `[budget]` readings measure that rebuild. A php-fpm deployment shares APCu across its workers, so production does not pay it. `memcache.local` stays on APCu either way."
+        required: false
+        type: boolean
+        default: false
       enable-playwright:
         description: "Run Playwright E2E browser tests against Nextcloud server"
         required: false
@@ -6901,6 +6906,17 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
+      redis:
+        # Only with `newman-redis`. The tag is pinned, never `latest`; the same
+        # image as the Playwright job's `e2e-redis` service.
+        image: ${{ inputs.newman-redis && 'redis:7.4.9-alpine' || '' }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
 
     steps:
       - name: Checkout Nextcloud server
@@ -6941,7 +6957,7 @@ jobs:
           # budget, Nextcloud's own GET /ocs/v2.php/cloud/user at 321 ms; the
           # same red [budget]-only result in dossiq and keepiq. The budget
           # values are not touched: the server under them was misconfigured.
-          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json, apcu
+          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, zip, gd, curl, xml, json, apcu${{ inputs.newman-redis && ', redis' || '' }}
           ini-values: apc.enable_cli=1, opcache.memory_consumption=256, opcache.interned_strings_buffer=16, opcache.max_accelerated_files=20000, opcache.revalidate_freq=0
           tools: composer:v2
 
@@ -7039,17 +7055,37 @@ jobs:
           fi
 
       # Same step as the Playwright job's "Configure the Nextcloud cache
-      # backend", without the Redis option: `memcache.local` on APCu, and the
+      # backend": `memcache.local` on APCu. Without `newman-redis` the
       # distributed cache follows it (Nextcloud uses the local class when
-      # `memcache.distributed` is unset). Fails loudly when APCu is missing,
-      # because a run without a cache is exactly what this step removes.
+      # `memcache.distributed` is unset), so each of the eight `php -S` workers
+      # keeps its own. With it, `memcache.distributed` and `memcache.locking`
+      # go to the Redis service, which every worker and `occ` share. Measured
+      # on Nextcloud 35 with OpenRegister and Pipelinq (.github#1384): an
+      # object DELETE took 570-800 ms on eight workers against 150-165 ms on
+      # one, because each worker rebuilt OpenRegister's relation index in
+      # its own distributed cache. Fails loudly when APCu is missing, or when
+      # Redis is asked for and does not answer, because a run without the
+      # cache it was given is exactly what this step removes.
       - name: Configure the Nextcloud cache backend
+        env:
+          NEWMAN_REDIS: ${{ inputs.newman-redis }}
         run: |
           cd server
           php -r 'exit(extension_loaded("apcu") && ini_get("apc.enabled") ? 0 : 1);' \
             || { echo "::error::apcu is not loaded/enabled for the CLI SAPI; php -S would run without a cache and every Newman request would rebuild Nextcloud's local cache."; exit 1; }
           php occ config:system:set memcache.local --value '\OC\Memcache\APCu'
           php occ config:system:get memcache.local
+          if [ "$NEWMAN_REDIS" = "true" ]; then
+            # shellcheck disable=SC2016 # PHP source, not shell
+            php -r '$r = new Redis(); exit($r->connect("127.0.0.1", 6379, 5) && $r->ping() ? 0 : 1);' \
+              || { echo "::error::newman-redis is on, but the Redis service at 127.0.0.1:6379 does not answer PING from PHP."; exit 1; }
+            php occ config:system:set redis host --value '127.0.0.1'
+            php occ config:system:set redis port --value 6379 --type integer
+            php occ config:system:set memcache.distributed --value '\OC\Memcache\Redis'
+            php occ config:system:set memcache.locking --value '\OC\Memcache\Redis'
+            php occ config:system:get memcache.distributed
+            php occ config:system:get memcache.locking
+          fi
 
       # NO SKELETON FILES FOR TEST USERS. Nextcloud copies core/skeleton (and
       # the Templates folder) into a user's home on that user's FIRST request,
