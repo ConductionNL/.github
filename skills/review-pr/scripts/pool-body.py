@@ -41,7 +41,12 @@ GREEN = {"success", "skipped", "neutral"}
 RED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"}
 SPLIT_LINES = 1000
 ACROSS_RUNS_BEFORE = "2026-12-30T20:00:00Z"
-PROMOTION_HEAD = re.compile(r"^(development|beta|feature/(test-coverage|performance|refactoring))$")
+# A stream branch, or the frozen snapshot of one that the promotions open from (the same form as SNAPSHOT in
+# bin/review-queue.py on openregister's state branch: feature/promote/<stream>-<YYYYMMDD>-<HHMM>).
+PROMOTION_HEAD = re.compile(
+    r"^(development|beta|feature/(test-coverage|performance|refactoring)"
+    r"|feature/promote/(test-coverage|performance|refactoring)-\d{8}-\d{4})$"
+)
 STABLE_BASE = re.compile(r"^(main|stable\d*|stable/.+|release/.+)$")
 
 # Claims a session cannot back by what it read: they describe the whole PR, the whole base or the future.

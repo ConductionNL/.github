@@ -112,8 +112,9 @@ not a promotion PR, do not review it line by line. Write `verdict: "CHANGES"` wi
 that gives the count, asks for a split, and proposes one from the file list (group the
 files into steps of at most 1,000 hand-written lines each, in an order that builds). Older
 PRs and promotion PRs are reviewed at Thorough across runs (§7). A promotion PR is one
-whose base is `main` or a stable branch and whose head is `development`, `beta` or a
-`feature/*` stream branch.
+whose base is `main` or a stable branch and whose head is `development`, `beta`, a
+`feature/*` stream branch, or a frozen snapshot of one
+(`feature/promote/<stream>-<YYYYMMDD>-<HHMM>`, the branch the promotions are opened from).
 
 ---
 
