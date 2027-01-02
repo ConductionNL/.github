@@ -36,7 +36,11 @@ EXCLUDED = re.compile(
     r"|(^|/)sigrid[^/]*\.ya?ml$|^tools/sig/deptrac/areas\.yaml$|(^|/)l10n/"
     r"|baseline[^/]*\.(xml|neon|json|txt)$|(^|/)\.phpcs-baseline"
     r"|(^|/)__snapshots__/|\.snap$|-snapshots/"
-    r"|^js/|^dist/|(^|/)dist/")
+    r"|^js/|^dist/|(^|/)dist/"
+    # Generated from the code: the OpenAPI description and its TypeScript types (openapi-extractor), and the Newman
+    # collection built by tests/postman/build-collection.mjs (Ruben, 2 Jan 2027: counting them forced split requests on
+    # Tables PRs whose hand-written part was small).
+    r"|(^|/)openapi(-[a-z]+)?\.json$|(^|/)src/types/openapi/|\.postman_collection\.json$")
 GREEN = {"success", "skipped", "neutral"}
 RED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"}
 SPLIT_LINES = 1000
