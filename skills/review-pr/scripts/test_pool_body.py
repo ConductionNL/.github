@@ -13,10 +13,13 @@ spec.loader.exec_module(pb)
 
 HEAD = "a" * 40
 FIX = "b" * 40
+BASE = "d" * 40
 
 
-def fake_api(files, runs, required=("gates",), created="2027-01-01T10:00:00Z", head_ref="feature/1/x", base="main"):
-    pr = {"head": {"sha": HEAD, "ref": head_ref}, "base": {"ref": base}, "created_at": created}
+def fake_api(files, runs, required=("gates",), created="2027-01-01T10:00:00Z", head_ref="feature/1/x", base="main",
+             base_runs=None):
+    pr = {"head": {"sha": HEAD, "ref": head_ref}, "base": {"ref": base, "repo": {"full_name": "ConductionNL/x"}},
+          "created_at": created}
 
     def gh(path):
         if path.endswith("/pulls/7"):
@@ -26,6 +29,12 @@ def fake_api(files, runs, required=("gates",), created="2027-01-01T10:00:00Z", h
         if "/rules/branches/" in path:
             return [{"type": "required_status_checks",
                      "parameters": {"required_status_checks": [{"context": c} for c in required]}}]
+        if "/branches/" in path:
+            if base_runs is None:
+                raise RuntimeError("HTTP 403")
+            return {"commit": {"sha": BASE}}
+        if f"/commits/{BASE}/check-runs" in path:
+            return {"check_runs": base_runs}
         if "/check-runs" in path:
             return {"check_runs": runs}
         if path.endswith("/status"):
@@ -114,6 +123,33 @@ class PoolBody(unittest.TestCase):
         code, _, result, _ = self.go(dict(FACTS, gates="ran"), runs=[run_("gates", "timed_out")])
         self.assertEqual(result["verdict"], "HOLD")
         self.assertIn("gates", result["reason"])
+
+    def test_red_check_also_red_on_the_base_head_approves_and_shows_the_source(self):
+        code, _, result, body = self.go(dict(FACTS, gates="ran"), runs=[run_("gates", "failure")],
+                                        base_runs=[run_("gates", "failure")])
+        self.assertEqual(result["verdict"], "APPROVE")
+        self.assertEqual(result["inherited_red"], ["gates"])
+        self.assertEqual(result["base_head"], BASE)
+        self.assertIn(f"`gates` on the base head `main` {BASE[:12]}: red (conclusion `failure`, "
+                      f"GET repos/ConductionNL/x/commits/{BASE}/check-runs)", body)
+        self.assertIn("red on the base head too", body)
+
+    def test_red_check_green_on_the_base_head_holds(self):
+        code, _, result, body = self.go(dict(FACTS, gates="ran"), runs=[run_("gates", "failure")],
+                                        base_runs=[run_("gates", "success")])
+        self.assertEqual(result["verdict"], "HOLD")
+        self.assertIn("not red on the base head", result["reason"])
+        self.assertIn(f"`gates` on the base head `main` {BASE[:12]}: green", body)
+
+    def test_red_check_with_an_unreadable_base_holds(self):
+        code, _, result, body = self.go(dict(FACTS, gates="ran"), runs=[run_("gates", "failure")])
+        self.assertEqual(result["verdict"], "HOLD")
+        self.assertIn("could not be read", result["reason"])
+        self.assertIn("could not be read (HTTP 403)", body)
+
+    def test_red_check_missing_on_the_base_head_holds(self):
+        code, _, result, _ = self.go(dict(FACTS, gates="ran"), runs=[run_("gates", "failure")], base_runs=[])
+        self.assertEqual(result["verdict"], "HOLD")
 
     def test_red_check_with_a_blocker_is_changes(self):
         facts = dict(FACTS, gates="ran", findings=[{"severity": "🔴", "text": "Null dereference in export()."}])

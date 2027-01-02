@@ -653,8 +653,8 @@ case, one closing comment; it never gets a verdict.
 and found in `facts.json`, then run `scripts/pool-body.py` as in
 [references/pool-mode.md](references/pool-mode.md) §6-7: it reads the PR's files and
 required checks from the API, derives the verdict (`APPROVE`, `CHANGES`, `FIXED`,
-`PROGRESS` or `HOLD`; never `APPROVE` over an unread hand-written file or a red required
-check) and writes `body.md` with the marker line, or `hold.md` when nothing is posted.
+`PROGRESS` or `HOLD`; never `APPROVE` over an unread hand-written file, or over a red
+required check unless that check is red on the base head too) and writes `body.md` with the marker line, or `hold.md` when nothing is posted.
 
 Determine event type based on `{STRICTNESS_MODE}` (full rules in [references/strictness-modes.md](references/strictness-modes.md)):
 

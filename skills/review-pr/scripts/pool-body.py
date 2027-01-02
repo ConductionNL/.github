@@ -116,39 +116,63 @@ def lint(facts):
     return problems
 
 
-def check_state(o, r, base, head):
-    """{name: green|red|pending} for the base branch's required checks on exactly this head."""
-    rules = gh(f"repos/{o}/{r}/rules/branches/{base}")
-    required = sorted({c["context"] for rule in rules if rule.get("type") == "required_status_checks"
-                       for c in rule.get("parameters", {}).get("required_status_checks", [])})
-    runs = gh(f"repos/{o}/{r}/commits/{head}/check-runs?per_page=100")
+def states_on(o, r, sha, names):
+    """{name: (green|red|pending|missing, conclusion)} for the named checks on exactly this commit."""
+    runs = gh(f"repos/{o}/{r}/commits/{sha}/check-runs?per_page=100")
     runs = runs.get("check_runs", []) if isinstance(runs, dict) else runs
     latest = {}
     for run in runs:
         key = run.get("started_at") or ""
         if run["name"] not in latest or key > (latest[run["name"]].get("started_at") or ""):
             latest[run["name"]] = run
-    statuses = gh(f"repos/{o}/{r}/commits/{head}/status").get("statuses", [])
+    statuses = gh(f"repos/{o}/{r}/commits/{sha}/status").get("statuses", [])
     state = {}
-    for name in required:
+    for name in names:
         run = latest.get(name)
         if run:
             c = run.get("conclusion")
-            state[name] = "pending" if run.get("status") != "completed" else "green" if c in GREEN else "red"
+            state[name] = ("pending" if run.get("status") != "completed" else "green" if c in GREEN else "red",
+                           c or run.get("status"))
             continue
         st = next((s for s in statuses if s.get("context") == name), None)
-        state[name] = ("missing" if not st else "green" if st["state"] == "success"
-                       else "pending" if st["state"] == "pending" else "red")
+        state[name] = (("missing", "none") if not st else ("green" if st["state"] == "success" else "pending"
+                       if st["state"] == "pending" else "red", st["state"]))
     return state
+
+
+def check_state(o, r, base, head):
+    """{name: green|red|pending|missing} for the base branch's required checks on exactly this head."""
+    rules = gh(f"repos/{o}/{r}/rules/branches/{base}")
+    required = sorted({c["context"] for rule in rules if rule.get("type") == "required_status_checks"
+                       for c in rule.get("parameters", {}).get("required_status_checks", [])})
+    return {n: s for n, (s, _) in states_on(o, r, head, required).items()}
+
+
+def base_state(o, r, base, red):
+    """How the checks red on the PR head stand on the base branch's head: {"sha", "checks": {name: (state,
+    conclusion)}}, or {"error": why} when the base cannot be read. A red shared with the base head is inherited."""
+    if not red:
+        return {}
+    try:
+        sha = gh(f"repos/{o}/{r}/branches/{base}")["commit"]["sha"]
+        return {"sha": sha, "checks": states_on(o, r, sha, red)}
+    except (RuntimeError, KeyError, TypeError) as e:
+        return {"error": str(e)[:200]}
+
+
+def inherited(base):
+    """Names of the checks that are red on the base head too."""
+    return {n for n, (s, _) in base.get("checks", {}).items() if s == "red"}
 
 
 def is_promotion(pr):
     return bool(PROMOTION_HEAD.match(pr["head"]["ref"]) and STABLE_BASE.match(pr["base"]["ref"]))
 
 
-def decide(findings, strictness, checks, unread_hand, hand_lines, pr, fixed):
-    """(verdict, reason). HOLD posts nothing: the worker unclaims."""
-    red = [n for n, s in checks.items() if s == "red"]
+def decide(findings, strictness, checks, unread_hand, hand_lines, pr, fixed, base=None):
+    """(verdict, reason). HOLD posts nothing: the worker unclaims. A red required check holds unless the same check is
+    red on the base head too (read from the API); a base that is green or unreadable holds."""
+    red = [n for n, s in checks.items() if s == "red" and n not in inherited(base or {})]
     blockers = [f for f in findings if f["severity"] == "🔴" and not f.get("fixed_by")]
     if strictness == "Strict":
         blockers += [f for f in findings if f["severity"] == "🟡" and not f.get("fixed_by")]
@@ -162,13 +186,16 @@ def decide(findings, strictness, checks, unread_hand, hand_lines, pr, fixed):
                                f"time; a split into parts of at most {SPLIT_LINES} lines is asked")
         return "HOLD", f"{len(unread_hand)} hand-written file(s) not read in full; unclaim, post nothing"
     if red:
-        return "HOLD", f"required check(s) red on this head: {', '.join(red)}; no approval over a red check"
+        why = "the base state could not be read" if (base or {}).get("error") else "not red on the base head"
+        return "HOLD", (f"required check(s) red on this head and {why}: {', '.join(red)}; "
+                        "no approval over a red check")
+    tail = "; the red checks are red on the base head too" if inherited(base or {}) else ""
     if fixed:
-        return "FIXED", "every blocking finding is fixed in the listed commits, every hand-written file read"
-    return "APPROVE", "no blocking finding in the files read, every hand-written file read"
+        return "FIXED", f"every blocking finding is fixed in the listed commits, every hand-written file read{tail}"
+    return "APPROVE", f"no blocking finding in the files read, every hand-written file read{tail}"
 
 
-def render(pr, facts, files, checks, verdict, reason, hand_lines, version, inline, fixed, promo, read_at):
+def render(pr, facts, files, checks, verdict, reason, hand_lines, version, inline, fixed, promo, read_at, base=None):
     head = pr["head"]["sha"]
     by_path = {f["path"]: f for f in facts.get("files", [])}
     full, partial, searched, unread, excluded = [], [], [], [], []
@@ -211,6 +238,13 @@ def render(pr, facts, files, checks, verdict, reason, hand_lines, version, inlin
                 out.append(f"- {state}: " + ", ".join(f"`{n}`" for n in names))
     else:
         out.append("- the base branch names no required checks")
+    base, o_r = base or {}, pr["base"].get("repo", {}).get("full_name", "<owner>/<repo>")
+    if base.get("error"):
+        out.append(f"- The base head of `{pr['base']['ref']}` could not be read ({base['error']})")
+    elif base.get("sha"):
+        for name, (state, conclusion) in base["checks"].items():
+            out.append(f"- `{name}` on the base head `{pr['base']['ref']}` {base['sha'][:12]}: {state} "
+                       f"(conclusion `{conclusion}`, GET repos/{o_r}/commits/{base['sha']}/check-runs)")
     gates_note = facts.get("gates_note", "").strip()
     out.append(f"- Gates: {facts['gates']}" + (f" ({gates_note})" if gates_note else ""))
     out += ["", "**Findings**"]
@@ -254,6 +288,7 @@ def main(argv=None):
             return 4
         files = gh(f"repos/{o}/{r}/pulls/{n}/files?per_page=100")
         checks = check_state(o, r, pr["base"]["ref"], pr["head"]["sha"])
+        base = base_state(o, r, pr["base"]["ref"], [c for c, s in checks.items() if s == "red"])
         commits = {c["sha"] for c in gh(f"repos/{o}/{r}/pulls/{n}/commits?per_page=100")} if a.fixed else set()
     except RuntimeError as e:
         print(f"api: {e}", file=sys.stderr)
@@ -294,9 +329,11 @@ def main(argv=None):
     if os.path.exists(comments_path):
         with open(comments_path) as fh:
             inline = len(json.load(fh))
-    verdict, reason = decide(facts.get("findings", []), facts["strictness"], checks, unread_hand, hand_lines, pr, fixed)
+    verdict, reason = decide(facts.get("findings", []), facts["strictness"], checks, unread_hand, hand_lines, pr, fixed,
+                             base)
     read_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    body = render(pr, facts, files, checks, verdict, reason, hand_lines, a.version, inline, fixed, promo, read_at)
+    body = render(pr, facts, files, checks, verdict, reason, hand_lines, a.version, inline, fixed, promo, read_at,
+                  base)
     body_path = os.path.join(a.out, "body.md")
     hold_path = os.path.join(a.out, "hold.md")
     for p in (body_path, hold_path):
@@ -306,7 +343,9 @@ def main(argv=None):
         fh.write(body)
     result = {"ref": a.ref, "head": pr["head"]["sha"], "verdict": verdict, "reason": reason,
               "strictness": facts["strictness"], "hand_lines": hand_lines, "gates": facts["gates"],
-              "findings_inline": inline, "checks": checks, "unread": unread_hand, "fixed": fixed,
+              "findings_inline": inline, "checks": checks,
+              "base_head": base.get("sha", ""), "inherited_red": sorted(inherited(base)),
+              "unread": unread_hand, "fixed": fixed,
               "post": verdict in ("APPROVE", "CHANGES", "FIXED"), "ignored": []}
     with open(os.path.join(a.out, "result.json"), "w") as fh:
         json.dump(result, fh, indent=1, ensure_ascii=False)

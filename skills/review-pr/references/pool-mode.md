@@ -137,8 +137,10 @@ name, latest `completed_at`).
 | Local run impossible (exit 97/98/99, missing runner) | Note it in the body. | `skipped` |
 
 A green check on an earlier commit proves nothing about this head. A required check that
-is red on the head never goes with `APPROVE`: the findings the local run explains make it
-`CHANGES`, and without such a finding the verdict is `HOLD` (§7).
+is red on the head goes with `APPROVE` only when the same check is red on the base
+branch's head too (an inherited red, read from the API by the script). Otherwise the
+findings the local run explains make it `CHANGES`, and without such a finding the verdict
+is `HOLD` (§7).
 
 Local run, in the §5 clone:
 
@@ -246,6 +248,7 @@ session's own calls. The body it writes:
 
 **Checks** (required checks of `<base>` on <sha12>, read from the GitHub API at <UTC>)
 - red: ... / pending: ... / missing: ... / green: ...
+- `<check>` on the base head `<base>` <sha12>: <state> (conclusion `<c>`, GET repos/<o>/<r>/commits/<base sha>/check-runs)   # per red check
 - Gates: <ci|ran|skipped> (<gates_note>)
 
 **Findings**
@@ -271,7 +274,8 @@ head.
 | a hand-written file not read in full, PR opened before 2026-12-30T20:00Z or a promotion | `PROGRESS` | post `body.md` as a plain comment (it opens `Review progress (head <sha>):`, no marker), keep the claim |
 | a hand-written file not read in full, above 1,000 hand-written lines | `CHANGES` | post `body.md`: it says what was read and asks for a split |
 | a hand-written file not read in full, otherwise | `HOLD` | post nothing, unclaim |
-| a required check red on the head | `HOLD` | post nothing, unclaim; the PR is not approved over a red check |
+| a required check red on the head, and green, missing or pending on the base head, or the base head could not be read | `HOLD` | post nothing, unclaim; the PR is not approved over a red check of its own |
+| every red required check is red on the base head too | continue below | the body shows each one with the base head sha, its conclusion there and the API call |
 | `--fixed` given, every 🔴 fixed in a listed commit | `FIXED` | post `body.md` |
 | otherwise | `APPROVE` | post `body.md` |
 
@@ -292,7 +296,7 @@ threads this login opened that `{HEAD_SHA}` addresses. `[]` otherwise.
 **`result.json`** (written by the script): `ref`, `head`, `verdict`
 (`APPROVE|CHANGES|FIXED|PROGRESS|HOLD`, or `SETTLED|NONE` written by the skill without
 a body), `reason`, `strictness`, `hand_lines`, `gates`, `findings_inline`, `checks`,
-`unread`, `fixed`, `post`, `ignored`.
+`unread`, `fixed`, `post`, `ignored`, `base_head`, `inherited_red`.
 
 The last message of the skill in pool mode is the script's one line, e.g.
 `review-pr pool: CHANGES, 3 inline, gates ci -> ~/review-pr-out/ConductionNL__dossiq__812/ (...)`.
