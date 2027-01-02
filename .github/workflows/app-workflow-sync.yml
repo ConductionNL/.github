@@ -42,6 +42,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0   # the pin comparison needs the commit order
       - name: Renderer self-test
         run: python3 -m unittest discover -s scripts/app-workflow-sync/tests -v
       - name: Render and diff every main-branch app
@@ -68,8 +69,12 @@ jobs:
               echo "| ${app} | no .github/workflow-sync.yml yet | |" >> "$GITHUB_STEP_SUMMARY"; continue
             fi
             out="rendered/${app}"
-            dels="$(python3 scripts/app-workflow-sync/render.py --config "$cfg" --pin "$PIN" --out "$out" \
-                      --existing "${dir}/.github/workflows" | sed 's/^delete //' | paste -sd' ' -)"
+            res="$(python3 scripts/app-workflow-sync/render.py --config "$cfg" --pin "$PIN" --out "$out" \
+                      --existing "${dir}/.github/workflows" --checkout .)"
+            if [ "${res#skip }" != "$res" ]; then
+              echo "| ${app} | skipped: ${res#skip } | |" >> "$GITHUB_STEP_SUMMARY"; continue
+            fi
+            dels="$(printf '%s\n' "$res" | sed 's/^delete //' | paste -sd' ' -)"
             state=current
             for f in ci.yml release.yml mirror.yml resolve-review-threads.yml; do
               cmp -s "${out}/${f}" "${dir}/.github/workflows/${f}" || state=differs
@@ -118,8 +123,12 @@ jobs:
             fi
             # Render against the branch as it now stands, so deletions match what is there.
             out="rendered-push/${app}"
-            dels="$(python3 scripts/app-workflow-sync/render.py --config "${dir}/.github/workflow-sync.yml" --pin "$PIN" \
-                      --out "$out" --existing "${dir}/.github/workflows" | sed 's/^delete //' | paste -sd' ' -)"
+            res="$(python3 scripts/app-workflow-sync/render.py --config "${dir}/.github/workflow-sync.yml" --pin "$PIN" \
+                      --out "$out" --existing "${dir}/.github/workflows" --checkout .)"
+            if [ "${res#skip }" != "$res" ]; then
+              row "$app" "skipped: ${res#skip }"; continue
+            fi
+            dels="$(printf '%s\n' "$res" | sed 's/^delete //' | paste -sd' ' -)"
             cp "${out}/ci.yml" "${out}/release.yml" "${out}/mirror.yml" "${out}/resolve-review-threads.yml" "${dir}/.github/workflows/"
             for f in $dels; do git -C "$dir" rm -q --ignore-unmatch ".github/workflows/${f}"; done
             git -C "$dir" add .github/workflows
