@@ -64,17 +64,58 @@ const NEW_CONSTRAINT_KEYS = [
 
 const findings = []
 
+const COMBINATORS = ['allOf', 'anyOf', 'oneOf']
+
+// What names an entry of a combinator list: its description, else its `if`.
+function entryKey(entry) {
+	if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null
+	if (typeof entry.description === 'string' && entry.description !== '') return `description:${entry.description}`
+	if (entry.if !== undefined) return `if:${JSON.stringify(entry.if)}`
+	return null
+}
+
+// Pairs the entries of the old and the new list as [old, new, path of the new entry].
+// A combinator list pairs by key, and falls back to position only for an entry with no key.
+// Any other array stays positional: a reordered keyword list reads as a change, which is a
+// false positive worth having over missing a real one.
+function combinatorPairs(a, b, path) {
+	const name = path.slice(path.lastIndexOf('/') + 1)
+	if (!COMBINATORS.includes(name)) {
+		const pairs = []
+		for (let i = 0; i < Math.min(a.length, b.length); i++) pairs.push([a[i], b[i], `${path}[${i}]`])
+		return pairs
+	}
+
+	const oldByKey = new Map()
+	for (const entry of a) {
+		const key = entryKey(entry)
+		if (key !== null && !oldByKey.has(key)) oldByKey.set(key, entry)
+	}
+
+	const pairs = []
+	b.forEach((entry, i) => {
+		const key = entryKey(entry)
+		if (key === null) {
+			// No description and no `if`: the only thing left to go by is the position.
+			if (i < a.length && entryKey(a[i]) === null) pairs.push([a[i], entry, `${path}[${i}]`])
+			return
+		}
+		// An entry with a key that the old list lacks is new, and a new entry is not stricter.
+		if (oldByKey.has(key)) pairs.push([oldByKey.get(key), entry, `${path}[${i}]`])
+	})
+	return pairs
+}
+
 function walk(a, b, path) {
 	if (a === null || b === null) return
 	if (typeof a !== 'object' || typeof b !== 'object') return
 	if (Array.isArray(a) !== Array.isArray(b)) return
 
 	if (Array.isArray(a)) {
-		// Positional. A reordered schema keyword list would read as a change
-		// here; that is a false positive worth having over missing a real one.
-		for (let i = 0; i < Math.min(a.length, b.length); i++) {
-			walk(a[i], b[i], `${path}[${i}]`)
-		}
+		// The entries of an allOf / anyOf / oneOf are matched by what they are, so an
+		// entry inserted before the others does not make every later one look changed.
+		const entries = combinatorPairs(a, b, path)
+		for (const [before, after, at] of entries) walk(before, after, at)
 		return
 	}
 

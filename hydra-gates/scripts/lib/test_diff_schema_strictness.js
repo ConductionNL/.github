@@ -103,6 +103,49 @@ check('a property REMOVED under additionalProperties:false is reported', () => {
 	assert.match(r.out, /properties\/b: property removed while additionalProperties is false/)
 })
 
+// --- allOf entries are matched by what they are, not by position -------------
+
+const entry = (description, required) => ({ description, if: { properties: { type: { const: description } } }, then: { required } })
+
+check('entries inserted into an allOf before the others do not read as stricter', () => {
+	const r = run(
+		{ allOf: [entry('list', ['a']), entry('board', ['b']), entry('chart', ['c'])] },
+		{ allOf: [entry('list', ['a']), entry('gantt', ['g']), entry('gallery', ['y']), entry('board', ['b']), entry('chart', ['c'])] },
+	)
+	assert.strictEqual(r.code, 0, `exit ${r.code}: ${r.out}`)
+	assert.match(r.out, /none/)
+})
+
+check('an allOf entry that gained a required key is still reported', () => {
+	const r = run(
+		{ allOf: [entry('list', ['a']), entry('board', ['b'])] },
+		{ allOf: [entry('gantt', ['g']), entry('list', ['a']), entry('board', ['b', 'extra'])] },
+	)
+	assert.strictEqual(r.code, 1, `exit ${r.code}: ${r.out}`)
+	assert.match(r.out, /allOf\[2\]\/then\/required: newly required \["extra"\]/)
+	assert.doesNotMatch(r.out, /allOf\[1\]/)
+})
+
+check('entries without a description are matched by their if', () => {
+	const bare = (type, required) => ({ if: { properties: { type: { const: type } } }, then: { required } })
+	const r = run(
+		{ oneOf: [bare('a', ['x']), bare('b', ['y'])] },
+		{ oneOf: [bare('c', ['z']), bare('a', ['x']), bare('b', ['y', 'w'])] },
+	)
+	assert.strictEqual(r.code, 1, `exit ${r.code}: ${r.out}`)
+	assert.match(r.out, /oneOf\[2\]\/then\/required: newly required \["w"\]/)
+	assert.doesNotMatch(r.out, /oneOf\[1\]/)
+})
+
+check('entries with neither a description nor an if fall back to their position', () => {
+	const r = run(
+		{ anyOf: [{ required: ['a'] }, { required: ['b'] }] },
+		{ anyOf: [{ required: ['a'] }, { required: ['b', 'c'] }] },
+	)
+	assert.strictEqual(r.code, 1, `exit ${r.code}: ${r.out}`)
+	assert.match(r.out, /anyOf\[1\]\/required: newly required \["c"\]/)
+})
+
 // --- the real pair this helper was written for ------------------------------
 
 check('the shipped 2.41.0 -> 2.42.0 bump reads additive in BOTH directions of the check', () => {
