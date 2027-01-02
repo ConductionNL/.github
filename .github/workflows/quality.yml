@@ -5260,7 +5260,9 @@ jobs:
           # it loaded and keeps it.
           # Lift the pin only once Xdebug 3.6 is STABLE and a PHPUnit leg has
           # been measured to be no slower under it than under 3.5.3.
-          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, mysqli, pdo_mysql, zip, gd, curl, xml, json, xdebug-3.5.3
+          # imagick: openregister's HexIconCompositeTest skips without it, so the
+          # web-push icon compositing would never be proven in CI.
+          extensions: mbstring, intl, sqlite3, pgsql, pdo_pgsql, mysqli, pdo_mysql, zip, gd, curl, xml, json, imagick, xdebug-3.5.3
           coverage: xdebug
           tools: composer:v2
 
