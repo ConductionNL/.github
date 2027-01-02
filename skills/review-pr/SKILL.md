@@ -482,8 +482,9 @@ Follow the full briefing and instruction template in [references/analysis-brief.
 spawns no subagent. From 200 lines up, one subagent with the budget from
 [references/pool-mode.md](references/pool-mode.md) §3 (Standard 30 tool calls, Thorough
 80), working in the Step 15 clone, and told to end its report with a
-`FILES_READ: <path>, ...` line before `TOOLCALLS:`. Keep the list of files read (§6 of
-the reference): a hand-written file left unread means no `APPROVE`.
+`FILES_READ: <path>, ...` line and a `FILES_PARTIAL: <path> <hunks> (<reason>)` line per
+file it read only in part, before `TOOLCALLS:`. Record both in `facts.json` (§6 of the
+reference): a hand-written file left unread or read in part means no `APPROVE`.
 
 ---
 
@@ -648,10 +649,12 @@ What differs per platform is the *mechanism* (see [references/git-host.md](refer
 settled in Step 23's state re-check. A settled PR gets a table row and, in the mid-flight
 case, one closing comment; it never gets a verdict.
 
-**Pool mode**: decide the verdict by the rules below, then submit nothing: write
-`body.md` and `result.json` as in [references/pool-mode.md](references/pool-mode.md) §7
-(`APPROVE` or `CHANGES`; `PROGRESS` when a hand-written file was left unread). The body
-lists the files read and "Not read: ..." for the rest, and ends with the marker line.
+**Pool mode**: submit nothing and write no body by hand. Record what the session read
+and found in `facts.json`, then run `scripts/pool-body.py` as in
+[references/pool-mode.md](references/pool-mode.md) §6-7: it reads the PR's files and
+required checks from the API, derives the verdict (`APPROVE`, `CHANGES`, `FIXED`,
+`PROGRESS` or `HOLD`; never `APPROVE` over an unread hand-written file, or over a red
+required check unless that check is red on the base head too) and writes `body.md` with the marker line, or `hold.md` when nothing is posted.
 
 Determine event type based on `{STRICTNESS_MODE}` (full rules in [references/strictness-modes.md](references/strictness-modes.md)):
 
